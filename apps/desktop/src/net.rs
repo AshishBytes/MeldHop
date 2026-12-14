@@ -126,6 +126,7 @@ pub enum AppEvent {
         rtt_ms: Option<u64>,
         transport: TransportKind,
     },
+    PeerFeatures(nexrelay_protocol::Features),
     PeerUnreachable(String),
     InboxUpdated,
     ClipboardArrived(String),
@@ -269,10 +270,33 @@ async fn handle_share(
     events: &Events,
 ) -> Result<()> {
     match &share.item {
-        Share::Capabilities=>share.receive(None).await?.send_json(&nexrelay_protocol::Features{resume_v1:true,browse:true,media:true,..Default::default()}).await,
+        Share::Capabilities => {
+            let db = storage::open_db(root)?;
+            let perms = storage::read_peer_permissions(&db)?;
+            share
+                .receive(None)
+                .await?
+                .send_json(&nexrelay_protocol::Features {
+                    resume_v1: true,
+                    browse: perms.allow_browse,
+                    browse_write: perms.allow_browse && perms.allow_browse_write,
+                    media: perms.allow_media_controls,
+                    remote_control: perms.allow_remote_control,
+                    backfill_v1: true,
+                    clipboard_image: true,
+                    sync_v2: true,
+                    ..Default::default()
+                })
+                .await
+        }
         Share::DeviceAction{action}=>{
             let action=*action;
             let reply=share.receive(None).await?;
+            let db = storage::open_db(root)?;
+            let perms = storage::read_peer_permissions(&db)?;
+            if !perms.allow_media_controls {
+                return reply.send_json(&serde_json::json!({"message":"Denied: controls disabled for this device"})).await;
+            }
             let (tx,rx)=oneshot::channel();
             events.send(AppEvent::Control(action,tx));
             let approved=matches!(timeout(Duration::from_secs(12),rx).await,Ok(Ok(true)));
@@ -413,11 +437,15 @@ async fn handle_share(
         }
         Share::ListRoots=>{
             let reply=share.receive(None).await?;
-            let roots=crate::roots::roots(&storage::open_db(root)?)?;
+            let db=storage::open_db(root)?;
+            anyhow::ensure!(storage::read_peer_permissions(&db)?.allow_browse, "Folder browsing is disabled for this device");
+            let roots=crate::roots::roots(&db)?;
             reply.send_json(&roots).await
         }
         Share::ListFolder{root_id,folder_id}=>{
-            let listing=crate::roots::list(&storage::open_db(root)?,root_id,folder_id.as_deref())?;
+            let db=storage::open_db(root)?;
+            anyhow::ensure!(storage::read_peer_permissions(&db)?.allow_browse, "Folder browsing is disabled for this device");
+            let listing=crate::roots::list(&db,root_id,folder_id.as_deref())?;
             share.receive(None).await?.send_json(&listing).await
         }
         Share::PullFile{root_id,file_id}=>{
@@ -425,6 +453,7 @@ async fn handle_share(
             let file_id=file_id.clone();
             let reply=share.receive(None).await?;
             let db=storage::open_db(root)?;
+            anyhow::ensure!(storage::read_peer_permissions(&db)?.allow_browse, "Folder browsing is disabled for this device");
             let path=crate::roots::resolve(&db,&root_id,Some(&file_id))?;
             let cancel=Arc::new(AtomicBool::new(false));
             let mut sending=std::pin::pin!(reply.send_file_stream(&path,Some(&cancel),None));
@@ -432,7 +461,8 @@ async fn handle_share(
                 tokio::select!{
                     result=&mut sending=>return result.map(|_|()),
                     _=tokio::time::sleep(Duration::from_millis(200))=>{
-                        if crate::roots::resolve(&db,&root_id,Some(&file_id)).as_ref().ok()!=Some(&path){
+                        let allowed = storage::read_peer_permissions(&db).map(|p| p.allow_browse).unwrap_or(false);
+                        if !allowed || crate::roots::resolve(&db,&root_id,Some(&file_id)).as_ref().ok()!=Some(&path){
                             cancel.store(true,Ordering::Relaxed);
                             anyhow::bail!("Folder access revoked");
                         }
@@ -461,6 +491,17 @@ pub fn spawn_probe(runtime: &Runtime, peer: Peer, hint_ip: Option<Ipv4Addr>, eve
                         rtt_ms: Some(rtt_ms),
                         transport: classify_transport(ip),
                     });
+                    if let Ok(Some(identity)) = storage::read_credential::<Identity>("identity")
+                        && let Ok(features) = trusted::query::<nexrelay_protocol::Features>(
+                            &identity,
+                            &peer,
+                            Some(ip),
+                            &Share::Capabilities,
+                        )
+                        .await
+                    {
+                        events.send(AppEvent::PeerFeatures(features));
+                    }
                 }
             }
             Err(err) => {

@@ -32,7 +32,7 @@ mod fixture{
             let shot = dir.path().join("Screenshot_20261210_1022.png");
             let img = image::RgbaImage::from_fn(270, 600, |x, y| {
                 if y < 56 { image::Rgba([37, 99, 235, 255]) }
-                else if x < 24 || x > 246 { image::Rgba([241, 245, 249, 255]) }
+                else if !(24..=246).contains(&x) { image::Rgba([241, 245, 249, 255]) }
                 else { image::Rgba([255, 255, 255, 255]) }
             });
             img.save(&shot)?;

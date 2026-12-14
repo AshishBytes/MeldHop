@@ -257,9 +257,22 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_probePeer(
             .enable_all()
             .build()?;
         let (addr, rtt_ms) = runtime.block_on(trusted::probe_peer(&identity, &peer, hint_ip))?;
+        let hint_resolved = match addr.ip() {
+            std::net::IpAddr::V4(v4) => Some(v4),
+            _ => hint_ip,
+        };
+        let features = runtime
+            .block_on(trusted::query::<nexrelay_protocol::Features>(
+                &identity,
+                &peer,
+                hint_resolved,
+                &Share::Capabilities,
+            ))
+            .unwrap_or_default();
         Ok(serde_json::json!({
             "ip": addr.ip().to_string(),
-            "rttMs": rtt_ms
+            "rttMs": rtt_ms,
+            "features": features
         })
         .to_string())
     })();
@@ -459,7 +472,25 @@ async fn handle_incoming(
     remote_ip: &str,
 ) -> Result<()> {
     match &share.item {
-        Share::Capabilities=>share.receive(None).await?.send_json(&nexrelay_protocol::Features{resume_v1:true,browse:true,phone_status:true,media:true}).await,
+        Share::Capabilities=>{
+            let reply = share.receive(None).await?;
+            let jvm_c = jvm.clone();
+            let handler_c = handler.clone();
+            let features = tokio::task::spawn_blocking(move || {
+                call_str_returning_str(&jvm_c, &handler_c, "capabilitiesJson", "()Ljava/lang/String;", &[])
+            })
+            .await?
+            .ok()
+            .and_then(|raw| serde_json::from_str::<nexrelay_protocol::Features>(&raw).ok())
+            .unwrap_or_else(|| nexrelay_protocol::Features {
+                resume_v1: true,
+                browse: true,
+                phone_status: true,
+                media: true,
+                ..Default::default()
+            });
+            reply.send_json(&features).await
+        }
         Share::DeviceAction{action}=>{
             let action=format!("{action:?}");
             let reply=share.receive(None).await?;

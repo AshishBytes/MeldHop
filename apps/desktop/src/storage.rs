@@ -33,16 +33,97 @@ pub fn profiles()->Result<Vec<Peer>>{
     }
     Ok(peers)
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerPermissions {
+    pub allow_browse: bool,
+    pub allow_browse_write: bool,
+    pub allow_media_controls: bool,
+    pub allow_remote_control: bool,
+    pub allow_phone_notifications: bool,
+}
+
+impl Default for PeerPermissions {
+    fn default() -> Self {
+        Self {
+            allow_browse: true,
+            allow_browse_write: false,
+            allow_media_controls: true,
+            allow_remote_control: false,
+            allow_phone_notifications: false,
+        }
+    }
+}
+
+pub fn read_peer_permissions(db: &Connection) -> Result<PeerPermissions> {
+    let flag = |key: &str, default: bool| -> Result<bool> {
+        Ok(match get_setting(db, key)?.as_deref() {
+            Some("true") => true,
+            Some("false") => false,
+            _ => default,
+        })
+    };
+    let defaults = PeerPermissions::default();
+    Ok(PeerPermissions {
+        allow_browse: flag("perm_browse", defaults.allow_browse)?,
+        allow_browse_write: flag("perm_browse_write", defaults.allow_browse_write)?,
+        allow_media_controls: flag("perm_media_controls", defaults.allow_media_controls)?,
+        allow_remote_control: flag("perm_remote_control", defaults.allow_remote_control)?,
+        allow_phone_notifications: flag("perm_phone_notifications", defaults.allow_phone_notifications)?,
+    })
+}
+
+pub fn write_peer_permissions(db: &Connection, perms: &PeerPermissions) -> Result<()> {
+    let put = |k: &str, v: bool| set_setting(db, k, if v { "true" } else { "false" });
+    put("perm_browse", perms.allow_browse)?;
+    put("perm_browse_write", perms.allow_browse_write)?;
+    put("perm_media_controls", perms.allow_media_controls)?;
+    put("perm_remote_control", perms.allow_remote_control)?;
+    put("perm_phone_notifications", perms.allow_phone_notifications)?;
+    Ok(())
+}
+
+pub fn reset_peer_scope_on_forget(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "DELETE FROM settings WHERE key IN (
+            'shared_clipboard','manual_peer_ip','phone_status','remote_control',
+            'perm_browse','perm_browse_write','perm_media_controls','perm_remote_control','perm_phone_notifications'
+        );
+        DELETE FROM shared_roots;
+        DELETE FROM root_nodes;
+        UPDATE sync_pairs SET paused=1;",
+    )?;
+    Ok(())
+}
+
+pub fn migrate_legacy_catalog_entry(catalog: &Connection, peer: &Peer) -> Result<String> {
+    let id = peer_id(peer);
+    if get_setting(catalog, "legacy_peer")?.is_none() {
+        set_setting(catalog, "legacy_peer", &id)?;
+    }
+    catalog.execute("INSERT OR IGNORE INTO trusted(id) VALUES(?1)", [&id])?;
+    Ok(id)
+}
+
 pub fn forget(peer:&Peer)->Result<()> {
     let id=peer_id(peer);
-    let db=open_db(&app_root()?)?;
-    let profile=open_db(&profile_dir(&app_root()?,peer)?)?;
-    profile.execute_batch("DELETE FROM settings WHERE key IN ('shared_clipboard','manual_peer_ip','phone_status','remote_control'); DELETE FROM shared_roots; DELETE FROM root_nodes; UPDATE sync_pairs SET paused=1;")?;
-    delete_credential("phone")?;
+    let root = app_root()?;
+    let db=open_db(&root)?;
+    let profile=open_db(&profile_dir(&root,peer)?)?;
+    reset_peer_scope_on_forget(&profile)?;
     db.execute("DELETE FROM trusted WHERE id=?1",[&id])?;
     delete_credential(&format!("trusted-{id}"))?;
     delete_credential(&format!("hint-{id}"))?;
-    delete_credential("peer_hint_ip")
+    let active_is_this = read_credential::<Peer>("phone")?
+        .is_some_and(|p| p.certificate == peer.certificate);
+    if active_is_this {
+        if let Some(next_peer) = profiles()?.into_iter().next() {
+            save_credential("phone", &next_peer)?;
+        } else {
+            delete_credential("phone")?;
+            delete_credential("peer_hint_ip")?;
+        }
+    }
+    Ok(())
 }
 pub fn remember_ip(peer:&Peer,ip:std::net::Ipv4Addr){
     let _=save_credential(&format!("hint-{}",peer_id(peer)),&ip.to_string());
@@ -797,5 +878,45 @@ fn clip_expiry_and_pin()->Result<()>{
     assert_eq!(history.len(),1);
     assert!(history[0].pinned);
     assert!(change_clipboard(&db,None)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn two_peer_permissions_and_forget_isolation() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let a = nexrelay_transfer::trusted::Identity::create("Pixel".into())?.peer;
+    let b = nexrelay_transfer::trusted::Identity::create("Nord".into())?.peer;
+    let catalog = open_db(tmp.path())?;
+    insert_inbox_item(&catalog, "legacy photo", "Pixel", None, "file", "received", Some(12), "delivered")?;
+    let migrated_id = migrate_legacy_catalog_entry(&catalog, &a)?;
+    assert_eq!(migrated_id, peer_id(&a));
+    catalog.execute("INSERT OR IGNORE INTO trusted(id) VALUES(?1)", [&peer_id(&b)])?;
+
+    let dir_a = profile_dir(tmp.path(), &a)?;
+    let dir_b = profile_dir(tmp.path(), &b)?;
+    assert_eq!(dir_a, tmp.path());
+    assert_ne!(dir_a, dir_b);
+
+    let db_a = open_db(&dir_a)?;
+    let db_b = open_db(&dir_b)?;
+    assert_eq!(read_peer_permissions(&db_a)?, PeerPermissions::default());
+    write_peer_permissions(
+        &db_a,
+        &PeerPermissions {
+            allow_browse: false,
+            allow_browse_write: false,
+            allow_media_controls: false,
+            allow_remote_control: true,
+            allow_phone_notifications: true,
+        },
+    )?;
+    assert!(!read_peer_permissions(&db_a)?.allow_browse);
+    assert!(read_peer_permissions(&db_a)?.allow_remote_control);
+    assert!(read_peer_permissions(&db_b)?.allow_browse);
+    assert!(!read_peer_permissions(&db_b)?.allow_remote_control);
+
+    reset_peer_scope_on_forget(&db_a)?;
+    assert_eq!(read_peer_permissions(&db_a)?, PeerPermissions::default());
+    assert_eq!(list_inbox(&db_a)?.len(), 1);
     Ok(())
 }

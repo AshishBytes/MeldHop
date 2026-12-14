@@ -508,6 +508,8 @@ pub struct NexRelayApp {
     peer_fingerprint: String,
     peer_hint_ip: Option<Ipv4Addr>,
     manual_ip_input: String,
+    peer_permissions: storage::PeerPermissions,
+    peer_features: Option<nexrelay_protocol::Features>,
     listening: bool,
     reachable_ip: Option<Ipv4Addr>,
     reachable_rtt_ms: Option<u64>,
@@ -613,9 +615,12 @@ impl NexRelayApp {
         let catalog=storage::open_db(&base)?;
         let peer:Option<Peer>=storage::read_credential("phone")?;
         if let Some(p)=&peer {
-            if storage::get_setting(&catalog,"legacy_peer")?.is_none(){
-                storage::set_setting(&catalog,"legacy_peer",&trusted::peer_id(p))?;
-                if let Some(ip)=storage::read_credential::<String>("peer_hint_ip")?.and_then(|ip|ip.parse().ok()){storage::remember_ip(p,ip);}
+            let had_legacy = storage::get_setting(&catalog,"legacy_peer")?.is_some();
+            storage::migrate_legacy_catalog_entry(&catalog, p)?;
+            if !had_legacy
+                && let Some(ip)=storage::read_credential::<String>("peer_hint_ip")?.and_then(|ip|ip.parse().ok())
+            {
+                storage::remember_ip(p,ip);
             }
             if !storage::profiles()?.iter().any(|other|other.certificate==p.certificate){storage::enroll(p)?;}
         }
@@ -634,6 +639,7 @@ impl NexRelayApp {
             .map(trusted::peer_fingerprint)
             .unwrap_or_default();
         let manual_ip_input = storage::get_setting(&db, "manual_peer_ip")?.unwrap_or_default();
+        let peer_permissions = storage::read_peer_permissions(&db)?;
         let shared_clipboard =
             storage::get_setting(&db, "shared_clipboard")?.as_deref() == Some("true");
 
@@ -669,6 +675,8 @@ impl NexRelayApp {
             peer_fingerprint,
             peer_hint_ip,
             manual_ip_input,
+            peer_permissions,
+            peer_features: None,
             listening: false,
             reachable_ip: None,
             reachable_rtt_ms: None,
@@ -909,6 +917,9 @@ impl NexRelayApp {
                     self.reachable_transport = Some(transport);
                     self.last_seen = Some(Instant::now());
                     self.probe_error.clear();
+                }
+                AppEvent::PeerFeatures(features) => {
+                    self.peer_features = Some(features);
                 }
                 AppEvent::PeerUnreachable(msg) => {
                     self.probe_error = msg;
@@ -4365,6 +4376,28 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                                                 .color(TEXT_MUTED),
                                             );
                                         }
+                                        if let Some(f) = &self.peer_features {
+                                            let caps = [
+                                                f.resume_v1.then_some("Resume v1"),
+                                                f.browse.then_some("Files"),
+                                                f.browse_write.then_some("Write"),
+                                                f.media.then_some("Media"),
+                                                f.phone_status.then_some("Status"),
+                                                f.remote_control.then_some("Remote"),
+                                                f.notifications.then_some("Notifications"),
+                                            ]
+                                            .into_iter()
+                                            .flatten()
+                                            .collect::<Vec<_>>()
+                                            .join(" · ");
+                                            if !caps.is_empty() {
+                                                ui.label(
+                                                    RichText::new(format!("Capabilities · {caps}"))
+                                                        .size(12.0)
+                                                        .color(TEXT_MUTED),
+                                                );
+                                            }
+                                        }
                                         if !self.probe_error.is_empty() {
                                             ui.label(
                                                 RichText::new(format!(
@@ -4557,13 +4590,57 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                         ui.add_space(12.0);
 
                         if (is_online || self.devices_details_open) && let Some(peer)=self.peer.clone(){
+                            card_frame().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new(format!("Permissions for {}", peer.name))
+                                        .size(14.5)
+                                        .color(TEXT_PRIMARY)
+                                        .family(semibold()).strong(),
+                                );
+                                ui.add_space(4.0);
+                                let mut dirty = false;
+                                if ui.checkbox(&mut self.peer_permissions.allow_browse, "Allow browsing PC folders you explicitly share").changed() {
+                                    if !self.peer_permissions.allow_browse {
+                                        self.peer_permissions.allow_browse_write = false;
+                                    }
+                                    dirty = true;
+                                }
+                                ui.add_enabled_ui(self.peer_permissions.allow_browse, |ui| {
+                                    if ui.checkbox(&mut self.peer_permissions.allow_browse_write, "Allow writing/renaming/deleting in shared writable PC folders").changed() {
+                                        dirty = true;
+                                    }
+                                });
+                                if ui.checkbox(&mut self.peer_permissions.allow_media_controls, "Allow media and volume controls (requires prompt approval)").changed() {
+                                    dirty = true;
+                                }
+                                if ui.checkbox(&mut self.peer_permissions.allow_remote_control, "Allow interactive remote control sessions (requires host approval)").changed() {
+                                    dirty = true;
+                                }
+                                if dirty && let Err(e) = storage::write_peer_permissions(&self.db, &self.peer_permissions) {
+                                    self.error_banner = e.to_string();
+                                }
+                            });
+                            ui.add_space(12.0);
                             card_frame().show(ui,|ui|{
                                 use nexrelay_protocol::Action;
                                 ui.strong("Phone controls");
                                 ui.label("Keep NexRelay open on your phone to approve each action.");
+                                let caps = self.peer_features.as_ref();
+                                let media_ok = is_online && caps.is_none_or(|f| f.media);
+                                let status_ok = is_online && caps.is_none_or(|f| f.phone_status);
                                 ui.horizontal_wrapped(|ui|{
-                                    for (name,action) in [("Play / pause",Action::PlayPause),("Previous",Action::Previous),("Next",Action::Next),("Volume −",Action::VolumeDown),("Volume +",Action::VolumeUp),("Mute",Action::Mute),("Ring",Action::Ring),("Phone status",Action::Status)]{
-                                        if primary_button(ui,is_online,name).clicked(){
+                                    for (name,action,allowed) in [
+                                        ("Play / pause",Action::PlayPause,media_ok),
+                                        ("Previous",Action::Previous,media_ok),
+                                        ("Next",Action::Next,media_ok),
+                                        ("Volume −",Action::VolumeDown,media_ok),
+                                        ("Volume +",Action::VolumeUp,media_ok),
+                                        ("Mute",Action::Mute,media_ok),
+                                        ("Ring",Action::Ring,is_online),
+                                        ("Phone status",Action::Status,status_ok),
+                                    ]{
+                                        if primary_button(ui,allowed,name).clicked(){
                                             self.device_response="Waiting for phone…".into();
                                             crate::device::request(&self.runtime,peer.clone(),self.effective_hint_ip(),action,self.events(ctx));
                                         }

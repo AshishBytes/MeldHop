@@ -2840,11 +2840,36 @@ class SenderActivity : Activity() {
     private fun renderDevices() {
         if (engine.peerJson != null) {
             makeCard {
-                val enabled = engine.store.getPref("phone_status") == "true"
-                addView(makeSecondaryButton("Share battery, network and free space · " + if (enabled) "On" else "Off") {
-                    engine.store.setPref("phone_status", (!enabled).toString())
+                addView(TextView(this@SenderActivity).apply {
+                    text = "Permissions for ${peerDisplayName()}"
+                    textSize = 14f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(COL_TEXT_PRIMARY)
+                    setPadding(0, 0, 0, dp(6))
+                })
+                val statusEnabled = engine.store.getPref("phone_status") == "true"
+                addView(makeSecondaryButton("Share battery, network and free space · " + if (statusEnabled) "On" else "Off") {
+                    engine.store.setPref("phone_status", (!statusEnabled).toString())
                     render()
                 })
+                val browseEnabled = engine.isPermEnabled("perm_browse", true)
+                addView(makeSecondaryButton("Allow folder browsing · " + if (browseEnabled) "On" else "Off") {
+                    engine.setPermEnabled("perm_browse", !browseEnabled)
+                    if (browseEnabled) engine.setPermEnabled("perm_browse_write", false)
+                    render()
+                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+                val mediaEnabled = engine.isPermEnabled("perm_media_controls", true)
+                addView(makeSecondaryButton("Allow media & ring controls · " + if (mediaEnabled) "On" else "Off") {
+                    engine.setPermEnabled("perm_media_controls", !mediaEnabled)
+                    render()
+                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+                val remoteEnabled = engine.isPermEnabled("perm_remote_control", false)
+                addView(makeSecondaryButton("Allow interactive remote control · " + if (remoteEnabled) "On" else "Off") {
+                    engine.setPermEnabled("perm_remote_control", !remoteEnabled)
+                    render()
+                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+                val pcMediaOk = engine.deviceStateLabel().startsWith("Reachable") &&
+                    (engine.peerFeatures?.optBoolean("media", true) ?: true)
                 addView(makeSecondaryButton("Control PC media…") {
                     val actions = arrayOf("PlayPause","Previous","Next","VolumeDown","VolumeUp","Mute")
                     lightAlertBuilder().setTitle("Approve each action on your PC").setItems(
@@ -2853,7 +2878,7 @@ class SenderActivity : Activity() {
                             Toast.makeText(this@SenderActivity, it.getOrNull()?.optString("message") ?: "PC unavailable or request denied", Toast.LENGTH_SHORT).show()
                         }
                     }.show()
-                }.apply { isEnabled = engine.deviceStateLabel().startsWith("Reachable") })
+                }.apply { isEnabled = pcMediaOk }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
             }
         }
         val chats = engine.chats()
@@ -3024,8 +3049,17 @@ class SenderActivity : Activity() {
                     val ipStr = engine.reachableIp?.let { "$it:46272" } ?: "Not verified yet"
                     val rttStr = engine.reachableRttMs?.let { "$it ms" } ?: "—"
                     val errStr = if (engine.probeError.isNotBlank()) "\nLast check: ${engine.probeError}" else ""
+                    val capsStr = engine.peerFeatures?.let { f ->
+                        val items = mutableListOf<String>()
+                        if (f.optBoolean("resume_v1")) items.add("Resume v1")
+                        if (f.optBoolean("browse")) items.add("Files")
+                        if (f.optBoolean("browse_write")) items.add("Write")
+                        if (f.optBoolean("media")) items.add("Media")
+                        if (f.optBoolean("remote_control")) items.add("Remote")
+                        if (items.isNotEmpty()) "\nCapabilities · ${items.joinToString(" · ")}" else ""
+                    } ?: ""
                     detailsBox.addView(TextView(this@SenderActivity).apply {
-                        text = "Local IP · $ipStr\nTransport · QUIC / mutual TLS ($transportStr)\nLatency · $rttStr\nKey fingerprint:\n${engine.peerFingerprint}$errStr"
+                        text = "Local IP · $ipStr\nTransport · QUIC / mutual TLS ($transportStr)\nLatency · $rttStr$capsStr\nKey fingerprint:\n${engine.peerFingerprint}$errStr"
                         textSize = 12.5f
                         setTextColor(COL_TEXT_SECONDARY)
                         setPadding(0, 0, 0, dp(10))

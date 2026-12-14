@@ -10,6 +10,7 @@ object RelayBridge {
     }
 
     interface ListenerHandler {
+        fun capabilitiesJson(): String
         fun approveAction(action: String): String
         fun deviceAction(action: String): String
         fun transferRoot(): String

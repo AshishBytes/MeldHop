@@ -32,9 +32,42 @@ impl Manifest{
         validate_display_name(&self.name)
     }
 }
-#[derive(Default,Serialize,Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Features {pub resume_v1:bool,pub browse:bool,pub phone_status:bool,pub media:bool}
+pub struct Features {
+    pub resume_v1: bool,
+    pub browse: bool,
+    pub phone_status: bool,
+    pub media: bool,
+    pub browse_write: bool,
+    pub remote_control: bool,
+    pub backfill_v1: bool,
+    pub notifications: bool,
+    pub clipboard_image: bool,
+    pub sync_v2: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerConnectionState {
+    Unpaired,
+    Offline,
+    Discovering,
+    Connected,
+    PermissionDenied,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferLifecycle {
+    Queued,
+    Sending,
+    AwaitingConfirmation,
+    Paused,
+    Delivered,
+    Cancelled,
+    Failed,
+}
 
 pub const CLIPBOARD_LIMIT: usize = 65_536;
 
@@ -386,4 +419,38 @@ fn synthetic_sensitive_clipboard_is_excluded(){
         assert!(Share::Clipboard{text:text.into()}.validate().is_err());
     }
     for text in ["review slides","https://example.org/path"]{assert!(!private_clip(text));}
+}
+
+#[test]
+fn features_backward_compat_and_state_models() {
+    let legacy: Features = serde_json::from_str(r#"{"resume_v1":true,"browse":true}"#).unwrap();
+    assert!(legacy.resume_v1);
+    assert!(legacy.browse);
+    assert!(!legacy.phone_status);
+    assert!(!legacy.browse_write);
+    assert!(!legacy.remote_control);
+    assert!(!legacy.backfill_v1);
+
+    let full = Features {
+        resume_v1: true,
+        browse: true,
+        phone_status: true,
+        media: true,
+        browse_write: true,
+        remote_control: true,
+        backfill_v1: true,
+        notifications: true,
+        clipboard_image: true,
+        sync_v2: true,
+    };
+    let round: Features = serde_json::from_str(&serde_json::to_string(&full).unwrap()).unwrap();
+    assert_eq!(round, full);
+    assert_eq!(
+        serde_json::to_string(&PeerConnectionState::PermissionDenied).unwrap(),
+        "\"permission_denied\""
+    );
+    assert_eq!(
+        serde_json::to_string(&TransferLifecycle::AwaitingConfirmation).unwrap(),
+        "\"awaiting_confirmation\""
+    );
 }

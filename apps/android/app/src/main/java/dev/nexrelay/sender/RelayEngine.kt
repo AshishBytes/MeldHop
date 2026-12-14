@@ -64,6 +64,7 @@ class RelayEngine(private val context: Context) {
     @Volatile var peerJson: String? = null; private set
     @Volatile var peerName: String = ""; private set
     @Volatile var peerFingerprint: String = ""; private set
+    @Volatile var peerFeatures: JSONObject? = null; private set
     @Volatile var listening: Boolean = false; private set
     @Volatile var reachableIp: String? = null; private set
     @Volatile var reachableRttMs: Long? = null; private set
@@ -156,6 +157,19 @@ class RelayEngine(private val context: Context) {
         notifyObservers()
     }
 
+    fun isPermEnabled(key: String, default: Boolean): Boolean {
+        return when (store.getPref(key)) {
+            "true" -> true
+            "false" -> false
+            else -> default
+        }
+    }
+
+    fun setPermEnabled(key: String, enabled: Boolean) {
+        store.setPref(key, if (enabled) "true" else "false")
+        notifyObservers()
+    }
+
     fun getManualPeerIp(): String = store.getPref("manual_peer_ip") ?: ""
 
     fun setManualPeerIp(ip: String) {
@@ -190,6 +204,7 @@ class RelayEngine(private val context: Context) {
                 saf = SafVault(context, key)
                 lastSeenMs = 0L
                 reachableRttMs = null
+                peerFeatures = null
                 lastSharedClipText = null
                 retryFileUris.clear()
                 retryDownloadPayloads.clear()
@@ -297,6 +312,7 @@ class RelayEngine(private val context: Context) {
                         reachableIp = ip
                     }
                     reachableRttMs = rtt
+                    peerFeatures = obj.optJSONObject("features")
                     lastSeenMs = System.currentTimeMillis()
                     probeError = ""
                     mainHandler.post { if (peerJson==pj) drainQueue() }
@@ -338,15 +354,23 @@ class RelayEngine(private val context: Context) {
         store.setPref("shared_clipboard", "false")
         store.setPref("pending_clip_apply", "")
         store.setPref("phone_status", "false")
+        listOf("perm_browse", "perm_browse_write", "perm_media_controls", "perm_remote_control", "perm_notifications")
+            .forEach { store.setPref(it, "") }
         store.listSyncPairs().forEach { store.setSyncPairPaused(it.id, true) }
         val peers = savedPeers()
         peers.remove(scopeId)
         vault.save("peers", peers.toString())
         vault.forget("ip-$scopeId")
-        vault.forget("peer")
-        vault.forget("peer_ip")
+        val nextKey = peers.keys().asSequence().firstOrNull()
+        if (nextKey != null) {
+            vault.save("peer", peers.getString(nextKey))
+        } else {
+            vault.forget("peer")
+            vault.forget("peer_ip")
+        }
         reachableIp = null
         reachableRttMs = null
+        peerFeatures = null
         lastSeenMs = 0L
         probeError = ""
         reloadPeer()
@@ -844,6 +868,7 @@ class RelayEngine(private val context: Context) {
             val network = NetworkStatus.classifyPeerTransport(context, reachableIp)
             return "Battery $percent% · $source · $network · ${formatBytes(context.filesDir.usableSpace)} available"
         }
+        check(isPermEnabled("perm_media_controls", true)) { "Controls disabled for this PC" }
         check(windowFocused) { "Open NexRelay on the phone" }
         when (action) {
             "VolumeUp", "VolumeDown", "Mute" -> audio.adjustStreamVolume(
@@ -890,6 +915,27 @@ class RelayEngine(private val context: Context) {
     }
     private fun listenerHandler(owner: String, store: InboxStore, saf: SafVault, peerName: String) = object : RelayBridge.ListenerHandler {
         private fun authorize() { check(owner == peerJson) { "Device no longer active." } }
+        override fun capabilitiesJson(): String {
+            authorize()
+            val allowBrowse = store.getPref("perm_browse") != "false"
+            val allowBrowseWrite = allowBrowse && store.getPref("perm_browse_write") == "true"
+            val allowMedia = store.getPref("perm_media_controls") != "false"
+            val allowRemote = store.getPref("perm_remote_control") == "true"
+            val allowPhoneStatus = store.getPref("phone_status") == "true"
+            val allowNotifications = store.getPref("perm_notifications") == "true"
+            return JSONObject().apply {
+                put("resume_v1", true)
+                put("browse", allowBrowse)
+                put("browse_write", allowBrowseWrite)
+                put("phone_status", allowPhoneStatus)
+                put("media", allowMedia)
+                put("remote_control", allowRemote)
+                put("backfill_v1", true)
+                put("notifications", allowNotifications)
+                put("clipboard_image", true)
+                put("sync_v2", true)
+            }.toString()
+        }
         override fun deviceAction(action: String) = this@RelayEngine.deviceAction(action,owner)
         override fun approveAction(action: String): String {
             authorize()
@@ -980,11 +1026,23 @@ class RelayEngine(private val context: Context) {
             notifyObservers()
         }
 
-        override fun listRootsJson(): String = run { authorize(); saf.listRootsJson() }
+        override fun listRootsJson(): String = run {
+            authorize()
+            check(store.getPref("perm_browse") != "false") { "Folder browsing is disabled for this device." }
+            saf.listRootsJson()
+        }
 
-        override fun listFolderJson(rootId: String, folderId: String): String = run { authorize(); saf.listFolderJson(rootId, folderId) }
+        override fun listFolderJson(rootId: String, folderId: String): String = run {
+            authorize()
+            check(store.getPref("perm_browse") != "false") { "Folder browsing is disabled for this device." }
+            saf.listFolderJson(rootId, folderId)
+        }
 
-        override fun stagePullFile(rootId: String, fileId: String): String = run { authorize(); saf.stagePullFile(rootId, fileId) }
+        override fun stagePullFile(rootId: String, fileId: String): String = run {
+            authorize()
+            check(store.getPref("perm_browse") != "false") { "Folder browsing is disabled for this device." }
+            saf.stagePullFile(rootId, fileId)
+        }
     }
 
     private fun ensureChannels() {
