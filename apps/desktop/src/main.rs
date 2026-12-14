@@ -5,6 +5,12 @@ mod app;
 #[cfg(windows)]
 mod net;
 #[cfg(windows)]
+mod device;
+#[cfg(windows)]
+mod roots;
+#[cfg(windows)]
+mod backup;
+#[cfg(windows)]
 mod storage;
 
 #[cfg(windows)]
@@ -15,15 +21,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()?;
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([1020.0, 680.0])
+            .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([740.0, 500.0]),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
     eframe::run_native(
-        "NexRelay",
+        "NexRelay Desktop   ·   Local workspace",
         options,
-        Box::new(move |_| Ok(Box::new(app::NexRelayApp::new(runtime)?))),
+        Box::new(move |cc| {
+            app::configure_ui(&cc.egui_ctx);
+            let mut app = app::NexRelayApp::new(runtime)?;
+            app.mark_theme_applied();
+            Ok(Box::new(app))
+        }),
     )?;
     Ok(())
 }

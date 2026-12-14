@@ -1,0 +1,47 @@
+package dev.nexrelay.sender;
+import java.io.*;
+import java.net.*;
+import java.nio.file.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.Arrays;
+
+public class DownloadTest {
+    static int mode;
+    static final byte[] content = new byte[150123];
+    static class Response extends HttpURLConnection {
+        Response(URL url) { super(url); }
+        int offset() { return getRequestProperty("Range")==null || mode==1 ? 0 : 65536; }
+        public void disconnect() {}
+        public boolean usingProxy() {return false;}
+        public void connect() {}
+        public int getResponseCode(){return offset()==0?200:206;}
+        public String getHeaderField(String name){
+            if ("ETag".equals(name)) return mode==2?"\"changed\"":"\"v1\"";
+            if ("Content-Range".equals(name)) return mode==3?"bytes 0-7/8":"bytes 65536-150122/150123";
+            return null;
+        }
+        public long getContentLengthLong(){return content.length-offset();}
+        public InputStream getInputStream(){return new ByteArrayInputStream(content,offset(),content.length-offset());}
+    }
+    public static void main(String[] args) throws Exception {
+        new java.util.Random(4).nextBytes(content);
+        File dir=Files.createTempDirectory("nexrelay-http").toFile();
+        URL url=new URL(null,"https://example.invalid/file",new URLStreamHandler(){
+            protected URLConnection openConnection(URL u){return new Response(u);}
+        });
+        AtomicBoolean pause=new AtomicBoolean();
+        ManagedDownload.run(url,dir,false,pause,(n,t)->pause.set(true));
+        pause.set(false);
+        for (mode=1;mode<=3;mode++) {
+            try { ManagedDownload.run(url,dir,false,pause,(n,t)->{}); throw new AssertionError("invalid response accepted"); }
+            catch (IOException expected) { if(new File(dir,"content.part").length()!=65536) throw new AssertionError(); }
+        }
+        mode=0;
+        ManagedDownload.run(url,dir,false,pause,(n,t)->{});
+        File result=new File(dir,"download");
+        if(!Arrays.equals(content,Files.readAllBytes(result.toPath()))) throw new AssertionError();
+        Files.delete(result.toPath());
+        Files.delete(dir.toPath());
+        System.out.println("Passed: pause, ignored Range, changed ETag, malformed Content-Range, resume and byte equality");
+    }
+}

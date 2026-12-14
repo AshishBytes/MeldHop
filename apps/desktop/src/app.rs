@@ -171,6 +171,34 @@ struct StatusBadge {
     sidebar_sub: String,
 }
 
+fn semibold()->egui::FontFamily{egui::FontFamily::Name("Semibold".into())}
+pub fn configure_ui(ctx: &egui::Context) {
+    let mut fonts=egui::FontDefinitions::default();
+    let windows=std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_default().join("Fonts");
+    let mut bold=fonts.families[&egui::FontFamily::Proportional].clone();
+    for (file,key) in [("segoeui.ttf","Segoe UI"),("seguisb.ttf","Segoe UI Semibold"),("seguisym.ttf","Segoe UI Symbol")]{
+        if let Ok(data)=std::fs::read(windows.join(file)){
+            fonts.font_data.insert(key.into(),Arc::new(egui::FontData::from_owned(data)));
+            match file {
+                "segoeui.ttf" => {
+                    fonts.families.get_mut(&egui::FontFamily::Proportional).unwrap().insert(0,key.into());
+                }
+                "seguisb.ttf" => {
+                    bold.insert(0,key.into());
+                }
+                _ => {
+                    let prop = fonts.families.get_mut(&egui::FontFamily::Proportional).unwrap();
+                    prop.insert(1.min(prop.len()), key.into());
+                    bold.insert(1.min(bold.len()), key.into());
+                }
+            }
+        }
+    }
+    fonts.families.insert(semibold(),bold);
+    ctx.set_fonts(fonts);
+    ctx.set_visuals(build_light_visuals());
+    ctx.style_mut(|style|style.spacing.button_padding=egui::vec2(9.,4.));
+}
 fn build_light_visuals() -> egui::Visuals {
     let mut v = egui::Visuals::light();
     v.dark_mode = false;
@@ -243,7 +271,7 @@ fn pill_badge(
                         ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
                     ui.painter().circle_filled(rect.center(), 3.5, dot);
                 }
-                ui.label(RichText::new(text).size(11.5).color(text_color).strong());
+                ui.label(RichText::new(text).size(11.5).color(text_color).family(semibold()).strong());
             });
         });
 }
@@ -267,7 +295,7 @@ fn button_with_colors(
         RichText::new(label)
             .size(text_size)
             .color(text_color)
-            .strong()
+            .family(semibold()).strong()
     } else {
         RichText::new(label).size(text_size).color(text_color)
     };
@@ -283,11 +311,13 @@ fn button_with_colors(
         visuals.widgets.active.weak_bg_fill = hover_fill;
         visuals.widgets.active.bg_stroke = normal_stroke;
         let btn = egui::Button::new(rich)
-            .fill(normal_fill)
-            .stroke(normal_stroke)
+            .frame(true)
             .corner_radius(CornerRadius::same(radius))
             .min_size(min_size);
         let resp = ui.add_enabled(enabled, btn);
+        if resp.has_focus() {
+            ui.painter().rect_stroke(resp.rect.expand(2.0),radius,Stroke::new(1.5_f32, BLUE_ACCENT),egui::StrokeKind::Outside);
+        }
         if enabled && resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -436,7 +466,7 @@ fn filter_pill(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Response
         (BG_PILL, Stroke::new(1.0_f32, BORDER_SUBTLE), TEXT_MUTED)
     };
     let text = if selected {
-        RichText::new(label).size(12.0).color(color).strong()
+        RichText::new(label).size(12.0).color(color).family(semibold()).strong()
     } else {
         RichText::new(label).size(12.0).color(color)
     };
@@ -464,9 +494,11 @@ fn draw_bottom_border(ui: &egui::Ui) {
 }
 
 pub struct NexRelayApp {
-    runtime: Runtime,
+    runtime: Arc<Runtime>,
+    peers:Vec<Peer>,
     root: PathBuf,
     db: Connection,
+    nav_icons: HashMap<(&'static str,bool), egui::TextureHandle>,
     theme_applied: bool,
     tab: NavTab,
     files_tab: FilesSubTab,
@@ -493,6 +525,9 @@ pub struct NexRelayApp {
     pairing_ip_input: String,
     local_ifaces: Vec<LocalInterface>,
     qr: Option<egui::TextureHandle>,
+    confirm_forget:bool,
+    device_response:String,
+    control:Option<(nexrelay_protocol::Action,oneshot::Sender<bool>)>,
     approval: Option<(String, oneshot::Sender<bool>)>,
 
     // Timeline & composer
@@ -500,6 +535,7 @@ pub struct NexRelayApp {
     inbox_search: String,
     inbox_filter: InboxFilter,
     direction_filter: DirectionFilter,
+    saved_only:bool,
     thumbnails: HashMap<i64, Option<egui::TextureHandle>>,
     preview_modal: Option<PreviewModal>,
     staged_files: Vec<(String, PathBuf, u64)>,
@@ -533,6 +569,7 @@ pub struct NexRelayApp {
     phone_browse_error: String,
 
     // Folder sync
+    backup:Option<(i64,Arc<AtomicBool>)>,backup_status:String,
     sync_pairs: Vec<SyncPair>,
     sync_pc_folder_input: String,
     sync_phone_folder_idx: usize,
@@ -550,19 +587,52 @@ pub struct NexRelayApp {
 }
 
 impl NexRelayApp {
-    pub fn new(runtime: Runtime) -> Result<Self> {
+    pub fn new(runtime: Runtime) -> Result<Self> {Self::load(Arc::new(runtime))}
+
+    pub fn mark_theme_applied(&mut self) {
+        self.theme_applied = true;
+    }
+
+    fn reload_workspace(&mut self,ctx:&egui::Context){
+        if let Some((_,cancel))=self.backup.take(){cancel.store(true,Ordering::Relaxed);}
+        self.stop_listener();
+        self.stop_pairing();
+        for active in self.in_flight_items.values(){active.cancel.store(true,Ordering::Relaxed);}
+        if let Some(active)=&self.active_transfer{active.cancel.store(true,Ordering::Relaxed);}
+        match Self::load(self.runtime.clone()){
+            Ok(next)=>{*self=next;ctx.request_repaint();}
+            Err(error)=>{self.peer=None;self.error_banner=error.to_string();}
+        }
+    }
+
+    fn load(runtime: Arc<Runtime>) -> Result<Self> {
         if storage::read_credential::<Identity>("identity")?.is_none() {
             storage::save_credential("identity", &Identity::create("My PC".into())?)?;
         }
-        let root = storage::app_root()?;
-        let db = storage::open_db(&root)?;
-        let peer: Option<Peer> = storage::read_credential("phone")?;
+        let base=storage::app_root()?;
+        let catalog=storage::open_db(&base)?;
+        let peer:Option<Peer>=storage::read_credential("phone")?;
+        if let Some(p)=&peer {
+            if storage::get_setting(&catalog,"legacy_peer")?.is_none(){
+                storage::set_setting(&catalog,"legacy_peer",&trusted::peer_id(p))?;
+                if let Some(ip)=storage::read_credential::<String>("peer_hint_ip")?.and_then(|ip|ip.parse().ok()){storage::remember_ip(p,ip);}
+            }
+            if !storage::profiles()?.iter().any(|other|other.certificate==p.certificate){storage::enroll(p)?;}
+        }
+        let peers=storage::profiles()?;
+        let peer=peer.or_else(||peers.first().cloned());
+        let root=match &peer{Some(p)=>storage::profile_dir(&base,p)?,None=>base};
+        let peer_hint_ip: Option<Ipv4Addr> =
+            peer.as_ref().and_then(|p|storage::read_credential::<String>(&format!("hint-{}",trusted::peer_id(p))).ok().flatten()).and_then(|s|s.parse().ok());
+        Self::from_profile(runtime,root,peer,peers,peer_hint_ip)
+    }
+
+    fn from_profile(runtime:Arc<Runtime>,root:PathBuf,peer:Option<Peer>,peers:Vec<Peer>,peer_hint_ip:Option<Ipv4Addr>)->Result<Self>{
+        let db=storage::open_db(&root)?;
         let peer_fingerprint = peer
             .as_ref()
             .map(trusted::peer_fingerprint)
             .unwrap_or_default();
-        let peer_hint_ip: Option<Ipv4Addr> =
-            storage::read_credential::<String>("peer_hint_ip")?.and_then(|s| s.parse().ok());
         let manual_ip_input = storage::get_setting(&db, "manual_peer_ip")?.unwrap_or_default();
         let shared_clipboard =
             storage::get_setting(&db, "shared_clipboard")?.as_deref() == Some("true");
@@ -582,14 +652,16 @@ impl NexRelayApp {
         let download_handoffs = storage::list_download_handoffs(&db)?;
 
         let (event_tx, event_rx) = mpsc::channel();
-        let initial_clip = arboard::Clipboard::new()
+        let initial_clip = if shared_clipboard {arboard::Clipboard::new()
             .ok()
-            .and_then(|mut c| c.get_text().ok());
+            .and_then(|mut c| c.get_text().ok())}else{None};
 
         Ok(Self {
             runtime,
+            peers,
             root,
             db,
+            nav_icons: HashMap::new(),
             theme_applied: false,
             tab: NavTab::Workspace,
             files_tab: FilesSubTab::SharedFromPeer,
@@ -613,10 +685,13 @@ impl NexRelayApp {
             local_ifaces,
             qr: None,
             approval: None,
+            confirm_forget:false,
+            control:None,device_response:String::new(),
             inbox_items,
             inbox_search: String::new(),
             inbox_filter: InboxFilter::All,
             direction_filter: DirectionFilter::All,
+            saved_only:false,
             thumbnails: HashMap::new(),
             preview_modal: None,
             staged_files: Vec::new(),
@@ -644,12 +719,13 @@ impl NexRelayApp {
             phone_current_root: None,
             phone_browse_loading: false,
             phone_browse_error: String::new(),
+            backup:None,backup_status:String::new(),
             sync_pairs,
             sync_pc_folder_input: String::new(),
             sync_phone_folder_idx: 0,
             sync_phone_manual_name: String::new(),
-            sync_direction_idx: 0,
-            sync_conflict_idx: 0,
+            sync_direction_idx: 1,
+            sync_conflict_idx: 3,
             sync_stats_cache: HashMap::new(),
             download_handoffs,
             dl_url_input: String::new(),
@@ -807,19 +883,16 @@ impl NexRelayApp {
                     self.qr = None;
                     self.approval = Some((name, tx));
                 }
-                AppEvent::Paired { peer, remote_ip } => {
-                    self.stop_pairing();
-                    self.adding_device = false;
-                    self.peer_fingerprint = trusted::peer_fingerprint(&peer);
-                    self.peer = Some(peer);
-                    self.peer_hint_ip = remote_ip;
-                    self.reachable_ip = remote_ip;
-                    self.reachable_transport = remote_ip.map(net::classify_transport);
-                    self.last_seen = remote_ip.map(|_| Instant::now());
-                    self.error_banner.clear();
-                    self.stop_listener();
-                    self.ensure_listener(ctx);
+                AppEvent::Paired {peer,remote_ip} => {
+                    if let Some(ip)=remote_ip {storage::remember_ip(&peer,ip);}
+                    self.reload_workspace(ctx);
+                    return;
                 }
+                AppEvent::DeviceResponse(msg)=>self.device_response=msg,
+                AppEvent::Control(action,decision)=>{
+                    if self.control.is_some(){let _=decision.send(false);}else{self.control=Some((action,decision));}
+                }
+                AppEvent::Backup(message,finished)=>{self.backup_status=message;if finished{self.backup=None;self.sync_stats_cache.clear();}}
                 AppEvent::Listening => {
                     self.listening = true;
                 }
@@ -895,7 +968,7 @@ impl NexRelayApp {
                     if receipt == "delivered" {
                         self.retry_sources.remove(&inbox_id);
                         if self.pending_note_inbox_id == Some(inbox_id) {
-                            self.compose_text.clear();
+                            if self.inbox_items.iter().any(|i|i.id==inbox_id && i.title==self.compose_text.trim()){self.compose_text.clear();}
                             self.pending_note_inbox_id = None;
                         }
                     } else if receipt == "failed" && self.pending_note_inbox_id == Some(inbox_id) {
@@ -909,7 +982,7 @@ impl NexRelayApp {
                 AppEvent::TransferFinished { id, ok, detail } => {
                     self.in_flight_items
                         .retain(|_, item| item.transfer_id != id);
-                    if let Some(active) = self.active_transfer.take()
+                    if let Some(active) = self.active_transfer.take_if(|a|a.id==id)
                         && active.id == id
                         && ok
                         && active.label.starts_with("Copying ")
@@ -958,6 +1031,7 @@ impl NexRelayApp {
             && let Ok(text) = cb.get_text()
             && !text.is_empty()
             && text.len() <= nexrelay_protocol::CLIPBOARD_LIMIT
+            && !nexrelay_protocol::private_clip(&text)
             && self.last_clipboard_seen.as_deref() != Some(text.as_str())
         {
             self.last_clipboard_seen = Some(text.clone());
@@ -967,9 +1041,13 @@ impl NexRelayApp {
 
     fn open_clipboard_modal(&mut self) {
         self.error_banner.clear();
+        if let Ok(mut cb)=arboard::Clipboard::new() && cb.get_text().is_err() && let Ok(image)=cb.get_image(){
+            if let Err(e)=self.stage_image(image){self.error_banner=e.to_string();}else{self.tab=NavTab::Workspace;}
+            return;
+        }
         match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
             Ok(text) if !text.is_empty() => {
-                if text.len() > nexrelay_protocol::CLIPBOARD_LIMIT {
+                if nexrelay_protocol::private_clip(&text){ self.error_banner="This clipboard may contain a private code. Sharing blocked.".into(); }else if text.len() > nexrelay_protocol::CLIPBOARD_LIMIT {
                     self.error_banner = "Clipboard text exceeds 64 KiB limit.".into();
                 } else {
                     self.clipboard_modal = Some(text);
@@ -1215,6 +1293,19 @@ impl NexRelayApp {
         });
     }
 
+    fn stage_image(&mut self, image:arboard::ImageData<'_>)->Result<()>{
+        let width=u32::try_from(image.width)?;
+        let height=u32::try_from(image.height)?;
+        anyhow::ensure!(u64::from(width)*u64::from(height)<=40_000_000,"Clipboard image too large");
+        let dir=self.root.join("pasted");
+        std::fs::create_dir_all(&dir)?;
+        let mut staged=tempfile::Builder::new().prefix("Clipboard-").suffix(".png").tempfile_in(&dir)?;
+        image::write_buffer_with_format(&mut staged,&image.bytes,width,height,image::ColorType::Rgba8,image::ImageFormat::Png)?;
+        let (_,path)=staged.keep()?;
+        self.queue_paths(&[path]);
+        Ok(())
+    }
+
     fn queue_paths(&mut self, paths: &[PathBuf]) {
         for path in paths {
             if path.is_file() {
@@ -1261,7 +1352,9 @@ impl NexRelayApp {
         if self.staged_files.is_empty() {
             return;
         }
-        let staged = std::mem::take(&mut self.staged_files);
+        let offline=self.last_seen.is_none_or(|t|t.elapsed()>=Duration::from_secs(45));
+        let staged = self.staged_files.clone();
+        let Ok(tx)=self.db.unchecked_transaction() else{self.error_banner="Could not save outbox".into();return;};
         self.attachment_removed_hint = false;
         let mut batch: Vec<(i64, String, PathBuf)> = Vec::with_capacity(staged.len());
         let mut sizes: Vec<(i64, u64)> = Vec::with_capacity(staged.len());
@@ -1274,7 +1367,7 @@ impl NexRelayApp {
                 "file",
                 "sent",
                 Some(size as i64),
-                "sending",
+                if offline {"queued"}else{"sending"},
             ) {
                 Ok(inbox_id) => {
                     self.retry_sources.insert(
@@ -1294,9 +1387,12 @@ impl NexRelayApp {
                 }
             }
         }
+        if let Err(e)=tx.commit(){self.error_banner=e.to_string();return;}
+        self.staged_files.clear();
         if let Ok(items) = storage::list_inbox(&self.db) {
             self.inbox_items = items;
         }
+        if offline{return;}
         let first_label = batch
             .first()
             .map(|(_, n, _)| format!("Sending {n}"))
@@ -1417,13 +1513,22 @@ impl NexRelayApp {
 impl eframe::App for NexRelayApp {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         if !self.theme_applied {
-            ctx.set_visuals(build_light_visuals());
+            configure_ui(ctx);
             self.theme_applied = true;
         }
 
         self.poll_events(ctx);
         self.ensure_listener(ctx);
         self.poll_shared_clipboard(ctx);
+        if self.last_seen.is_some_and(|t|t.elapsed()<Duration::from_secs(45)) && self.active_transfer.is_none() && self.in_flight_items.is_empty()
+            && let Some(queued)=self.inbox_items.iter().filter(|i|i.receipt=="queued" && i.direction=="sent" && i.kind=="file").min_by_key(|i|i.id).cloned() {
+            if queued.file.as_ref().is_some_and(|p|p.is_file()){
+                self.retry_failed_item(ctx,&queued);
+            }else {
+                let _=storage::update_inbox_receipt(&self.db,queued.id,"failed",Some("Original file unavailable"));
+                if let Ok(items)=storage::list_inbox(&self.db){self.inbox_items=items;}
+            }
+        }
 
         // Periodic background reachability refresh when paired
         if self.peer.is_some() {
@@ -1436,6 +1541,12 @@ impl eframe::App for NexRelayApp {
             }
         }
 
+        if self.tab==NavTab::Workspace && self.clipboard_modal.is_none() && self.preview_modal.is_none() &&
+            ctx.input(|i|i.modifiers.command && i.key_pressed(egui::Key::V)) &&
+            let Ok(mut clipboard)=arboard::Clipboard::new() && clipboard.get_text().is_err() &&
+            let Ok(image)=clipboard.get_image() && let Err(e)=self.stage_image(image) {
+            self.error_banner=e.to_string();
+        }
         // Global file drop support
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
@@ -1449,6 +1560,11 @@ impl eframe::App for NexRelayApp {
             self.tab = NavTab::Workspace;
         }
 
+        self.render_panels(ctx);
+    }
+}
+impl NexRelayApp{
+    fn render_panels(&mut self,ctx:&egui::Context){
         self.render_sidebar(ctx);
 
         if self.tab == NavTab::Workspace {
@@ -1467,8 +1583,34 @@ impl eframe::App for NexRelayApp {
                 NavTab::Devices => self.render_devices(ui, ctx),
             });
 
+        if self.confirm_forget && let Some(peer)=self.peer.clone(){
+            egui::Modal::new(egui::Id::new("forget")).show(ctx,|ui|{
+                ui.heading(format!("Forget {}?",peer.name));
+                ui.label("This stops transfers and revokes shared folders. Local files and history stay on this PC.");
+                ui.horizontal(|ui|{
+                    if secondary_button(ui,"Cancel").clicked(){self.confirm_forget=false;}
+                    if primary_button(ui,true,"Forget device").clicked(){
+                        self.confirm_forget=false;
+                        if let Err(err)=storage::forget(&peer){self.error_banner=err.to_string();}else{self.reload_workspace(ctx);}
+                    }
+                });
+            });
+        }
         self.render_preview_modal(ctx);
         self.render_clipboard_modal(ctx);
+        if self.control.as_ref().is_some_and(|(_,tx)|tx.is_closed()){self.control=None;}
+        if let Some((action,_))=&self.control{
+            let mut choice=None;
+            egui::Modal::new(egui::Id::new("control")).show(ctx,|ui|{
+                ui.heading("Remote control request");
+                ui.label(format!("Allow {} to use {action:?} once?",self.peer_label()));
+                ui.horizontal(|ui|{
+                    if secondary_button(ui,"Deny").clicked() || ctx.input(|i|i.key_pressed(egui::Key::Escape)){choice=Some(false);}
+                    if primary_button(ui,true,"Allow once").clicked(){choice=Some(true);}
+                });
+            });
+            if let Some(allow)=choice && let Some((_,tx))=self.control.take(){let _=tx.send(allow);}
+        }
     }
 }
 
@@ -1499,18 +1641,19 @@ impl NexRelayApp {
         let badge = self.status_badge();
         egui::SidePanel::left("sidebar")
             .resizable(false)
-            .exact_width(224.0)
+            .exact_width(if ctx.content_rect().width()<950.0 {174.0} else {224.0})
             .frame(
                 egui::Frame::new()
                     .fill(BG_WORKSPACE)
-                    .inner_margin(Margin::symmetric(12, 14)),
+                    .inner_margin(Margin::symmetric(13, 15)),
             )
             .show(ctx, |ui| {
                 // Brand header: NR blue rounded badge (26x26 r=8) + NexRelay + Local Workspace
                 ui.horizontal(|ui| {
+                    ui.add_space(8.0);
                     ui.spacing_mut().item_spacing.x = 10.0;
                     let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
+                        ui.allocate_exact_size(egui::vec2(30.0, 25.0), egui::Sense::hover());
                     ui.painter()
                         .rect_filled(rect, CornerRadius::same(8), BLUE_ACCENT);
                     ui.painter().text(
@@ -1526,7 +1669,7 @@ impl NexRelayApp {
                             RichText::new("NexRelay")
                                 .size(14.0)
                                 .color(TEXT_PRIMARY)
-                                .strong(),
+                                .family(semibold()).strong(),
                         );
                         ui.label(RichText::new("Local Workspace").size(11.0).color(TEXT_TAG));
                     });
@@ -1547,21 +1690,25 @@ impl NexRelayApp {
                     } else {
                         (Color32::TRANSPARENT, BG_PILL, Stroke::NONE, TEXT_PRIMARY)
                     };
-                    if button_with_colors(
-                        ui,
-                        true,
-                        nav.label(),
-                        13.0,
-                        selected,
-                        fill,
-                        hover_fill,
-                        stroke,
-                        text_color,
-                        12,
-                        egui::vec2(ui.available_width(), 34.0),
-                    )
-                    .clicked()
-                    {
+                    let data: &[u8] = match (nav,selected) {
+(NavTab::Workspace,true) => include_bytes!("../../../assets/nav/workspace_active.png"),
+(NavTab::Workspace,false) => include_bytes!("../../../assets/nav/workspace.png"),
+(NavTab::Files,true) => include_bytes!("../../../assets/nav/files_active.png"),
+(NavTab::Files,false) => include_bytes!("../../../assets/nav/files.png"),
+(NavTab::Devices,true) => include_bytes!("../../../assets/nav/devices_active.png"),
+(NavTab::Devices,false) => include_bytes!("../../../assets/nav/devices.png"),
+                    };
+                    let texture: egui::TextureHandle = self.nav_icons.entry((nav.label(),selected)).or_insert_with(||{
+                        let image=image::load_from_memory(data).expect("embedded navigation PNG").to_rgba8();
+                        ctx.load_texture(nav.label(),egui::ColorImage::from_rgba_unmultiplied([image.width() as usize,image.height() as usize],image.as_raw()),egui::TextureOptions::LINEAR)
+                    }).clone();
+                    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), if selected {40.0} else {38.0}),egui::Sense::click());
+                    response.widget_info(||egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel,true,selected,nav.label()));
+                    let hovered=response.hovered();
+                    ui.painter().rect(rect,12,if hovered {hover_fill} else {fill},if response.has_focus(){Stroke::new(1.5_f32,BLUE_ACCENT)}else{stroke},egui::StrokeKind::Inside);
+                    ui.painter().image(texture.id(),egui::Rect::from_center_size(rect.left_center()+egui::vec2(21.,0.),egui::vec2(18.,18.)),egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.,1.)),Color32::WHITE);
+                    ui.painter().text(rect.left_center()+egui::vec2(41.,0.),egui::Align2::LEFT_CENTER,nav.label(),egui::FontId::proportional(13.),text_color);
+                    if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         self.tab = nav;
                         if nav == NavTab::Files && self.files_tab == FilesSubTab::SharedFromPeer {
                             self.maybe_fetch_phone_roots(ctx);
@@ -1570,6 +1717,21 @@ impl NexRelayApp {
                     ui.add_space(4.0);
                 }
 
+                if self.peer.is_some(){
+                    let mut switch=None;
+                    ui.menu_button(if self.saved_only{"Saved messages"}else{"+ New chat"},|ui|{
+                        if ui.button(if self.saved_only{"All messages"}else{"Saved messages"}).clicked(){self.tab=NavTab::Workspace;self.saved_only= !self.saved_only;ui.close();}
+                        for peer in &self.peers{
+                            if ui.button(format!("{} · {}",peer.name, &trusted::peer_fingerprint(peer)[..4])).clicked(){switch=Some(peer.clone());ui.close();}
+                        }
+                        if ui.button("Add device…").clicked(){self.tab=NavTab::Devices;self.adding_device=true;self.local_ifaces=net::local_interfaces();ui.close();}
+                    });
+                    if let Some(peer)=switch && self.peer.as_ref().is_none_or(|p|p.certificate!=peer.certificate){
+                        if self.active_transfer.is_some()||!self.in_flight_items.is_empty(){self.error_banner="Finish or cancel the current transfer before switching chats.".into();}
+                        else if let Err(e)=storage::save_credential("phone",&peer){self.error_banner=e.to_string();}
+                        else{self.reload_workspace(ctx);}
+                    }
+                }
                 // Bottom paired-device card (Figma PairedPeerCard #FFFFFF, 1px #D8E0EA, r=12)
                 let footer_h = if self.active_transfer.is_some() {
                     148.0
@@ -1592,7 +1754,7 @@ impl NexRelayApp {
                                     RichText::new(&active.label)
                                         .size(12.0)
                                         .color(TEXT_PRIMARY)
-                                        .strong(),
+                                        .family(semibold()).strong(),
                                 )
                                 .truncate(),
                             );
@@ -1619,9 +1781,7 @@ impl NexRelayApp {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            let (rect, _) =
-                                ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                            ui.painter().circle_filled(rect.center(), 4.0, badge.dot);
+                            ui.painter().circle_filled(egui::pos2(ui.max_rect().right()-4.,ui.cursor().top()+8.),4.,badge.dot);
                             let name = self
                                 .peer
                                 .as_ref()
@@ -1629,7 +1789,7 @@ impl NexRelayApp {
                                 .unwrap_or("No device paired");
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(name).size(13.0).color(TEXT_PRIMARY).strong(),
+                                    RichText::new(name).size(13.0).color(TEXT_PRIMARY).family(semibold()).strong(),
                                 )
                                 .truncate(),
                             );
@@ -1666,16 +1826,14 @@ impl NexRelayApp {
                 ui.set_min_height(38.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
+                    let wide=ui.available_width()>760.0;
                             ui.label(
-                                RichText::new(&peer_title)
+                                RichText::new(peer_title.chars().take(if wide{26}else{12}).collect::<String>())
                                     .size(16.0)
                                     .color(TEXT_PRIMARY)
-                                    .strong(),
+                                    .family(semibold()).strong(),
                             );
+if wide && self.peer.is_some(){ui.label(RichText::new("Android Phone").size(11.0).color(TEXT_TAG));}
                             pill_badge(
                                 ui,
                                 &badge.text,
@@ -1684,9 +1842,6 @@ impl NexRelayApp {
                                 badge.text_color,
                                 Some(badge.dot),
                             );
-                        });
-                        ui.label(RichText::new("Android Phone").size(11.0).color(TEXT_TAG));
-                    });
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
@@ -1707,7 +1862,7 @@ impl NexRelayApp {
                             .inner_margin(Margin::symmetric(10, 6));
                         search_frame.show(ui, |ui| {
                             ui.add_sized(
-                                [250.0, 20.0],
+                                [(ui.available_width()-26.0).clamp(68.0,245.0), 20.0],
                                 egui::TextEdit::singleline(&mut self.inbox_search)
                                     .frame(false)
                                     .hint_text("Search files, screenshots, notes, and links"),
@@ -1792,6 +1947,7 @@ impl NexRelayApp {
             .inbox_items
             .iter()
             .filter(|item| {
+                if self.saved_only && !storage::item_flags(&self.db,item.id).unwrap_or_default().1{return false;}
                 if !query.is_empty()
                     && !item.title.to_ascii_lowercase().contains(&query)
                     && !item.sender.to_ascii_lowercase().contains(&query)
@@ -1830,7 +1986,7 @@ impl NexRelayApp {
             .partition(|item| !today_date.is_empty() && item.arrived.starts_with(&today_date));
         let has_earlier = !earlier_items.is_empty();
 
-        // Main scrollable timeline area (#F8FAFC, 568px centered column)
+        // Main scrollable timeline area (#F8FAFC, 568px column)
         let scroll_h = (ui.available_height() - 28.0).max(120.0);
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), scroll_h),
@@ -1838,18 +1994,14 @@ impl NexRelayApp {
             |ui| {
                 egui::Frame::new()
                     .fill(BG_WORKSPACE)
-                    .inner_margin(Margin::symmetric(24, 16))
+                    .inner_margin(Margin::symmetric(32, 20))
                     .show(ui, |ui| {
                         egui::ScrollArea::vertical()
                             .id_salt("timeline_scroll")
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 let col_w = ui.available_width().min(568.0);
-                                let side_pad = ((ui.available_width() - col_w) * 0.5).max(0.0);
                                 ui.horizontal(|ui| {
-                                    if side_pad > 0.0 {
-                                        ui.add_space(side_pad);
-                                    }
                                     ui.allocate_ui_with_layout(
                                         egui::vec2(col_w, 0.0),
                                         egui::Layout::top_down(egui::Align::Min),
@@ -1899,7 +2051,7 @@ impl NexRelayApp {
                                                     RichText::new("Earlier in this workspace")
                                                         .size(12.0)
                                                         .color(TEXT_SECONDARY)
-                                                        .strong(),
+                                                        .family(semibold()).strong(),
                                                 );
                                                 if self.scroll_to_earlier_requested {
                                                     earlier_hdr.scroll_to_me(Some(egui::Align::TOP));
@@ -1937,10 +2089,10 @@ impl NexRelayApp {
                         if has_earlier {
                             let resp = ui.add(
                                 egui::Button::new(
-                                    RichText::new("Jump to older items v")
+                                    RichText::new("Jump to older items ↓")
                                         .size(11.0)
                                         .color(BLUE_DARK)
-                                        .strong(),
+                                        .family(semibold()).strong(),
                                 )
                                 .frame(false),
                             );
@@ -2008,7 +2160,7 @@ impl NexRelayApp {
                             RichText::new(&item.title)
                                 .size(13.0)
                                 .color(TEXT_PRIMARY)
-                                .strong(),
+                                .family(semibold()).strong(),
                         )
                         .wrap(),
                     );
@@ -2111,49 +2263,83 @@ impl NexRelayApp {
 
                 ui.add_space(10.0);
 
-                // Content block: image preview container (#E5F0FC) OR type badge + title
+                // Content block: image preview container (#E5F0FC on left, meta + actions on right) OR type badge + title
+                let mut rendered_thumb_actions = false;
                 if let Some(tex) = thumb {
-                    egui::Frame::new()
-                        .fill(THUMB_BG)
-                        .stroke(Stroke::new(1.0_f32, BORDER_CARD))
-                        .corner_radius(CornerRadius::same(12))
-                        .inner_margin(Margin::same(6))
-                        .show(ui, |ui| {
-                            let img = egui::Image::new((tex.id(), egui::vec2(224.0, 92.0)))
-                                .maintain_aspect_ratio(true)
-                                .corner_radius(CornerRadius::same(8))
-                                .sense(egui::Sense::click());
-                            let resp = ui.add(img).on_hover_text("Click to preview");
-                            if resp.hovered() {
-                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    let compact_actions = !item.is_awaiting_confirmation()
+                        && !item.is_sending()
+                        && !item.is_failed();
+                    rendered_thumb_actions = compact_actions;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 14.0;
+                        egui::Frame::new()
+                            .fill(THUMB_BG)
+                            .stroke(Stroke::new(1.0_f32, BORDER_CARD))
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(Margin::same(6))
+                            .show(ui, |ui| {
+                                let sized = egui::load::SizedTexture::new(tex.id(), tex.size_vec2());
+                                let img = egui::Image::new(sized)
+                                    .max_size(egui::vec2(212.0, 84.0))
+                                    .maintain_aspect_ratio(true)
+                                    .corner_radius(CornerRadius::same(8))
+                                    .sense(egui::Sense::click());
+                                let mut resp = None;
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(212.0, 84.0),
+                                    egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                                    |ui| {
+                                        resp = Some(ui.add(img).on_hover_text("Click to preview"));
+                                    },
+                                );
+                                if let Some(resp) = resp {
+                                    if resp.hovered() {
+                                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if resp.clicked()
+                                        && let Some(path) = item.file.as_deref()
+                                    {
+                                        self.open_preview_modal(ctx, item, path);
+                                    }
+                                }
+                            });
+                        ui.vertical(|ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&item.title)
+                                        .size(13.5)
+                                        .color(TEXT_PRIMARY)
+                                        .family(semibold()).strong(),
+                                )
+                                .wrap(),
+                            );
+                            if let Some(b) = item.size_bytes {
+                                let dims = if tex.size()[0] > 0 && tex.size()[1] > 0 {
+                                    format!(" · {} × {}", tex.size()[0], tex.size()[1])
+                                } else {
+                                    String::new()
+                                };
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{}{} · {}",
+                                        format_bytes(b.max(0) as u64),
+                                        dims,
+                                        if is_sent {
+                                            format!("To {peer_name}")
+                                        } else {
+                                            format!("From {peer_name}")
+                                        },
+                                    ))
+                                    .size(11.5)
+                                    .color(TEXT_MUTED),
+                                );
                             }
-                            if resp.clicked()
-                                && let Some(path) = item.file.as_deref()
-                            {
-                                self.open_preview_modal(ctx, item, path);
+                            if compact_actions {
+                                ui.add_space(6.0);
+                                self.render_item_actions(ui, ctx, item, cat.clone(), true);
                             }
                         });
-                    ui.add_space(8.0);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&item.title)
-                                .size(13.5)
-                                .color(TEXT_PRIMARY)
-                                .strong(),
-                        )
-                        .wrap(),
-                    );
-                    if let Some(b) = item.size_bytes {
-                        ui.label(
-                            RichText::new(format!(
-                                "{} · {}",
-                                item.arrived,
-                                format_bytes(b.max(0) as u64)
-                            ))
-                            .size(11.5)
-                            .color(TEXT_MUTED),
-                        );
-                    }
+                    });
                 } else {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
@@ -2180,7 +2366,7 @@ impl NexRelayApp {
                                     RichText::new(&item.title)
                                         .size(13.5)
                                         .color(TEXT_PRIMARY)
-                                        .strong(),
+                                        .family(semibold()).strong(),
                                 )
                                 .wrap(),
                             );
@@ -2276,8 +2462,10 @@ impl NexRelayApp {
                     });
                 }
 
-                ui.add_space(8.0);
-                self.render_item_actions(ui, ctx, item, cat, true);
+                if !rendered_thumb_actions {
+                    ui.add_space(8.0);
+                    self.render_item_actions(ui, ctx, item, cat, true);
+                }
             });
         ui.add_space(12.0);
     }
@@ -2292,6 +2480,43 @@ impl NexRelayApp {
     ) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
+            if item.receipt=="queued" && secondary_button(ui,"Cancel queued send").clicked(){
+                let _=storage::update_inbox_receipt(&self.db,item.id,"failed",Some("Cancelled before sending"));
+                if let Ok(items)=storage::list_inbox(&self.db){self.inbox_items=items;}
+            }
+            if !item.is_sending(){
+                let (pinned,saved)=storage::item_flags(&self.db,item.id).unwrap_or_default();
+                ui.push_id(item.id,|ui|ui.menu_button(if pinned {"Pinned · More"} else {"More"},|ui|{
+                    let mut flags=None;
+                    if ui.button(if pinned {"Unpin"}else{"Pin"}).clicked(){flags=Some((!pinned,saved,false));}
+                    if ui.button(if saved {"Remove from saved"}else{"Save message"}).clicked(){flags=Some((pinned,!saved,false));}
+                    if ui.button("Reply in composer").clicked(){
+                        self.compose_text=format!("> {}\n{}",item.title.chars().take(180).collect::<String>(),self.compose_text);
+                        ui.close();
+                    }
+                    if !self.in_flight_items.is_empty()||self.active_transfer.is_some(){ui.label("Forwarding available after transfer.");}
+                    else{ui.menu_button("Forward to…",|ui|{
+                        for peer in self.peers.clone(){
+                            if ui.button(format!("{} · {}",peer.name,&trusted::peer_fingerprint(&peer)[..4])).clicked(){
+                                if let Err(e)=storage::save_credential("phone",&peer){self.error_banner=e.to_string();return;}
+                                self.reload_workspace(ctx);
+                                if self.peer.as_ref().is_some_and(|p|p.certificate==peer.certificate){
+                                    if let Some(path)=&item.file{self.queue_paths(std::slice::from_ref(path));}
+                                    else {self.compose_text=item.title.clone();}
+                                }
+                                ui.close();
+                            }
+                        }
+                    });}
+                    if ui.button("Remove from this timeline only").clicked(){flags=Some((false,false,true));}
+                    if let Some((pin,save,hide))=flags{
+                        match storage::mark_item(&self.db,item.id,pin,save,hide).and_then(|_| storage::list_inbox(&self.db)){
+                            Ok(items)=>self.inbox_items=items,Err(err)=>self.error_banner=err.to_string()
+                        }
+                        ui.close();
+                    }
+                }));
+            }
             if let Some(path) = &item.file {
                 if path.exists() {
                     let is_img = matches!(cat, ItemCategory::Screenshot | ItemCategory::Photo);
@@ -2339,7 +2564,7 @@ impl NexRelayApp {
                         RichText::new("Copied")
                             .size(12.0)
                             .color(EMERALD_TEXT)
-                            .strong(),
+                            .family(semibold()).strong(),
                     );
                 }
             }
@@ -2362,12 +2587,8 @@ impl NexRelayApp {
                     .inner_margin(Margin::symmetric(20, 10)),
             )
             .show(ctx, |ui| {
-                let col_w = ui.available_width().min(568.0);
-                let side_pad = ((ui.available_width() - col_w) * 0.5).max(0.0);
+                let col_w = ui.available_width();
                 ui.horizontal(|ui| {
-                    if side_pad > 0.0 {
-                        ui.add_space(side_pad);
-                    }
                     ui.allocate_ui_with_layout(
                         egui::vec2(col_w, 0.0),
                         egui::Layout::top_down(egui::Align::Min),
@@ -2412,7 +2633,7 @@ impl NexRelayApp {
                                                         RichText::new(name)
                                                             .size(12.5)
                                                             .color(TEXT_PRIMARY)
-                                                            .strong(),
+                                                            .family(semibold()).strong(),
                                                     );
                                                     ui.label(
                                                         RichText::new(format!(
@@ -2428,11 +2649,6 @@ impl NexRelayApp {
                                                         egui::Align::Center,
                                                     ),
                                                     |ui| {
-                                                        if primary_button(ui, true, "Send")
-                                                            .clicked()
-                                                        {
-                                                            self.send_staged_files(ctx);
-                                                        }
                                                         if secondary_button(ui, "Remove").clicked()
                                                         {
                                                             remove_clicked = true;
@@ -2456,18 +2672,13 @@ impl NexRelayApp {
                                                     ))
                                                     .size(12.5)
                                                     .color(BLUE_DARK)
-                                                    .strong(),
+                                                    .family(semibold()).strong(),
                                                 );
                                                 ui.with_layout(
                                                     egui::Layout::right_to_left(
                                                         egui::Align::Center,
                                                     ),
                                                     |ui| {
-                                                        if primary_button(ui, true, "Send")
-                                                            .clicked()
-                                                        {
-                                                            self.send_staged_files(ctx);
-                                                        }
                                                         if secondary_button(ui, "Clear").clicked() {
                                                             self.staged_files.clear();
                                                             if !self.compose_text.trim().is_empty()
@@ -2523,7 +2734,7 @@ impl NexRelayApp {
                                     RichText::new("Draft kept until receiver confirmation")
                                         .size(11.5)
                                         .color(BLUE_DARK)
-                                        .strong(),
+                                        .family(semibold()).strong(),
                                 );
                                 ui.add_space(4.0);
                             } else if self.attachment_removed_hint
@@ -2563,27 +2774,11 @@ impl NexRelayApp {
                             if drop_resp.hovered() {
                                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
-                            ui.painter().rect(
-                                drop_rect,
-                                CornerRadius::same(8),
-                                drop_bg,
-                                Stroke::new(1.0_f32, BLUE_ACCENT),
-                                egui::StrokeKind::Inside,
-                            );
-                            ui.painter().text(
-                                egui::pos2(drop_rect.left() + 12.0, drop_rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                "Drop files here",
-                                egui::FontId::proportional(12.0),
-                                BLUE_DARK,
-                            );
-                            ui.painter().text(
-                                egui::pos2(drop_rect.right() - 12.0, drop_rect.center().y),
-                                egui::Align2::RIGHT_CENTER,
-                                "Photos, documents, and other files",
-                                egui::FontId::proportional(11.0),
-                                TEXT_SECONDARY,
-                            );
+ui.painter().rect_filled(drop_rect,8,drop_bg);
+let mut edge=vec![drop_rect.left_top(),drop_rect.right_top(),drop_rect.right_bottom(),drop_rect.left_bottom()];
+edge.push(edge[0]);
+ui.painter().extend(egui::Shape::dashed_line(&edge, Stroke::new(if drop_resp.has_focus(){2.0_f32}else{1.0_f32},BLUE_ACCENT),5.,4.));
+ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files here   Photos, documents, and other files",egui::FontId::proportional(12.),TEXT_SECONDARY);
                             if drop_resp.clicked()
                                 && let Some(files) = rfd::FileDialog::new().pick_files()
                             {
@@ -2635,7 +2830,7 @@ impl NexRelayApp {
                                     self.open_clipboard_modal();
                                 }
 
-                                let input_w = (ui.available_width() - 80.0).max(140.0);
+                                let input_w = (ui.available_width() - 96.0).max(90.0);
                                 let input_frame = egui::Frame::new()
                                     .fill(BG_WORKSPACE)
                                     .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
@@ -2645,6 +2840,7 @@ impl NexRelayApp {
                                     ui.add_sized(
                                         [input_w - 22.0, 22.0],
                                         egui::TextEdit::multiline(&mut self.compose_text)
+                                            .desired_width(input_w-22.0)
                                             .frame(false)
                                             .hint_text("Write a note or paste a link · Ctrl+V")
                                             .desired_rows(1),
@@ -2652,18 +2848,18 @@ impl NexRelayApp {
                                 });
                                 let has_text = !self.compose_text.trim().is_empty();
                                 let has_files = !self.staged_files.is_empty();
-                                let send_enabled = has_text || has_files;
+                                let send_enabled = self.peer.is_some() && (has_files || (has_text && self.pending_note_inbox_id.is_none()));
                                 let enter_submit = send_enabled
                                     && ctx.input(|i| {
                                         i.modifiers.ctrl && i.key_pressed(egui::Key::Enter)
                                     });
-                                if primary_button(ui, send_enabled, "Send").clicked()
+                                if primary_button(ui, send_enabled, "Send ↵").clicked()
                                     || enter_submit
                                 {
                                     if has_files {
                                         self.send_staged_files(ctx);
                                     }
-                                    if has_text {
+                                    if has_text && self.pending_note_inbox_id.is_none() {
                                         let text = self.compose_text.trim().to_string();
                                         if !text.is_empty() {
                                             self.pending_note_inbox_id = self.send_share_item(
@@ -2729,7 +2925,7 @@ impl NexRelayApp {
                     RichText::new("Send clipboard")
                         .size(16.0)
                         .color(TEXT_PRIMARY)
-                        .strong(),
+                        .family(semibold()).strong(),
                 );
                 ui.add_space(4.0);
                 ui.label(
@@ -2835,7 +3031,7 @@ impl NexRelayApp {
                             RichText::new(&title)
                                 .size(15.0)
                                 .color(TEXT_PRIMARY)
-                                .strong(),
+                                .family(semibold()).strong(),
                         );
                         ui.label(RichText::new(&meta).size(11.5).color(TEXT_MUTED));
                     });
@@ -2915,9 +3111,9 @@ impl NexRelayApp {
                         RichText::new("Files")
                             .size(17.0)
                             .color(TEXT_PRIMARY)
-                            .strong(),
+                            .family(semibold()).strong(),
                     );
-                    ui.add_space(16.0);
+                    ui.add_space(((ui.available_width()-350.)*0.46).max(8.));
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         for (sub, label) in [
@@ -3056,14 +3252,14 @@ impl NexRelayApp {
                                         RichText::new(format!("Folders on {peer_name}"))
                                             .size(13.0)
                                             .color(TEXT_PRIMARY)
-                                            .strong(),
+                                            .family(semibold()).strong(),
                                     )
                                     .truncate(),
                                 );
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if secondary_button(ui, "Refresh").clicked()
+                                        if ui.add_enabled(self.last_seen.is_some_and(|t|t.elapsed()<Duration::from_secs(45)),egui::Button::new("Refresh")).clicked()
                                             && let Some(peer) = self.peer.clone()
                                         {
                                             self.phone_browse_loading = true;
@@ -3086,57 +3282,74 @@ impl NexRelayApp {
                                 .show(ui, |ui| {
                                     if self.phone_roots.is_empty() {
                                         ui.label(
-                                            RichText::new("No granted folders visible yet. On Android, open Files & Sync → Phone files and tap Grant folder access, then click Refresh.")
+                                            RichText::new("No granted folders visible yet. On Android, open Files and tap Choose local folder, then click Refresh.")
                                                 .size(12.0)
                                                 .color(TEXT_MUTED),
                                         );
-                                        return;
-                                    }
-                                    for root in self.phone_roots.clone() {
-                                        let selected = self
-                                            .phone_current_root
-                                            .as_ref()
-                                            .is_some_and(|r| r.id == root.id);
-                                        let (fill, stroke, color) = if selected {
-                                            (
-                                                BLUE_SOFT_BG,
-                                                Stroke::new(1.0_f32, BLUE_SOFT_BORDER),
-                                                BLUE_ACCENT,
-                                            )
-                                        } else {
-                                            (BG_SURFACE, Stroke::new(1.0_f32, BORDER_SUBTLE), TEXT_PRIMARY)
-                                        };
-                                        let text = if selected {
-                                            RichText::new(&root.name)
-                                                .size(13.0)
-                                                .color(color)
-                                                .strong()
-                                        } else {
-                                            RichText::new(&root.name).size(13.0).color(color)
-                                        };
-                                        let btn = egui::Button::new(text)
-                                            .min_size(egui::vec2(ui.available_width(), 34.0))
-                                            .fill(fill)
-                                            .stroke(stroke)
-                                            .corner_radius(CornerRadius::same(8));
-                                        if ui.add(btn).clicked()
-                                            && let Some(peer) = self.peer.clone()
-                                        {
-                                            self.phone_current_root = Some(root.clone());
-                                            self.phone_breadcrumbs.clear();
-                                            self.phone_browse_loading = true;
-                                            self.phone_browse_error.clear();
-                                            net::spawn_list_folder(
-                                                &self.runtime,
-                                                peer,
-                                                self.effective_hint_ip(),
-                                                root.id.clone(),
-                                                None,
-                                                self.events(ctx),
-                                            );
+                                    } else {
+                                        for root in self.phone_roots.clone() {
+                                            let selected = self
+                                                .phone_current_root
+                                                .as_ref()
+                                                .is_some_and(|r| r.id == root.id);
+                                            let (fill, stroke, color) = if selected {
+                                                (
+                                                    BLUE_SOFT_BG,
+                                                    Stroke::new(1.0_f32, BLUE_SOFT_BORDER),
+                                                    BLUE_ACCENT,
+                                                )
+                                            } else {
+                                                (BG_SURFACE, Stroke::new(1.0_f32, BORDER_SUBTLE), TEXT_PRIMARY)
+                                            };
+                                            let text = if selected {
+                                                RichText::new(&root.name)
+                                                    .size(13.0)
+                                                    .color(color)
+                                                    .family(semibold()).strong()
+                                            } else {
+                                                RichText::new(&root.name).size(13.0).color(color)
+                                            };
+                                            let btn = egui::Button::new(text)
+                                                .min_size(egui::vec2(ui.available_width(), 34.0))
+                                                .fill(fill)
+                                                .stroke(stroke)
+                                                .corner_radius(CornerRadius::same(8));
+                                            if ui.add(btn).clicked()
+                                                && let Some(peer) = self.peer.clone()
+                                            {
+                                                self.phone_current_root = Some(root.clone());
+                                                self.phone_breadcrumbs.clear();
+                                                self.phone_browse_loading = true;
+                                                self.phone_browse_error.clear();
+                                                net::spawn_list_folder(
+                                                    &self.runtime,
+                                                    peer,
+                                                    self.effective_hint_ip(),
+                                                    root.id.clone(),
+                                                    None,
+                                                    self.events(ctx),
+                                                );
+                                            }
+                                            ui.add_space(4.0);
                                         }
-                                        ui.add_space(4.0);
                                     }
+                                    ui.add_space(12.0);
+                                    ui.separator();
+                                    ui.add_space(8.0);
+                                    ui.collapsing(format!("PC folders shared with {peer_name}"),|ui|{
+                                        if secondary_button(ui,"Choose a folder · read only").clicked()
+                                            && let Some(path)=rfd::FileDialog::new().pick_folder()
+                                            && let Err(e)=crate::roots::grant(&self.db,&path){self.error_banner=e.to_string();}
+                                        match crate::roots::roots(&self.db){
+                                            Ok(roots)=>for root in roots{
+                                                ui.horizontal(|ui|{
+                                                    ui.label(crate::roots::resolve(&self.db,&root.id,None).map(|p|p.display().to_string()).unwrap_or(root.name));
+                                                    if secondary_button(ui,"Revoke").clicked() && let Err(e)=crate::roots::revoke(&self.db,&root.id){self.error_banner=e.to_string();}
+                                                });
+                                            }
+                                            Err(e)=>self.error_banner=e.to_string()
+                                        }
+                                    });
                                 });
                         });
                     let r = ui.min_rect();
@@ -3249,6 +3462,7 @@ impl NexRelayApp {
                                                     .show(ui, |ui| {
                                                         ui.set_width(ui.available_width());
                                                         ui.horizontal(|ui| {
+                                                            ui.spacing_mut().item_spacing.x = 8.0;
                                                             if entry.is_dir {
                                                                 pill_badge(
                                                                     ui,
@@ -3272,12 +3486,13 @@ impl NexRelayApp {
                                                                 RichText::new(&entry.name)
                                                                     .size(13.0)
                                                                     .color(TEXT_PRIMARY)
-                                                                    .strong(),
+                                                                    .family(semibold()).strong(),
                                                             );
                                                             if !entry.is_dir {
                                                                 ui.label(
-                                                                    RichText::new(format_bytes(
-                                                                        entry.size,
+                                                                    RichText::new(format!(
+                                                                        "· {}",
+                                                                        format_bytes(entry.size)
                                                                     ))
                                                                     .size(12.0)
                                                                     .color(TEXT_MUTED),
@@ -3450,13 +3665,13 @@ impl NexRelayApp {
                             RichText::new("FOLDER SYNC")
                                 .size(10.5)
                                 .color(TEXT_TAG)
-                                .strong(),
+                                .family(semibold()).strong(),
                         );
                         ui.label(
                             RichText::new("Folder pair")
                                 .size(17.0)
                                 .color(TEXT_PRIMARY)
-                                .strong(),
+                                .family(semibold()).strong(),
                         );
                         ui.add_space(10.0);
                         egui::Frame::new()
@@ -3467,14 +3682,14 @@ impl NexRelayApp {
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.label(
-                                    RichText::new("Pair saved · Automatic sync coming")
+                                    RichText::new("Back up a granted phone folder")
                                         .size(13.5)
                                         .color(BLUE_DARK)
-                                        .strong(),
+                                        .family(semibold()).strong(),
                                 );
                                 ui.add_space(2.0);
                                 ui.label(
-                                    RichText::new("Choose your local PC folder, phone folder, sync direction, and conflict rules now. Automatic background syncing will be enabled in an upcoming update.")
+                                    RichText::new("Use Phone -> PC and Keep both to run an incremental backup. Other modes save preferences only. Existing copies are kept.")
                                         .size(12.0)
                                         .color(TEXT_PRIMARY),
                                 );
@@ -3487,7 +3702,7 @@ impl NexRelayApp {
                                 RichText::new("Pair a PC folder with a phone folder")
                                     .size(14.5)
                                     .color(TEXT_PRIMARY)
-                                    .strong(),
+                                    .family(semibold()).strong(),
                             );
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
@@ -3609,6 +3824,7 @@ impl NexRelayApp {
                             });
                             return;
                         }
+                        if !self.backup_status.is_empty(){ui.label(&self.backup_status);}
                         for pair in self.sync_pairs.clone() {
                             let stats = self
                                 .sync_stats_cache
@@ -3643,7 +3859,7 @@ impl NexRelayApp {
                                         ))
                                         .size(13.5)
                                         .color(TEXT_PRIMARY)
-                                        .strong(),
+                                        .family(semibold()).strong(),
                                     );
                                     pill_badge(
                                         ui,
@@ -3673,7 +3889,7 @@ impl NexRelayApp {
                                         if pair.paused {
                                             "Paused"
                                         } else {
-                                            "Automatic sync is coming"
+                                            "Manual"
                                         },
                                         pair.conflict_policy
                                     ))
@@ -3682,12 +3898,20 @@ impl NexRelayApp {
                                 );
                                 ui.add_space(8.0);
                                 ui.horizontal(|ui| {
+                                    if pair.direction=="Phone -> PC" && pair.conflict_policy=="Keep both" && let Some(peer)=self.peer.clone(){
+                                        let ready=self.last_seen.is_some_and(|t|t.elapsed()<Duration::from_secs(45)) && self.backup.is_none() && !pair.paused;
+                                        if primary_button(ui,ready,"Back up now").clicked(){
+                                            self.backup_status="Reading granted folder…".into();
+                                            self.backup=Some((pair.id,crate::backup::start(&self.runtime,peer,self.effective_hint_ip(),self.root.clone(),pair.clone(),self.events(ui.ctx()))));
+                                        }
+                                    }
                                     let toggle_label = if pair.paused {
                                         "Resume"
                                     } else {
                                         "Pause syncing"
                                     };
                                     if secondary_button(ui, toggle_label).clicked() {
+                                        if let Some((id,flag))=&self.backup && *id==pair.id{flag.store(true,Ordering::Relaxed);}
                                         let _ = storage::set_sync_pair_paused(
                                             &self.db,
                                             pair.id,
@@ -3697,6 +3921,7 @@ impl NexRelayApp {
                                             storage::list_sync_pairs(&self.db).unwrap_or_default();
                                     }
                                     if secondary_button(ui, "Remove").clicked() {
+                                        if let Some((id,flag))=&self.backup && *id==pair.id{flag.store(true,Ordering::Relaxed);}
                                         let _ = storage::delete_sync_pair(&self.db, pair.id);
                                         self.sync_pairs =
                                             storage::list_sync_pairs(&self.db).unwrap_or_default();
@@ -3722,13 +3947,13 @@ impl NexRelayApp {
                             RichText::new("DOWNLOADS")
                                 .size(10.5)
                                 .color(TEXT_TAG)
-                                .strong(),
+                                .family(semibold()).strong(),
                         );
                         ui.label(
                             RichText::new("Send a download link")
                                 .size(17.0)
                                 .color(TEXT_PRIMARY)
-                                .strong(),
+                                .family(semibold()).strong(),
                         );
                         ui.add_space(10.0);
                         card_frame().show(ui, |ui| {
@@ -3737,7 +3962,7 @@ impl NexRelayApp {
                                 RichText::new("Link handoff")
                                     .size(14.5)
                                     .color(TEXT_PRIMARY)
-                                    .strong(),
+                                    .family(semibold()).strong(),
                             );
                             ui.add_space(2.0);
                             ui.label(
@@ -3813,7 +4038,7 @@ impl NexRelayApp {
                                     RichText::new(title)
                                         .size(13.5)
                                         .color(TEXT_PRIMARY)
-                                        .strong(),
+                                        .family(semibold()).strong(),
                                 );
                                 ui.label(RichText::new(&dl.url).size(12.0).color(BLUE_DARK));
                                 let dir_label = if dl.direction == "sent" {
@@ -3865,7 +4090,7 @@ impl NexRelayApp {
                                             RichText::new("Copied")
                                                 .size(12.0)
                                                 .color(EMERALD_TEXT)
-                                                .strong(),
+                                                .family(semibold()).strong(),
                                         );
                                     }
                                 });
@@ -3884,10 +4109,10 @@ impl NexRelayApp {
                     RichText::new("Devices")
                         .size(17.0)
                         .color(TEXT_PRIMARY)
-                        .strong(),
+                        .family(semibold()).strong(),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.peer.is_none() {
+                    {
                         let label = if self.adding_device {
                             "Close Add device"
                         } else {
@@ -3908,8 +4133,8 @@ impl NexRelayApp {
         draw_bottom_border(ui);
 
         egui::Frame::new()
-            .fill(BG_WORKSPACE)
-            .inner_margin(Margin::same(20))
+            .fill(if self.peer.is_some() && self.last_seen.is_none_or(|t|t.elapsed()>=Duration::from_secs(45)){AMBER_BG}else{BG_WORKSPACE})
+            .inner_margin(Margin::same(24))
             .show(ui, |ui| {
                 if !self.error_banner.is_empty() {
                     self.render_error_banner(ui);
@@ -3941,12 +4166,16 @@ impl NexRelayApp {
                                     ui.set_width(ui.available_width());
                                     ui.horizontal(|ui| {
                                         ui.vertical(|ui| {
+                                            if !is_online {
+                                                ui.label(RichText::new(format!("{} is unreachable",peer.name)).size(14.).color(AMBER_TEXT).family(semibold()).strong());
+                                                ui.label(RichText::new("Your history is available. Connect both devices to the same Wi-Fi or hotspot, then retry.").size(12.).color(AMBER_TEXT));
+                                            } else {
                                             ui.horizontal_wrapped(|ui| {
                                                 ui.label(
                                                     RichText::new(&peer.name)
                                                         .size(16.5)
                                                         .color(TEXT_PRIMARY)
-                                                        .strong(),
+                                                        .family(semibold()).strong(),
                                                 );
                                                 pill_badge(
                                                     ui,
@@ -3963,20 +4192,13 @@ impl NexRelayApp {
                                                     .size(12.0)
                                                     .color(TEXT_SECONDARY),
                                             );
+                                            }
                                         });
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
-                                                if secondary_button(ui, "Forget").clicked() {
-                                                    let _ = storage::delete_credential("phone");
-                                                    let _ =
-                                                        storage::delete_credential("peer_hint_ip");
-                                                    self.stop_listener();
-                                                    self.peer = None;
-                                                    self.peer_fingerprint.clear();
-                                                    self.peer_hint_ip = None;
-                                                    self.phone_roots.clear();
-                                                    self.phone_listing = None;
+                                                if self.devices_details_open && secondary_button(ui, "Forget…").clicked() {
+                                                    self.confirm_forget=true;
                                                 }
                                                 if is_online {
                                                     if secondary_button(ui, "Check connection")
@@ -4006,7 +4228,7 @@ impl NexRelayApp {
                                             RichText::new("No device paired yet")
                                                 .size(15.0)
                                                 .color(TEXT_PRIMARY)
-                                                .strong(),
+                                                .family(semibold()).strong(),
                                         );
                                         ui.label(
                                             RichText::new("Pair your Android phone once via QR code to transfer files, notes, and clipboard locally.")
@@ -4029,10 +4251,10 @@ impl NexRelayApp {
                                 });
                             });
 
-                            if self.adding_device {
-                                ui.add_space(10.0);
-                                self.render_pairing_panel(ui, ctx);
-                            }
+                        }
+                        if self.adding_device {
+                            ui.add_space(10.0);
+                            self.render_pairing_panel(ui, ctx);
                         }
 
                         ui.add_space(12.0);
@@ -4044,48 +4266,52 @@ impl NexRelayApp {
                                 RichText::new("Clipboard preference & Connection details")
                                     .size(14.5)
                                     .color(TEXT_PRIMARY)
-                                    .strong(),
+                                    .family(semibold()).strong(),
                             );
                             ui.add_space(8.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                let clip_label = if self.shared_clipboard {
-                                    "Shared clipboard · On"
-                                } else {
-                                    "Shared clipboard · Off"
-                                };
-                                if clip_pill_button(ui, self.shared_clipboard, clip_label).clicked()
-                                {
-                                    self.shared_clipboard = !self.shared_clipboard;
-                                    let _ = storage::set_setting(
-                                        &self.db,
-                                        "shared_clipboard",
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 8.0;
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    let clip_label = if self.shared_clipboard {
+                                        "Shared clipboard · On"
+                                    } else {
+                                        "Shared clipboard · Off"
+                                    };
+                                    if clip_pill_button(ui, self.shared_clipboard, clip_label).clicked()
+                                    {
+                                        self.shared_clipboard = !self.shared_clipboard;
+                                        let _ = storage::set_setting(
+                                            &self.db,
+                                            "shared_clipboard",
+                                            if self.shared_clipboard {
+                                                "true"
+                                            } else {
+                                                "false"
+                                            },
+                                        );
                                         if self.shared_clipboard {
-                                            "true"
-                                        } else {
-                                            "false"
-                                        },
-                                    );
-                                    if self.shared_clipboard {
-                                        self.last_clipboard_seen = arboard::Clipboard::new()
-                                            .ok()
-                                            .and_then(|mut c| c.get_text().ok());
+                                            self.last_clipboard_seen = arboard::Clipboard::new()
+                                                .ok()
+                                                .and_then(|mut c| c.get_text().ok());
+                                        }
                                     }
-                                }
+                                    if soft_blue_button(ui, "Send clipboard").clicked() {
+                                        self.open_clipboard_modal();
+                                    }
+                                });
                                 let details_label = if self.devices_details_open {
-                                    "Connection details ^"
+                                    "Connection details ▴"
                                 } else {
-                                    "Connection details v"
+                                    "Connection details ▾"
                                 };
                                 if clip_pill_button(ui, self.devices_details_open, details_label)
                                     .clicked()
                                 {
                                     self.devices_details_open = !self.devices_details_open;
                                 }
-                                if soft_blue_button(ui, "Send clipboard").clicked() {
-                                    self.open_clipboard_modal();
-                                }
                             });
+                            if !self.devices_details_open {return;}
                             ui.add_space(6.0);
                             ui.label(
                                 RichText::new("Shared clipboard is opt-in and off by default. On Android 10+, background clipboard reads are restricted by the OS, so use the explicit Send clipboard action whenever needed.")
@@ -4156,7 +4382,7 @@ impl NexRelayApp {
                                                 RichText::new("This PC's IPv4 addresses:")
                                                     .size(12.0)
                                                     .color(TEXT_PRIMARY)
-                                                    .strong(),
+                                                    .family(semibold()).strong(),
                                             );
                                             if secondary_button(ui, "Refresh IPs").clicked() {
                                                 self.local_ifaces = net::local_interfaces();
@@ -4183,7 +4409,7 @@ impl NexRelayApp {
                                             RichText::new("Hotspot / LAN IPv4 fallback")
                                                 .size(12.0)
                                                 .color(TEXT_PRIMARY)
-                                                .strong(),
+                                                .family(semibold()).strong(),
                                         );
                                         ui.horizontal(|ui| {
                                             ui.add(
@@ -4235,6 +4461,10 @@ impl NexRelayApp {
 
                             if self.devices_clipboard_history_open {
                                 ui.add_space(6.0);
+                                ui.label("Unpinned clips expire after 7 days. Clearing this list keeps Workspace messages.");
+                                if secondary_button(ui,"Clear clipboard history").clicked(){
+                                    match storage::change_clipboard(&self.db,None){Ok(v)=>self.clipboard_entries=v,Err(e)=>self.error_banner=e.to_string()}
+                                }
                                 if self.clipboard_entries.is_empty() {
                                     ui.label(
                                         RichText::new("No clipboard items sent or received yet.")
@@ -4285,6 +4515,9 @@ impl NexRelayApp {
                                                         ui.horizontal(|ui| {
                                                             let target =
                                                                 CopyFeedbackTarget::Clipboard(idx);
+                                                            if secondary_button(ui,if entry.pinned{"Unpin"}else{"Pin"}).clicked(){
+                                                                match storage::change_clipboard(&self.db,Some(entry.id)){Ok(v)=>self.clipboard_entries=v,Err(e)=>self.error_banner=e.to_string()}
+                                                            }
                                                             if secondary_button(ui, "Copy")
                                                                 .clicked()
                                                             {
@@ -4299,7 +4532,7 @@ impl NexRelayApp {
                                                                     RichText::new("Copied")
                                                                         .size(12.0)
                                                                         .color(EMERALD_TEXT)
-                                                                        .strong(),
+                                                                        .family(semibold()).strong(),
                                                                 );
                                                             }
                                                             if soft_blue_button(ui, "Send again")
@@ -4323,32 +4556,22 @@ impl NexRelayApp {
 
                         ui.add_space(12.0);
 
-                        // Remote connectivity card
-                        card_frame().show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    RichText::new("Remote connectivity (different networks)")
-                                        .size(14.5)
-                                        .color(TEXT_PRIMARY)
-                                        .strong(),
-                                );
-                                pill_badge(
-                                    ui,
-                                    "Remote · Not configured (local-only offline mode)",
-                                    BG_PILL,
-                                    BORDER_SUBTLE,
-                                    TEXT_MUTED,
-                                    None,
-                                );
+                        if (is_online || self.devices_details_open) && let Some(peer)=self.peer.clone(){
+                            card_frame().show(ui,|ui|{
+                                use nexrelay_protocol::Action;
+                                ui.strong("Phone controls");
+                                ui.label("Keep NexRelay open on your phone to approve each action.");
+                                ui.horizontal_wrapped(|ui|{
+                                    for (name,action) in [("Play / pause",Action::PlayPause),("Previous",Action::Previous),("Next",Action::Next),("Volume −",Action::VolumeDown),("Volume +",Action::VolumeUp),("Mute",Action::Mute),("Ring",Action::Ring),("Phone status",Action::Status)]{
+                                        if primary_button(ui,is_online,name).clicked(){
+                                            self.device_response="Waiting for phone…".into();
+                                            crate::device::request(&self.runtime,peer.clone(),self.effective_hint_ip(),action,self.events(ctx));
+                                        }
+                                    }
+                                });
+                                if !self.device_response.is_empty(){ui.label(&self.device_response);}
                             });
-                            ui.add_space(4.0);
-                            ui.label(
-                                RichText::new("Local transfers stay 100% offline over hotspot or local Wi-Fi without cloud servers, accounts, or DNS. Remote connectivity across separate networks is a separate planned mode.")
-                                    .size(12.0)
-                                    .color(TEXT_MUTED),
-                            );
-                        });
+                        }
                     });
             });
     }
@@ -4383,7 +4606,7 @@ impl NexRelayApp {
                                             RichText::new(format!("Pair with {name}?"))
                                                 .size(16.0)
                                                 .color(TEXT_PRIMARY)
-                                                .strong(),
+                                                .family(semibold()).strong(),
                                         );
                                         ui.add_space(4.0);
                                         ui.label(
@@ -4420,7 +4643,7 @@ impl NexRelayApp {
                                             RichText::new("Pair your phone")
                                                 .size(16.0)
                                                 .color(TEXT_PRIMARY)
-                                                .strong(),
+                                                .family(semibold()).strong(),
                                         );
                                         ui.add_space(4.0);
                                         ui.label(
@@ -4447,7 +4670,7 @@ impl NexRelayApp {
                                             RichText::new("Pair your phone")
                                                 .size(16.0)
                                                 .color(TEXT_PRIMARY)
-                                                .strong(),
+                                                .family(semibold()).strong(),
                                         );
                                         ui.add_space(4.0);
                                         ui.label(
@@ -4531,5 +4754,50 @@ impl NexRelayApp {
                     );
                 });
             });
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    #[test]
+    fn desktop_layout_and_draft_at_multiple_sizes()->Result<()>{
+        let dir=tempfile::tempdir()?;
+        let peer=Identity::create("My Nord".into())?.peer;
+        let mut app=NexRelayApp::from_profile(Arc::new(Runtime::new()?),dir.path().to_owned(),Some(peer.clone()),vec![peer],None)?;
+        let ctx=egui::Context::default();
+        configure_ui(&ctx);
+        app.compose_text="Here’s the latest project brief.".to_string();
+        let pdf=dir.path().join("Project_Brief_v2.pdf");
+        std::fs::File::create(&pdf)?.set_len(2400000)?;
+        for (width,height,scale) in [(1280.,800.,1.),(740.,500.,1.25),(1050.,660.,1.5)]{
+
+            for (index,tab) in [NavTab::Workspace,NavTab::Workspace,NavTab::Files,NavTab::Devices].into_iter().enumerate(){
+                if index==1{app.queue_paths(std::slice::from_ref(&pdf));}
+                app.tab=tab;
+                let mut painted=false;
+                let mut send_visible=false;
+                for _ in 0..3{
+                    let mut input=egui::RawInput {screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(width,height))),..Default::default()};
+                    input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point=Some(scale);
+                    let output=ctx.run(input,|ctx|app.render_panels(ctx));
+                    painted= !output.shapes.is_empty();
+                    if tab==NavTab::Workspace {
+                        for shape in output.shapes {
+                            if let egui::Shape::Text(t)=shape.shape && t.galley.text().starts_with("Send") {
+                                send_visible=true;
+                                assert!(t.visual_bounding_rect().right()<=width+1.,"Send clipped at {width}: {:?}, state {index}", t.visual_bounding_rect());
+                            }
+                        }
+                    }
+                }
+                assert!(painted);
+                if tab==NavTab::Workspace{assert!(send_visible);}
+                assert_eq!(app.compose_text,"Here’s the latest project brief.");
+            }
+            assert_eq!(app.staged_files.len(),1);
+            app.staged_files.clear();
+        }
+        Ok(())
     }
 }

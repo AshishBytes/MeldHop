@@ -10,6 +10,9 @@ object RelayBridge {
     }
 
     interface ListenerHandler {
+        fun approveAction(action: String): String
+        fun deviceAction(action: String): String
+        fun transferRoot(): String
         fun onListening()
         fun onListenerError(message: String)
         fun onPeerSeen(remoteIp: String)
@@ -23,6 +26,8 @@ object RelayBridge {
         fun stagePullFile(rootId: String, fileId: String): String
     }
 
+    external fun request(identityJson: String, peerJson: String, hint: String, request: String, dest: String): String
+    external fun safeClip(text: String): Boolean
     external fun createIdentity(name: String): String
     external fun peerFingerprint(peerJson: String): String
     external fun pair(identityJson: String, invitationJson: String): String

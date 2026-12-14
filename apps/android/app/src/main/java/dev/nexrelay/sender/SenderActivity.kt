@@ -49,6 +49,7 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.journeyapps.barcodescanner.ScanOptions
 import java.io.File
@@ -59,7 +60,7 @@ class SenderActivity : Activity() {
         private const val REQ_PICK_FILES = 102
         private const val REQ_PICK_TREE = 103
         private const val PAIR_PREFIX = "nexrelay-pair:"
-        private val TIMELINE_CATEGORIES = listOf("All", "File", "Screenshot", "Photo", "Link", "Note", "Clipboard")
+        private val TIMELINE_CATEGORIES = listOf("All", "Saved", "File", "Screenshot", "Photo", "Link", "Note", "Clipboard")
 
         private val COL_BG = Color.parseColor("#F8FAFC")
         private val COL_SURFACE = Color.parseColor("#FFFFFF")
@@ -319,7 +320,7 @@ class SenderActivity : Activity() {
         }
 
         val leftHeaderGroup = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         headerTitleView = TextView(this).apply {
@@ -332,11 +333,19 @@ class SenderActivity : Activity() {
         }
         headerPlatformTag = TextView(this).apply {
             text = "Windows"
-            textSize = 10.5f
+            textSize = 11f
             setTextColor(COL_TEXT_TAG)
         }
-        leftHeaderGroup.addView(headerTitleView)
-        leftHeaderGroup.addView(headerPlatformTag)
+        leftHeaderGroup.addView(headerTitleView, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            weight = 0f
+        })
+        leftHeaderGroup.addView(headerPlatformTag, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            leftMargin = dp(8)
+        })
         topHeaderBar.addView(leftHeaderGroup, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
             rightMargin = dp(8)
         })
@@ -367,7 +376,7 @@ class SenderActivity : Activity() {
             setTextColor(Color.WHITE)
             background = pillDrawable(COL_BLUE, 18)
             gravity = Gravity.CENTER
-            minimumHeight = dp(44)
+            minimumHeight = dp(48)
             setPadding(dp(14), dp(8), dp(14), dp(8))
             visibility = View.GONE
             setOnClickListener { launchQrScanner() }
@@ -613,8 +622,7 @@ class SenderActivity : Activity() {
     }
 
     private fun openClipboardReviewModal() {
-        val cm = getSystemService(ClipboardManager::class.java)
-        val text = cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
+        val text = engine.safeClipboard()
         if (text.isNullOrEmpty()) {
             engine.sendClipboardNow()
             return
@@ -693,7 +701,7 @@ class SenderActivity : Activity() {
             setTypeface(null, Typeface.BOLD)
             setTextColor(COL_TEXT_SECONDARY)
             gravity = Gravity.CENTER
-            minimumHeight = dp(40)
+            minimumHeight = dp(48)
             background = pillDrawable(COL_SURFACE, 18, COL_BORDER)
             setPadding(dp(12), dp(8), dp(12), dp(8))
             setOnClickListener {
@@ -833,7 +841,7 @@ class SenderActivity : Activity() {
             setTypeface(null, Typeface.BOLD)
             setTextColor(COL_CANCEL_TEXT)
             gravity = Gravity.CENTER
-            minimumHeight = dp(40)
+            minimumHeight = dp(48)
             setPadding(dp(10), dp(6), dp(6), dp(6))
             setOnClickListener { dismissSharePreview() }
         }
@@ -896,6 +904,8 @@ class SenderActivity : Activity() {
             background = cardDrawable(COL_BG, COL_BORDER, 12)
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }
+        destCard.minimumHeight = dp(48)
+        destCard.setOnClickListener { chooseChat() }
         sharePreviewDestLabel = TextView(this).apply {
             textSize = 13.5f
             setTypeface(null, Typeface.BOLD)
@@ -1457,8 +1467,25 @@ class SenderActivity : Activity() {
         }
     }
 
+    private var approvalBar: LinearLayout? = null
     private fun render() {
         updateHeaderChrome()
+        approvalBar?.let { mainColumn.removeView(it) }
+        approvalBar = engine.approval?.let { pending ->
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(COL_AMBER_BG)
+                addView(TextView(context).apply {
+                    text = "Allow ${engine.peerName} to use ${pending.command} once?"
+                    setTextColor(COL_TEXT_PRIMARY)
+                    setPadding(dp(16),dp(8),dp(16),dp(8))
+                })
+                addView(LinearLayout(context).apply {
+                    addView(makeSecondaryButton("Deny") { pending.result.offer(false) })
+                    addView(makePrimaryButton("Allow once") { pending.result.offer(true) })
+                })
+            }.also { mainColumn.addView(it,1) }
+        }
 
         val err = engine.errorMessage
         if (err.isNotBlank()) {
@@ -1568,7 +1595,7 @@ class SenderActivity : Activity() {
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             background = pillDrawable(COL_BLUE, 10)
-            minHeight = dp(42)
+            minHeight = dp(48)
             minWidth = 0
             setPadding(dp(14), dp(8), dp(14), dp(8))
             setOnClickListener { onClick() }
@@ -1589,7 +1616,7 @@ class SenderActivity : Activity() {
             setTypeface(null, Typeface.BOLD)
             setTextColor(fg)
             background = cardDrawable(bg, stroke, 10)
-            minHeight = dp(38)
+            minHeight = dp(48)
             minWidth = 0
             setPadding(dp(12), dp(6), dp(12), dp(6))
             setOnClickListener { onClick() }
@@ -1610,6 +1637,8 @@ class SenderActivity : Activity() {
             setTextColor(fg)
             background = pillDrawable(bg, 16, border)
             setPadding(dp(12), dp(7), dp(12), dp(7))
+            minimumHeight = dp(48)
+            gravity = Gravity.CENTER
             setOnClickListener { onClick() }
         }
     }
@@ -1709,6 +1738,52 @@ class SenderActivity : Activity() {
         return if (ext.isNotEmpty() && ext != filename.uppercase()) ext else "FILE"
     }
 
+    private fun chooseChat(forward: InboxStore.InboxItem? = null) {
+        val chats = engine.chats()
+        if (chats.isEmpty()) return
+        lightAlertBuilder().setTitle(if(forward == null) "Choose a trusted PC" else "Forward to")
+            .setItems(chats.map { (id,name) -> "$name · ${id.take(6)}" }.toTypedArray()) { _, index ->
+                try {
+                    engine.store.setPref("chat_draft", noteDraft)
+                    engine.selectDevice(chats[index].first)
+                    noteDraft = forward?.title ?: engine.store.getPref("chat_draft").orEmpty()
+                    workspaceComposerEdit.setText(noteDraft)
+                    workspaceComposerEdit.setSelection(noteDraft.length)
+                    inboxCategory = "All"
+                    inboxSearch = ""
+                    manualIpDraft = engine.getManualPeerIp()
+                    clipboardDraftText = null
+                    clipboardModalOverlay.visibility = View.GONE
+                    forceRebuild = true
+                    render()
+                } catch(e: Exception) { Toast.makeText(this,e.message,Toast.LENGTH_SHORT).show() }
+            }.show()
+    }
+
+    private fun messageActions(item: InboxStore.InboxItem) {
+        val db=engine.store
+        val pinned = db.getPref("pinned_${item.id}")=="true"
+        val saved = db.getPref("saved_${item.id}")=="true"
+        val options = mutableListOf(if(pinned) "Unpin" else "Pin", if(saved) "Unsave" else "Save message", "Reply")
+        if (item.kind=="text" && engine.chats().size>1) options.add("Forward…")
+        options.add("Remove from this timeline only")
+        lightAlertBuilder().setTitle("Message actions").setItems(options.toTypedArray()) { _,i ->
+            when(options[i]) {
+                "Pin","Unpin" -> db.setPref("pinned_${item.id}",(!pinned).toString())
+                "Save message","Unsave" -> db.setPref("saved_${item.id}",(!saved).toString())
+                "Reply" -> {
+                    noteDraft = "> ${item.title.take(180)}\n$noteDraft"
+                    workspaceComposerEdit.setText(noteDraft)
+                    workspaceComposerEdit.setSelection(noteDraft.length)
+                    workspaceComposerEdit.requestFocus()
+                }
+                "Forward…" -> chooseChat(item)
+                else -> db.setPref("hidden_${item.id}","true")
+            }
+            refreshTimeline()
+        }.show()
+    }
+
     private fun renderWorkspace() {
         if (engine.peerJson == null) {
             makeCard(bg = COL_SURFACE, stroke = COL_BORDER) {
@@ -1758,10 +1833,13 @@ class SenderActivity : Activity() {
             isHorizontalScrollBarEnabled = false
         }
         val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        if (engine.chats().size>1) chipRow.addView(makeCompactChipButton("New chat") { chooseChat() })
         for (cat in TIMELINE_CATEGORIES) {
             val active = inboxCategory == cat
             val chipBtn = TextView(this).apply {
                 text = cat
+                minimumHeight = dp(48)
+                gravity = Gravity.CENTER
                 textSize = 12.5f
                 setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
                 setTextColor(if (active) Color.WHITE else COL_TEXT_SECONDARY)
@@ -1821,7 +1899,8 @@ class SenderActivity : Activity() {
                 item.sender.lowercase().contains(q) ||
                 item.category.lowercase().contains(q) ||
                 dirText.lowercase().contains(q)
-            val matchesCat = (inboxCategory == "All" || item.category == inboxCategory)
+            val matchesCat = inboxCategory == "All" || item.category == inboxCategory ||
+                (inboxCategory=="Saved" && engine.store.getPref("saved_${item.id}")=="true")
             matchesQuery && matchesCat
         }
         if (filtered.isEmpty()) {
@@ -1955,6 +2034,7 @@ class SenderActivity : Activity() {
                     copyText(item.title)
                 })
             }
+            compactActions.addView(makeCompactChipButton("More") { messageActions(item) })
             if (compactActions.childCount > 0) compactCard.addView(compactActions)
             return compactCard.apply {
                 layoutParams = LinearLayout.LayoutParams(
@@ -1966,6 +2046,7 @@ class SenderActivity : Activity() {
         val isSending = item.receipt == "sending"
         val isAwaiting = item.receipt == "awaiting_confirmation"
         val isFailed = item.receipt == "failed"
+        val queued = item.receipt == "queued"
 
         val (cardBg, cardBorder) = when {
             isFailed -> COL_AMBER_BG to COL_AMBER_BORDER
@@ -1992,7 +2073,8 @@ class SenderActivity : Activity() {
         val footerReceipt = when {
             isSending -> "Sending…"
             isAwaiting -> "Waiting for receiver confirmation"
-            isFailed -> "Connection lost"
+            queued -> "Queued"
+            isFailed -> if(item.statusDetail?.contains("cancel",true)==true) "Cancelled" else "Connection lost"
             else -> "Delivered"
         }
         topMeta.addView(TextView(this).apply {
@@ -2125,6 +2207,7 @@ class SenderActivity : Activity() {
                 setOnClickListener { onClick() }
             }
         }
+        if (queued) actions.addView(makeTouchBtn("Cancel",primary=false) { engine.cancelQueued(item.id) })
         if (isFailed && engine.canRetryItem(item)) {
             actions.addView(makeTouchBtn("Retry", primary = true) {
                 engine.retryFailedItem(item)
@@ -2141,6 +2224,7 @@ class SenderActivity : Activity() {
             }
             actions.addView(makeTouchBtn("Copy", primary = false) { copyText(item.title) })
         }
+        if (!isSending && !isAwaiting) actions.addView(makeTouchBtn("More",primary=false) { messageActions(item) })
         if (actions.childCount > 0) {
             card.addView(actions)
         }
@@ -2179,7 +2263,7 @@ class SenderActivity : Activity() {
                 gravity = Gravity.CENTER
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
-                minimumHeight = dp(40)
+                minimumHeight = dp(48)
                 background = if (active) cardDrawable(COL_BLUE_SOFT, COL_BLUE_BORDER, 10) else pillDrawable(COL_SECONDARY, 10)
                 setPadding(dp(8), dp(8), dp(8), dp(8))
                 setOnClickListener {
@@ -2203,7 +2287,50 @@ class SenderActivity : Activity() {
         }
     }
 
+    private fun browsePc(root: String? = null, folder: String? = null, title: String = "PC folders") {
+        val request = org.json.JSONObject().put("kind",if(root==null) "ListRoots" else "ListFolder")
+        if (root!=null) request.put("root_id",root).put("folder_id",folder ?: org.json.JSONObject.NULL)
+        engine.requestPc(request) { result ->
+            if (isFinishing || isDestroyed) return@requestPc
+            val data = result.getOrNull()?.optJSONArray(if(root==null) "roots" else "entries")
+            if (data == null || data.length()==0) {
+                Toast.makeText(this, if(data==null) "PC unavailable or access revoked" else "No shared items",Toast.LENGTH_SHORT).show()
+                return@requestPc
+            }
+            val options = (0 until data.length()).map { data.getJSONObject(it) }
+            val labels = options.map { node ->
+                val name = node.getString("name")
+                if(root==null || node.optBoolean("is_dir")) "$name  ›" else "$name · ${engine.formatBytes(node.optLong("size"))}"
+            }
+            lightAlertBuilder().setTitle(title).setItems(labels.toTypedArray()) { _, i ->
+                val node = options[i]
+                val name = node.getString("name")
+                val id = node.getString("id")
+                if (root==null) browsePc(id,null,name)
+                else if (node.optBoolean("is_dir")) browsePc(root,id,"$title / $name")
+                else lightAlertBuilder().setTitle(name).setMessage("Copy to this phone’s Workspace?")
+                    .setNegativeButton("Cancel",null).setPositiveButton("Copy") { _,_ ->
+                        val store = engine.store
+                        val dest = store.prepareDestination("download")
+                        val pull = org.json.JSONObject().put("kind","PullFile").put("root_id",root).put("file_id",id)
+                        engine.requestPc(pull,dest) { received ->
+                            received.onSuccess {
+                                store.insertInbox(name, engine.peerName,dest,"file","received",it.getLong("size"),"delivered")
+                                Toast.makeText(this,"Saved to Workspace",Toast.LENGTH_SHORT).show()
+                                render()
+                            }.onFailure { Toast.makeText(this,"Copy failed or permission revoked",Toast.LENGTH_SHORT).show() }
+                        }
+                    }.show()
+            }.setNegativeButton("Close",null).show()
+        }
+    }
+
     private fun renderPhoneFilesTab() {
+        if (engine.peerJson != null) {
+            contentContainer.addView(makeSecondaryButton("Browse shared PC folders") { browsePc() }.apply {
+                isEnabled = engine.deviceStateLabel().startsWith("Reachable")
+            })
+        }
         contentContainer.addView(TextView(this).apply {
             text = "SHARED"
             textSize = 10.5f
@@ -2618,7 +2745,7 @@ class SenderActivity : Activity() {
                         setTypeface(null, Typeface.BOLD)
                         setTextColor(Color.WHITE)
                         background = pillDrawable(COL_BLUE, 8)
-                        minHeight = dp(40)
+                        minHeight = dp(48)
                         setPadding(dp(14), dp(8), dp(14), dp(8))
                         setOnClickListener { openValidatedLink(d.url) }
                     }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -2626,6 +2753,29 @@ class SenderActivity : Activity() {
                     })
                     row.addView(makeSecondaryButton("Copy URL") { copyText(d.url) })
                     addView(row)
+                    if (d.url.startsWith("https://",ignoreCase=true)) {
+                        val file = engine.downloadPath(d.id)
+                        val label = d.filename?.substringAfterLast('/')?.substringAfterLast('\\')?.takeIf { it.isNotBlank() } ?: "download"
+                        if (file.isFile) {
+                            addView(makeSecondaryButton("Save · ${engine.formatBytes(file.length())}") {
+                                exportToDownloadsWithDialog(file.absolutePath,label)
+                            })
+                        } else if (engine.downloading(d.id)) {
+                            addView(makeSecondaryButton("Pause · ${engine.formatBytes(d.bytesDone)} / ${engine.formatBytes(d.totalBytes ?: 0)}") {
+                                engine.pauseDownload(d.id)
+                            })
+                        } else {
+                            val partial = File(file.parent,"content.part").length()
+                            addView(makeSecondaryButton(if(partial>0) "Resume · ${engine.formatBytes(partial)}" else "Download on phone") {
+                                engine.download(d,false)
+                                render()
+                            })
+                            if (partial>0) addView(makeSecondaryButton("Restart…") {
+                                lightAlertBuilder().setTitle("Replace this partial download?")
+                                    .setNegativeButton("Cancel",null).setPositiveButton("Restart") { _,_ -> engine.download(d,true); render() }.show()
+                            })
+                        }
+                    }
                 }
             }
         }
@@ -2688,6 +2838,37 @@ class SenderActivity : Activity() {
     }
 
     private fun renderDevices() {
+        if (engine.peerJson != null) {
+            makeCard {
+                val enabled = engine.store.getPref("phone_status") == "true"
+                addView(makeSecondaryButton("Share battery, network and free space · " + if (enabled) "On" else "Off") {
+                    engine.store.setPref("phone_status", (!enabled).toString())
+                    render()
+                })
+                addView(makeSecondaryButton("Control PC media…") {
+                    val actions = arrayOf("PlayPause","Previous","Next","VolumeDown","VolumeUp","Mute")
+                    lightAlertBuilder().setTitle("Approve each action on your PC").setItems(
+                        arrayOf("Play / pause","Previous","Next","Volume down","Volume up","Mute")) { _, i ->
+                        engine.requestPc(org.json.JSONObject().put("kind","DeviceAction").put("action",actions[i])) {
+                            Toast.makeText(this@SenderActivity, it.getOrNull()?.optString("message") ?: "PC unavailable or request denied", Toast.LENGTH_SHORT).show()
+                        }
+                    }.show()
+                }.apply { isEnabled = engine.deviceStateLabel().startsWith("Reachable") })
+            }
+        }
+        val chats = engine.chats()
+        if (chats.size > 1 || (chats.isNotEmpty() && engine.peerJson == null)) {
+            makeCard {
+                addView(makeSecondaryButton("New chat · Choose a trusted PC") {
+                    lightAlertBuilder().setTitle("Choose a trusted PC")
+                        .setItems(chats.map { (id,name) -> "$name · ${id.take(6)}" }.toTypedArray()) { _, index ->
+                            runCatching { engine.selectDevice(chats[index].first) }
+                                .onSuccess { recreate() }
+                                .onFailure { Toast.makeText(this@SenderActivity, it.message, Toast.LENGTH_SHORT).show() }
+                        }.show()
+                })
+            }
+        }
         val netInfo = NetworkStatus.inspect(this)
         val visual = resolveConnectionVisual()
         val isReachable = engine.deviceStateLabel().startsWith("Reachable")
@@ -2797,7 +2978,7 @@ class SenderActivity : Activity() {
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(if (prefEnabled) Color.WHITE else COL_CLIP_PILL_TEXT)
                 gravity = Gravity.CENTER
-                minimumHeight = dp(44)
+                minimumHeight = dp(48)
                 background = pillDrawable(if (prefEnabled) COL_BLUE else COL_CLIP_PILL_BG, 8)
                 setPadding(dp(14), dp(9), dp(14), dp(9))
                 setOnClickListener { engine.setSharedClipboardEnabled(!prefEnabled) }
@@ -2808,7 +2989,7 @@ class SenderActivity : Activity() {
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(COL_CLIP_PILL_TEXT)
                 gravity = Gravity.CENTER
-                minimumHeight = dp(44)
+                minimumHeight = dp(48)
                 background = pillDrawable(COL_CLIP_PILL_BG, 8)
                 setPadding(dp(14), dp(9), dp(14), dp(9))
                 setOnClickListener {
@@ -2823,7 +3004,7 @@ class SenderActivity : Activity() {
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(COL_BLUE_DARK)
                 gravity = Gravity.CENTER
-                minimumHeight = dp(44)
+                minimumHeight = dp(48)
                 background = pillDrawable(COL_BLUE_SOFT, 8, COL_BLUE_BORDER)
                 setPadding(dp(14), dp(9), dp(14), dp(9))
                 setOnClickListener { openClipboardReviewModal() }
@@ -2920,6 +3101,10 @@ class SenderActivity : Activity() {
             ).apply { topMargin = dp(12) })
 
             if (clipboardHistoryExpanded) {
+                addView(makeSecondaryButton("Clear 7-day history · keep Workspace") {
+                    engine.store.clearClipboard()
+                    render()
+                })
                 if (entries.isEmpty()) {
                     addView(TextView(this@SenderActivity).apply {
                         text = "No clipboard items sent or received yet."
@@ -2960,6 +3145,11 @@ class SenderActivity : Activity() {
                             stroke = COL_BLUE_BORDER,
                             fg = COL_BLUE
                         ) { engine.sendTextItem("Clipboard", e.text) })
+                        val pinned = engine.store.clipPinned(e.id)
+                        itemCard.addView(makeCompactChipButton(if(pinned) "Unpin" else "Pin") {
+                            engine.store.setPref("clip_pin_${e.id}", (!pinned).toString())
+                            render()
+                        })
                         itemCard.addView(row)
                         addView(itemCard, LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT

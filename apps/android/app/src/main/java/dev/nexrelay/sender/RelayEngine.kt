@@ -28,8 +28,31 @@ class RelayEngine(private val context: Context) {
     }
 
     private val vault = DeviceVault(context)
-    val store = InboxStore(context)
-    val saf = SafVault(context)
+    @Volatile var store = InboxStore(context)
+        private set
+    @Volatile var saf = SafVault(context, "")
+        private set
+    private var scopeId = ""
+    private fun deviceId(peer: String): String {
+        val bytes = JSONObject(peer).getJSONArray("certificate")
+        return java.security.MessageDigest.getInstance("SHA-256")
+            .digest(ByteArray(bytes.length()) { bytes.getInt(it).toByte() }).joinToString("") { "%02x".format(it) }
+    }
+    private fun savedPeers() = JSONObject(vault.read("peers") ?: "{}")
+    fun chats(): List<Pair<String, String>> {
+        val peers = savedPeers()
+        return peers.keys().asSequence().map { it to JSONObject(peers.getString(it)).getString("name") }.toList()
+    }
+    @Synchronized fun selectDevice(key: String) {
+        check(activeTransferId == 0L) { "Finish sending before switching chats." }
+        val json = savedPeers().getString(key)
+        check(key == deviceId(json))
+        stopListener()
+        vault.save("peer", json)
+        reloadPeer()
+        ensureListenerStarted()
+        probePeer()
+    }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArraySet<() -> Unit>()
@@ -68,8 +91,8 @@ class RelayEngine(private val context: Context) {
 
     init {
         ensureChannels()
-        store.markStaleSendingAsFailed()
         reloadPeer()
+        store.markStaleSendingAsFailed()
     }
 
     fun clearError() {
@@ -93,8 +116,28 @@ class RelayEngine(private val context: Context) {
         }
     }
 
+    private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
+        if (windowFocused && isSharedClipboardEnabled() && peerJson != null && activeTransferId == 0L) {
+            val text = safeClipboard()
+            if (!text.isNullOrBlank() && text != lastSharedClipText) {
+                lastSharedClipText = text
+                sendTextItem("Clipboard", text)
+            }
+        }
+    }
+    fun safeClipboard(): String? {
+        val cm = context.getSystemService(ClipboardManager::class.java)
+        val data = cm.primaryClip ?: return null
+        if (data.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE",false) == true || data.itemCount == 0) return null
+        return data.getItemAt(0).text?.toString()?.takeIf { it.length <= 65536 && RelayBridge.safeClip(it) }
+    }
+
     fun setWindowFocused(focused: Boolean) {
+        val cm = context.getSystemService(ClipboardManager::class.java)
+        cm.removePrimaryClipChangedListener(clipboardListener)
+        if (focused && isSharedClipboardEnabled()) cm.addPrimaryClipChangedListener(clipboardListener)
         windowFocused = focused
+        if (!focused) approval?.result?.offer(false)
         if (focused && isSharedClipboardEnabled() && peerJson != null) {
             val pending = store.getPref("pending_clip_apply")
             if (!pending.isNullOrEmpty()) {
@@ -108,6 +151,8 @@ class RelayEngine(private val context: Context) {
 
     fun setSharedClipboardEnabled(enabled: Boolean) {
         store.setPref("shared_clipboard", if (enabled) "true" else "false")
+        if (!enabled) store.setPref("pending_clip_apply","")
+        setWindowFocused(windowFocused)
         notifyObservers()
     }
 
@@ -121,13 +166,35 @@ class RelayEngine(private val context: Context) {
     private fun effectiveHintIp(): String {
         val manual = getManualPeerIp()
         if (manual.isNotBlank()) return manual
-        return reachableIp ?: (vault.read("peer_ip") ?: "")
+        return reachableIp ?: (vault.read("ip-$scopeId") ?: "")
     }
 
     fun reloadPeer() {
         try {
             peerJson = vault.read("peer")
-            reachableIp = vault.read("peer_ip")
+            val key = peerJson?.let { deviceId(it) }.orEmpty()
+            if (key.isNotEmpty()) {
+                val peers = savedPeers()
+                peers.put(key, peerJson)
+                vault.save("peers", peers.toString())
+                if (vault.read("original") == null) {
+                    vault.save("original", key)
+                    vault.read("peer_ip")?.let { vault.save("ip-$key", it) }
+                    SafVault(context, key).migrate()
+                }
+            }
+            if (scopeId != key) {
+                scopeId = key
+                val suffix = if (key.isEmpty() || vault.read("original") == key) "" else "-$key"
+                store = InboxStore(context, suffix)
+                saf = SafVault(context, key)
+                lastSeenMs = 0L
+                reachableRttMs = null
+                lastSharedClipText = null
+                retryFileUris.clear()
+                retryDownloadPayloads.clear()
+            }
+            reachableIp = vault.read("ip-$key")
             if (peerJson != null) {
                 val obj = JSONObject(peerJson!!)
                 peerName = obj.optString("name", "My PC")
@@ -177,7 +244,7 @@ class RelayEngine(private val context: Context) {
             }
             multicastLock?.acquire()
             val id = identityJson()
-            listenerHandle = RelayBridge.startListener(id, pj, listenerHandler)
+            listenerHandle = RelayBridge.startListener(id, pj, listenerHandler(pj, store, saf, peerName))
             RelayService.startIfPossible(context)
         } catch (e: Exception) {
             errorMessage = "Could not start receiver: ${e.message}"
@@ -187,6 +254,7 @@ class RelayEngine(private val context: Context) {
 
     @Synchronized
     fun stopListener() {
+        approval?.result?.offer(false)
         if (listenerHandle != 0L) {
             RelayBridge.stopListener(listenerHandle)
             listenerHandle = 0L
@@ -199,22 +267,39 @@ class RelayEngine(private val context: Context) {
         notifyObservers()
     }
 
+    private fun drainQueue() {
+        if (activeTransferId != 0L || !deviceStateLabel().startsWith("Reachable")) return
+        val item=store.listInbox().lastOrNull { it.kind=="file" && it.receipt=="queued" } ?: return
+        if (!stagedFile(item.id).exists()) {
+            store.updateInboxReceipt(item.id,"failed","Staged file unavailable.")
+            notifyObservers()
+            return
+        }
+        retryFailedItem(item) { ok,_ -> if(ok) drainQueue() }
+    }
+    fun cancelQueued(id: Long) {
+        store.updateInboxReceipt(id,"failed","Cancelled before sending")
+        notifyObservers()
+    }
+
     fun probePeer() {
         val pj = peerJson ?: return
         Thread {
             withMulticastLock {
                 try {
                     val raw = RelayBridge.probePeer(identityJson(), pj, effectiveHintIp())
+                    if (peerJson != pj) return@withMulticastLock
                     val obj = JSONObject(raw)
                     val ip = obj.optString("ip")
                     val rtt = obj.optLong("rttMs")
                     if (ip.isNotBlank()) {
-                        vault.save("peer_ip", ip)
+                        vault.save("ip-$scopeId", ip)
                         reachableIp = ip
                     }
                     reachableRttMs = rtt
                     lastSeenMs = System.currentTimeMillis()
                     probeError = ""
+                    mainHandler.post { if (peerJson==pj) drainQueue() }
                 } catch (e: Exception) {
                     probeError = e.message ?: "Peer unavailable on local network."
                 }
@@ -229,9 +314,11 @@ class RelayEngine(private val context: Context) {
                 val parsed = JSONObject(invitationJson)
                 val addr = parsed.optString("address", "")
                 val ip = addr.substringBefore(':').takeIf { it.isNotBlank() }
+                check(activeTransferId == 0L) { "Finish sending first." }
                 val approvedPeer = RelayBridge.pair(identityJson(), invitationJson)
-                vault.save("peer", approvedPeer)
-                if (ip != null) vault.save("peer_ip", ip)
+                stopListener()
+            vault.save("peer", approvedPeer)
+            if (ip != null) vault.save("ip-" + deviceId(approvedPeer), ip)
                 reloadPeer()
                 ensureListenerStarted()
                 probePeer()
@@ -246,6 +333,16 @@ class RelayEngine(private val context: Context) {
     fun forgetDevice() {
         stopListener()
         RelayService.stop(context)
+        cancelActiveTransfer()
+        saf.revokeAll()
+        store.setPref("shared_clipboard", "false")
+        store.setPref("pending_clip_apply", "")
+        store.setPref("phone_status", "false")
+        store.listSyncPairs().forEach { store.setSyncPairPaused(it.id, true) }
+        val peers = savedPeers()
+        peers.remove(scopeId)
+        vault.save("peers", peers.toString())
+        vault.forget("ip-$scopeId")
         vault.forget("peer")
         vault.forget("peer_ip")
         reachableIp = null
@@ -263,6 +360,7 @@ class RelayEngine(private val context: Context) {
         }
     }
 
+    private fun stagedFile(id: Long) = File(context.filesDir, "outbox${store.scope}/$id.payload")
     fun sendFiles(
         uris: List<Uri>,
         overrideNames: List<String>? = null,
@@ -270,6 +368,7 @@ class RelayEngine(private val context: Context) {
         onFinished: ((Boolean, String) -> Unit)? = null
     ) {
         if (uris.isEmpty()) return
+        val queueOffline = existingRowIds == null && !deviceStateLabel().startsWith("Reachable")
         val pj = peerJson ?: run {
             errorMessage = "Pair a PC under Devices first."
             notifyObservers()
@@ -312,11 +411,30 @@ class RelayEngine(private val context: Context) {
                     for ((idx, uri) in uris.withIndex()) {
                         currentIdx = idx
                         val rowId = rowIds[idx]
-                        val (metaName, tempFile, size) = stageUriToTemp(uri)
+                        val tempFile = stagedFile(rowId)
+                        val metaName = if (tempFile.isFile) {
+                            overrideNames?.getOrNull(idx) ?: error("Missing stored name")
+                        } else {
+                            tempFile.parentFile?.mkdirs()
+                            val (label, staged, _) = stageUriToTemp(uri)
+                            if (!staged.renameTo(tempFile)) {
+                                staged.delete()
+                                error("Cannot store outgoing file.")
+                            }
+                            label
+                        }
+                        val size = tempFile.length()
                         val name = overrideNames?.getOrNull(idx)?.takeIf { it.isNotBlank() } ?: metaName
                         store.updateInboxFileInfo(rowId, name, size)
                         saveImageThumbnailIfApplicable(rowId, name, tempFile)
-                        try {
+                        if (queueOffline) {
+                            store.updateInboxReceipt(rowId,"queued","Waiting for device")
+                            allOk=false
+                            summary="Queued until the PC reconnects."
+                            notifyObservers()
+                            continue
+                        }
+                        run {
                             activeTransferLabel = if (uris.size > 1) {
                                 "Sending $name (${idx + 1}/${uris.size})"
                             } else {
@@ -343,15 +461,15 @@ class RelayEngine(private val context: Context) {
                                 }
                             )
                             if (ip.isNotBlank()) {
-                                vault.save("peer_ip", ip)
+                                vault.save("ip-$scopeId", ip)
                                 reachableIp = ip
                                 lastSeenMs = System.currentTimeMillis()
                             }
                             retryFileUris.remove(rowId)
                             store.updateInboxReceipt(rowId, "delivered", null)
                             notifyObservers()
-                        } finally {
                             tempFile.delete()
+                            File(tempFile.absolutePath + ".ticket").delete()
                         }
                     }
                 } catch (e: Exception) {
@@ -366,7 +484,7 @@ class RelayEngine(private val context: Context) {
                         activeTransferLabel = ""
                     }
                     notifyObservers()
-                    mainHandler.post { onFinished?.invoke(allOk, summary) }
+                    mainHandler.post { onFinished?.invoke(allOk, summary); if(queueOffline && peerJson==pj) probePeer() }
                 }
             }
         }.start()
@@ -385,6 +503,12 @@ class RelayEngine(private val context: Context) {
             return
         }
         val targetPeer = peerName.ifBlank { "My PC" }
+        if (kind == "Clipboard" && !RelayBridge.safeClip(text)) {
+            errorMessage = "Private or oversized clipboard content blocked."
+            notifyObservers()
+            onFinished?.invoke(false,errorMessage)
+            return
+        }
         val inboxKind = if (kind == "Clipboard") "clipboard" else "text"
         val rowId = if (existingRowId != null && existingRowId > 0L) {
             store.updateInboxReceipt(existingRowId, "sending", null)
@@ -413,7 +537,7 @@ class RelayEngine(private val context: Context) {
                         }
                     )
                     if (ip.isNotBlank()) {
-                        vault.save("peer_ip", ip)
+                        vault.save("ip-$scopeId", ip)
                         reachableIp = ip
                         lastSeenMs = System.currentTimeMillis()
                     }
@@ -443,13 +567,13 @@ class RelayEngine(private val context: Context) {
 
     fun canRetryItem(item: InboxStore.InboxItem): Boolean {
         if (item.direction != "sent" || item.receipt != "failed") return false
-        if (item.kind == "file") return retryFileUris.containsKey(item.id)
+        if (item.kind == "file") return retryFileUris.containsKey(item.id) || stagedFile(item.id).isFile
         return item.title.isNotBlank()
     }
 
     fun retryFailedItem(item: InboxStore.InboxItem, onFinished: ((Boolean, String) -> Unit)? = null) {
         if (item.kind == "file") {
-            val uri = retryFileUris[item.id]
+            val uri = retryFileUris[item.id] ?: stagedFile(item.id).takeIf { it.isFile }?.let { Uri.fromFile(it) }
             if (uri != null) {
                 sendFiles(listOf(uri), overrideNames = listOf(item.title), existingRowIds = listOf(item.id), onFinished = onFinished)
             } else {
@@ -466,6 +590,44 @@ class RelayEngine(private val context: Context) {
         }
         val shareKind = if (item.kind == "clipboard") "Clipboard" else "Text"
         sendTextItem(shareKind, item.title, existingRowId = item.id, onFinished = onFinished)
+    }
+
+    private val downloads = java.util.concurrent.ConcurrentHashMap<File,java.util.concurrent.atomic.AtomicBoolean>()
+    fun downloadPath(id: Long) = File(context.filesDir,"inbox/downloads${store.scope}/$id/download")
+    fun pauseDownload(id: Long) { downloads[downloadPath(id)]?.set(true) }
+    fun downloading(id: Long) = downloads.containsKey(downloadPath(id))
+    fun download(item: InboxStore.DownloadHandoffItem, restart: Boolean) {
+        val file = downloadPath(item.id)
+        val database = store
+        val pause = java.util.concurrent.atomic.AtomicBoolean(false)
+        if (downloads.putIfAbsent(file,pause)!=null) return
+        fun update(status: String, bytes: Long, total: Long) {
+            database.writableDatabase.execSQL("UPDATE download_handoffs SET status=?, bytes_done=?, total_bytes=? WHERE id=?",
+                arrayOf(status,bytes,total,item.id))
+            if (database == store) notifyObservers()
+        }
+        Thread {
+            var last = 0L
+            var size = 0L
+            try {
+                ManagedDownload.run(java.net.URL(item.url),checkNotNull(file.parentFile),restart,pause) { done, total ->
+                    size = total
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now-last>500L) {
+                        update("Downloading",done,total)
+                        last = now
+                    }
+                }
+                if (file.exists()) update("Complete",file.length(),file.length())
+                else update("Paused",File(file.parent,"content.part").length(),size)
+            } catch (e: Exception) {
+                update("Interrupted",File(file.parent,"content.part").length(),size)
+                if (database==store) errorMessage = "Download interrupted. Resume requires a matching server version and byte range. Use Restart for a clean copy."
+            } finally {
+                downloads.remove(file)
+                notifyObservers()
+            }
+        }.start()
     }
 
     fun sendDownloadHandoff(
@@ -510,7 +672,7 @@ class RelayEngine(private val context: Context) {
                         }
                     )
                     if (ip.isNotBlank()) {
-                        vault.save("peer_ip", ip)
+                        vault.save("ip-$scopeId", ip)
                         reachableIp = ip
                         lastSeenMs = System.currentTimeMillis()
                     }
@@ -534,10 +696,9 @@ class RelayEngine(private val context: Context) {
     }
 
     fun sendClipboardNow() {
-        val cm = context.getSystemService(ClipboardManager::class.java)
-        val text = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+        val text = safeClipboard()
         if (text.isNullOrEmpty()) {
-            errorMessage = "Clipboard is empty or unreadable right now."
+            errorMessage = "Clipboard is empty, private or unavailable."
             notifyObservers()
             return
         }
@@ -553,8 +714,9 @@ class RelayEngine(private val context: Context) {
         mainHandler.post {
             try {
                 val cm = context.getSystemService(ClipboardManager::class.java)
-                cm?.setPrimaryClip(ClipData.newPlainText("NexRelay", text))
+                if (!windowFocused || !isSharedClipboardEnabled() || !RelayBridge.safeClip(text)) return@post
                 lastSharedClipText = text
+                cm?.setPrimaryClip(ClipData.newPlainText("NexRelay", text))
             } catch (_: Exception) {
             }
         }
@@ -639,7 +801,7 @@ class RelayEngine(private val context: Context) {
                         val n = stream.read(buffer)
                         if (n < 0) break
                         total += n
-                        require(total <= 1024L * 1024L * 1024L) { "File exceeds 1 GiB limit." }
+                        require(total <= 64L * 1024L * 1024L * 1024L) { "File exceeds 64 GiB limit." }
                         out.write(buffer, 0, n)
                     }
                 }
@@ -665,43 +827,131 @@ class RelayEngine(private val context: Context) {
         }
     }
 
-    private val listenerHandler = object : RelayBridge.ListenerHandler {
+    class Approval(val command: String) {
+        val result = java.util.concurrent.ArrayBlockingQueue<Boolean>(1)
+    }
+    @Volatile var approval: Approval? = null
+        private set
+
+    private fun deviceAction(action: String, owner: String): String {
+        check(owner == peerJson)
+        val audio = context.getSystemService(android.media.AudioManager::class.java)
+        if (action == "Status") {
+            check(store.getPref("phone_status") == "true")
+            val battery = context.getSystemService(android.os.BatteryManager::class.java)
+            val percent = battery.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            val source = if (battery.isCharging) "charging" else "on battery"
+            val network = NetworkStatus.classifyPeerTransport(context, reachableIp)
+            return "Battery $percent% · $source · $network · ${formatBytes(context.filesDir.usableSpace)} available"
+        }
+        check(windowFocused) { "Open NexRelay on the phone" }
+        when (action) {
+            "VolumeUp", "VolumeDown", "Mute" -> audio.adjustStreamVolume(
+                android.media.AudioManager.STREAM_MUSIC,
+                when(action) {
+                    "VolumeUp" -> android.media.AudioManager.ADJUST_RAISE
+                    "Mute" -> android.media.AudioManager.ADJUST_TOGGLE_MUTE
+                    else -> android.media.AudioManager.ADJUST_LOWER
+                }, android.media.AudioManager.FLAG_SHOW_UI)
+            "PlayPause", "Next", "Previous" -> {
+                val key = when(action) {
+                    "Next" -> android.view.KeyEvent.KEYCODE_MEDIA_NEXT
+                    "Previous" -> android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                    else -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                }
+                for (event in listOf(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.ACTION_UP))
+                    audio.dispatchMediaKeyEvent(android.view.KeyEvent(event, key))
+            }
+            "Ring" -> {
+                val sound = android.media.RingtoneManager.getRingtone(context,
+                    android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION))
+                    ?: error("No notification sound")
+                sound.play()
+                mainHandler.postDelayed({ sound.stop() }, 2500)
+            }
+            else -> error("Unsupported command")
+        }
+        return "Dispatched $action"
+    }
+
+    fun requestPc(request: JSONObject, destination: String = "", done: (Result<JSONObject>) -> Unit) {
+        val peer = peerJson ?: return
+        Thread {
+            val response = runCatching {
+                var output: JSONObject? = null
+                withMulticastLock {
+                    check(peer == peerJson)
+                    output = JSONObject(RelayBridge.request(identityJson(), peer, effectiveHintIp(), request.toString(), destination))
+                }
+                checkNotNull(output)
+            }
+            mainHandler.post { if (peer == peerJson) done(response) }
+        }.start()
+    }
+    private fun listenerHandler(owner: String, store: InboxStore, saf: SafVault, peerName: String) = object : RelayBridge.ListenerHandler {
+        private fun authorize() { check(owner == peerJson) { "Device no longer active." } }
+        override fun deviceAction(action: String) = this@RelayEngine.deviceAction(action,owner)
+        override fun approveAction(action: String): String {
+            authorize()
+            val pending = Approval(action)
+            synchronized(this@RelayEngine) {
+                if (!windowFocused || approval != null) return "no"
+                approval = pending
+            }
+            notifyObservers()
+            val allowed = try { pending.result.poll(12, java.util.concurrent.TimeUnit.SECONDS) == true }
+                finally { approval = null; notifyObservers() }
+            return if (allowed && owner == peerJson && windowFocused) "yes" else "no"
+        }
+        override fun transferRoot(): String {
+            authorize()
+            return File(context.filesDir, "inbox/streams${store.scope}").absolutePath
+        }
         override fun onListening() {
+            authorize()
             listening = true
             notifyObservers()
         }
 
         override fun onListenerError(message: String) {
+            authorize()
             errorMessage = message
             notifyObservers()
         }
 
         override fun onPeerSeen(remoteIp: String) {
+            authorize()
             if (remoteIp.isNotBlank()) {
-                vault.save("peer_ip", remoteIp)
+                vault.save("ip-$scopeId", remoteIp)
                 reachableIp = remoteIp
             }
             lastSeenMs = System.currentTimeMillis()
+            mainHandler.post { if(owner==peerJson) drainQueue() }
             notifyObservers()
         }
 
         override fun prepareFileDestination(displayName: String): String {
+            authorize()
             return store.prepareDestination(displayName)
         }
 
         override fun onIncomingFile(displayName: String, savedPath: String, sizeBytes: Long, remoteIp: String) {
+            authorize()
+            if (store.readableDatabase.rawQuery("SELECT 1 FROM inbox WHERE file_path=? AND direction='received'", arrayOf(savedPath)).use { it.moveToFirst() }) return
             store.insertInbox(displayName, peerName.ifBlank { "My PC" }, savedPath, "file", "received", sizeBytes, "delivered")
             postIncomingNotification("File received", displayName)
             notifyObservers()
         }
 
         override fun onIncomingText(text: String, remoteIp: String) {
+            authorize()
             store.insertInbox(text, peerName.ifBlank { "My PC" }, null, "text", "received", text.length.toLong(), "delivered")
-            postIncomingNotification("Note / link received", text.take(120))
+            postIncomingNotification("Note / link received", "Open NexRelay to review")
             notifyObservers()
         }
 
         override fun onIncomingClipboard(text: String, remoteIp: String) {
+            authorize()
             store.insertClipboard("received", text, peerName.ifBlank { "My PC" })
             store.insertInbox(text, peerName.ifBlank { "My PC" }, null, "clipboard", "received", text.length.toLong(), "delivered")
             if (isSharedClipboardEnabled()) {
@@ -711,11 +961,12 @@ class RelayEngine(private val context: Context) {
                     store.setPref("pending_clip_apply", text)
                 }
             }
-            postIncomingNotification("Clipboard received", text.take(120))
+            postIncomingNotification("Clipboard received", "Open NexRelay to review")
             notifyObservers()
         }
 
         override fun onIncomingDownload(handoffJson: String, remoteIp: String) {
+            authorize()
             val obj = JSONObject(handoffJson)
             val url = obj.getString("url")
             val filename = obj.optString("filename").takeIf { it.isNotBlank() && it != "null" }
@@ -729,11 +980,11 @@ class RelayEngine(private val context: Context) {
             notifyObservers()
         }
 
-        override fun listRootsJson(): String = saf.listRootsJson()
+        override fun listRootsJson(): String = run { authorize(); saf.listRootsJson() }
 
-        override fun listFolderJson(rootId: String, folderId: String): String = saf.listFolderJson(rootId, folderId)
+        override fun listFolderJson(rootId: String, folderId: String): String = run { authorize(); saf.listFolderJson(rootId, folderId) }
 
-        override fun stagePullFile(rootId: String, fileId: String): String = saf.stagePullFile(rootId, fileId)
+        override fun stagePullFile(rootId: String, fileId: String): String = run { authorize(); saf.stagePullFile(rootId, fileId) }
     }
 
     private fun ensureChannels() {

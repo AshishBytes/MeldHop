@@ -16,6 +16,26 @@ pub const PAIR_ALPN: &[u8] = b"nexrelay/pair/1";
 pub const SHARE_SERVICE: &str = "_nexrelay._udp.local.";
 pub const SHARE_PORT: u16 = 46272;
 pub const FRAME_LIMIT: usize = 262_144;
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
+pub enum Action {PlayPause,Next,Previous,VolumeUp,VolumeDown,Mute,Status,Ring}
+
+pub const CHUNK_SIZE:usize=1024*1024;
+pub const STREAM_LIMIT:u64=64*1024*1024*1024;
+
+#[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {pub id:String,pub name:String,pub size:u64,pub sha256:[u8;32]}
+impl Manifest{
+    pub fn validate(&self)->Result<()>{
+        ensure!(self.id.len()==32 && self.id.bytes().all(|b|b.is_ascii_hexdigit()),"invalid transfer id");
+        ensure!(self.size<=STREAM_LIMIT,"stream exceeds 64 GiB");
+        validate_display_name(&self.name)
+    }
+}
+#[derive(Default,Serialize,Deserialize)]
+#[serde(default)]
+pub struct Features {pub resume_v1:bool,pub browse:bool,pub phone_status:bool,pub media:bool}
+
 pub const CLIPBOARD_LIMIT: usize = 65_536;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -69,6 +89,9 @@ pub struct FolderListing {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum Share {
+    Capabilities,
+    DeviceAction{action:Action},
+    Stream{manifest:Manifest},
     Probe,
     Text {
         text: String,
@@ -184,17 +207,28 @@ pub fn sanitize_local_filename(raw: &str) -> String {
     }
 }
 
+/// Exclude standalone codes and labelled secrets from clipboard sharing.
+pub fn private_clip(text:&str)->bool{
+    let lower=text.to_lowercase();
+    let markers=["otp","verification code","one time","one-time","passcode","password","security code","secret key","auth code","private key","bearer ","cvv","pin:"];
+    let digits=text.chars().filter(|c|c.is_numeric()).count();
+    markers.iter().any(|m|lower.contains(m)) ||
+        ((4..=8).contains(&digits) && text.chars().all(|c|c.is_numeric()||c.is_whitespace()||c=='-')) ||
+        text.split(|c:char|!c.is_numeric()).any(|s|(5..=8).contains(&s.chars().count()))
+}
+
 impl Share {
     pub fn validate(&self) -> Result<()> {
         match self {
-            Self::Probe | Self::ListRoots => {}
+            Self::Stream{manifest}=>manifest.validate()?,
+            Self::DeviceAction{..} | Self::Capabilities | Self::Probe | Self::ListRoots => {}
             Self::Text { text } => ensure!(
                 !text.trim().is_empty() && text.len() <= 4096,
                 "text must contain 1–4096 bytes"
             ),
             Self::Clipboard { text } => ensure!(
-                !text.is_empty() && text.len() <= CLIPBOARD_LIMIT,
-                "clipboard text must contain 1–65536 bytes"
+                !text.is_empty() && text.len() <= CLIPBOARD_LIMIT && !private_clip(text),
+                "Clipboard is private, empty or exceeds 64 KiB"
             ),
             Self::File { name } => validate_display_name(name)?,
             Self::DownloadHandoff {
@@ -335,4 +369,21 @@ mod tests {
         assert_eq!(sanitize_local_filename("CON.txt"), "_CON.txt");
         assert_eq!(sanitize_local_filename(".."), "shared-file");
     }
+}
+
+#[test]
+fn manifest_limits_keep_v1_separate(){
+    let mut m=Manifest{id:"0123456789abcdef".repeat(2),name:"x".into(),size:LIMIT,sha256:[0;32]};
+    for size in [LIMIT, LIMIT+1, STREAM_LIMIT] {m.size=size;assert!(m.validate().is_ok());}
+    assert!(check_size(LIMIT+1).is_err());
+    m.size+=1;assert!(m.validate().is_err());
+    m.size=1;m.id="../bad".into();assert!(m.validate().is_err());
+}
+
+#[test]
+fn synthetic_sensitive_clipboard_is_excluded(){
+    for text in ["OTP 1234","code 529810","123-456","Password: example","८९१२३४","one-time code"]{
+        assert!(Share::Clipboard{text:text.into()}.validate().is_err());
+    }
+    for text in ["review slides","https://example.org/path"]{assert!(!private_clip(text));}
 }

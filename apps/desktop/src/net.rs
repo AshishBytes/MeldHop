@@ -118,6 +118,9 @@ pub enum AppEvent {
         remote_ip: Option<Ipv4Addr>,
     },
     Listening,
+    Backup(String,bool),
+    Control(nexrelay_protocol::Action, oneshot::Sender<bool>),
+    DeviceResponse(String),
     PeerReachable {
         ip: Ipv4Addr,
         rtt_ms: Option<u64>,
@@ -186,9 +189,9 @@ pub fn spawn_pairing(
             events.send(AppEvent::Approval(peer.name.clone(), approve));
             let approved = timeout(Duration::from_secs(60), decision).await??;
             anyhow::ensure!(approved, "Pairing declined.");
-            storage::save_credential("phone", &peer)?;
+        storage::enroll(&peer)?;
             if let Some(ip) = remote_ip {
-                let _ = storage::save_credential("peer_hint_ip", &ip.to_string());
+            storage::remember_ip(&peer,ip);
             }
             let receipt = reply.approve(&identity.peer.name).await;
             events.send(AppEvent::Paired { peer, remote_ip });
@@ -212,18 +215,31 @@ pub fn spawn_listener(
             let identity: Identity =
                 storage::read_credential("identity")?.context("missing PC identity")?;
             let address = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, SHARE_PORT);
-            let listener = trusted::trusted_listener(&identity, &peer, address)?;
-            let _discovery = trusted::advertise(&identity.peer, SHARE_PORT)?;
+            let peers=Arc::new(storage::profiles()?);
+            let listener=trusted::trusted_group(&identity,&peers,address)?;
+            let _discovery = trusted::advertise(&identity.peer, SHARE_PORT).ok();
             events.send(AppEvent::Listening);
+            let mut workers=tokio::task::JoinSet::new();
             while let Some(connection) = listener.accept().await {
-                let peer_c = peer.clone();
+                while workers.try_join_next().is_some(){}
+                if workers.len()>=16 {connection.refuse();continue;}
+                let peers=peers.clone();
+                let active=peer.certificate.clone();
                 let root_c = root.clone();
                 let events_c = events.clone();
-                tokio::spawn(async move {
-                    if let Ok(share) = IncomingShare::accept(connection, &peer_c).await {
+                workers.spawn(async move {
+                    if let Ok((share,peer_c)) = IncomingShare::accept_group(connection,&peers).await {
+                        if peer_c.certificate!=active {
+                            // Keep inactive chats isolated from the active UI and system clipboard.
+                            if let Ok(base)=storage::app_root() && let Ok(path)=storage::profile_dir(&base,&peer_c){
+                                let (tx,_)=mpsc::channel();
+                                let _=handle_share(share,&peer_c,&path,&Events(tx,events_c.1.clone())).await;
+                            }
+                            return;
+                        }
                         if let SocketAddr::V4(v4) = share.remote_address() {
                             let ip = *v4.ip();
-                            let _ = storage::save_credential("peer_hint_ip", &ip.to_string());
+                            storage::remember_ip(&peer_c,ip);
                             events_c.send(AppEvent::PeerReachable {
                                 ip,
                                 rtt_ms: None,
@@ -253,6 +269,28 @@ async fn handle_share(
     events: &Events,
 ) -> Result<()> {
     match &share.item {
+        Share::Capabilities=>share.receive(None).await?.send_json(&nexrelay_protocol::Features{resume_v1:true,browse:true,media:true,..Default::default()}).await,
+        Share::DeviceAction{action}=>{
+            let action=*action;
+            let reply=share.receive(None).await?;
+            let (tx,rx)=oneshot::channel();
+            events.send(AppEvent::Control(action,tx));
+            let approved=matches!(timeout(Duration::from_secs(12),rx).await,Ok(Ok(true)));
+            let message=if approved && reply.connected(){crate::device::dispatch(action)?;"Dispatched on PC"}else{"Denied or expired"};
+            reply.send_json(&serde_json::json!({"message":message})).await
+        }
+        Share::Stream{manifest}=>{
+            let manifest=manifest.clone();
+            let published=share.receive_recoverable(&root.join("files").join("streams"),None).await?;
+            let db=storage::open_db(root)?;
+            {let tx=db.unchecked_transaction()?;
+            if !tx.query_row("SELECT EXISTS(SELECT 1 FROM inbox WHERE file=?1 AND direction='received')",[published.path.to_string_lossy()],|r|r.get::<_,bool>(0))?{
+                storage::insert_inbox_item(&tx,&manifest.name,&peer.name,Some(&published.path),"file","received",Some(manifest.size as i64),"delivered")?;
+            }
+            tx.commit()?;}
+            events.send(AppEvent::InboxUpdated);
+            published.reply.confirm().await
+        }
         Share::Probe => share.receive(None).await?.confirm().await,
         Share::Text { text } => {
             let text = text.clone();
@@ -373,10 +411,34 @@ async fn handle_share(
             });
             reply.confirm().await
         }
-        Share::ListRoots | Share::ListFolder { .. } | Share::PullFile { .. } => {
-            // Desktop does not expose local filesystem roots to remote pull requests yet.
-            let reply = share.receive(None).await?;
-            reply.send_json(&Vec::<RemoteRoot>::new()).await
+        Share::ListRoots=>{
+            let reply=share.receive(None).await?;
+            let roots=crate::roots::roots(&storage::open_db(root)?)?;
+            reply.send_json(&roots).await
+        }
+        Share::ListFolder{root_id,folder_id}=>{
+            let listing=crate::roots::list(&storage::open_db(root)?,root_id,folder_id.as_deref())?;
+            share.receive(None).await?.send_json(&listing).await
+        }
+        Share::PullFile{root_id,file_id}=>{
+            let root_id=root_id.clone();
+            let file_id=file_id.clone();
+            let reply=share.receive(None).await?;
+            let db=storage::open_db(root)?;
+            let path=crate::roots::resolve(&db,&root_id,Some(&file_id))?;
+            let cancel=Arc::new(AtomicBool::new(false));
+            let mut sending=std::pin::pin!(reply.send_file_stream(&path,Some(&cancel),None));
+            loop{
+                tokio::select!{
+                    result=&mut sending=>return result.map(|_|()),
+                    _=tokio::time::sleep(Duration::from_millis(200))=>{
+                        if crate::roots::resolve(&db,&root_id,Some(&file_id)).as_ref().ok()!=Some(&path){
+                            cancel.store(true,Ordering::Relaxed);
+                            anyhow::bail!("Folder access revoked");
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -393,7 +455,7 @@ pub fn spawn_probe(runtime: &Runtime, peer: Peer, hint_ip: Option<Ipv4Addr>, eve
             Ok((addr, rtt_ms)) => {
                 if let SocketAddr::V4(v4) = addr {
                     let ip = *v4.ip();
-                    let _ = storage::save_credential("peer_hint_ip", &ip.to_string());
+                    storage::remember_ip(&peer,ip);
                     events.send(AppEvent::PeerReachable {
                         ip,
                         rtt_ms: Some(rtt_ms),
@@ -460,11 +522,10 @@ pub fn spawn_send_files(
                         });
                     }
                 });
-                let remote = trusted::share_with_options(
+                let remote = trusted::send_recoverable(
                     &identity,
                     &peer,
-                    &Share::File { name: name.clone() },
-                    Some(path),
+                    path,name,&root.join("tickets").join(inbox_id.to_string()),
                     hint_ip,
                     Some(&cancel_c),
                     Some(progress),
@@ -472,7 +533,7 @@ pub fn spawn_send_files(
                 .await?;
                 if let SocketAddr::V4(v4) = remote {
                     let ip = *v4.ip();
-                    let _ = storage::save_credential("peer_hint_ip", &ip.to_string());
+                    storage::remember_ip(&peer,ip);
                     events.send(AppEvent::PeerReachable {
                         ip,
                         rtt_ms: None,
@@ -555,7 +616,7 @@ pub fn spawn_send_item(
             .await?;
             if let SocketAddr::V4(v4) = remote {
                 let ip = *v4.ip();
-                let _ = storage::save_credential("peer_hint_ip", &ip.to_string());
+                storage::remember_ip(&peer,ip);
                 events.send(AppEvent::PeerReachable {
                     ip,
                     rtt_ms: None,
@@ -657,7 +718,7 @@ pub fn spawn_list_roots(runtime: &Runtime, peer: Peer, hint_ip: Option<Ipv4Addr>
             Ok((roots, remote)) => {
                 if let SocketAddr::V4(v4) = remote {
                     let ip = *v4.ip();
-                    let _ = storage::save_credential("peer_hint_ip", &ip.to_string());
+                    storage::remember_ip(&peer,ip);
                     events.send(AppEvent::PeerReachable {
                         ip,
                         rtt_ms: None,

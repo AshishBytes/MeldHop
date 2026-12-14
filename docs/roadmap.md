@@ -11,6 +11,35 @@
 
 Bluetooth, Wi-Fi Direct and USB data transport need separate feasibility and security tests after the IP workflow is stable.
 
+## Active execution checkpoint
+
+Start at phase 1 with the running Windows desktop and W1–W4. Continue through Android and all remaining phases in the same run. Update the table in place. Append dated evidence below the historical record. Record commands, platform, results, blockers and the next unverified step. Phase numbers refer to AGENTS.md. M1–M5 retain their original acceptance criteria.
+
+| Phase | Gate | Evidence at handoff | Next action |
+| --- | --- | --- | --- |
+| 1 · Figma parity | M2, M3 | Verified desktop W1–W4 (`visual_check` with timeline cards, portrait thumb, `seguisym.ttf` symbols, Files left-pane layout, Devices layout) & 8 desktop tests (incl. multi-DPI/width resizing & draft retention); Android `SenderActivity`/`RelayEngine` inline header/draft/pair-guard fixes compiled (`:app:assembleDebug` BUILD SUCCESSFUL). | Physical Android UI checks (A1–A4 at 393×852, Gallery share, PDF Open/Save) blocked: `adb devices -l` returned no connected device/emulator. |
+| 2 · Trusted devices | M2, M3 | Implemented awaiting verification. Windows keyring roster, multi-pin listener, per-peer database directories, Android selected PC, Keystore roster and scoped SAF grants. Verified SQLite same-name peer isolation and restart. | Confirm OS vault migration and live revocation on devices. |
+| 3 · Chats and delivery | M3, M4 | Windows New chat selector implemented. Verified stage restart, duplicate receipt, bad digest, empty and trailing data using local Rust tests. Both adapters wired for 1 MiB chunks and durable tickets. Desktop and Android saved messages, pins, quote, composer forwarding, local hiding and offline file queues implemented awaiting verification. | Verify actual cross-platform duplicate recovery, Android retries and legacy fallback. Synchronized backfill pending. |
+| 4 · Remote controls | Extension | Implemented awaiting verification. Single-action local approval, media and volume, denial and timeout. | Verify both hosts, loss and stop. Mirroring, pointer, keyboard, launch and power pending. |
+| 5 · Files | M4 | Implemented awaiting verification. Per-peer Windows folder picker, revocation, opaque listing and pull requests, Android browse and copy. | Token containment, root isolation and revocation tests passed. Check live streams and exported bytes. Writes pending. |
+| 6 · Phone integration | M5 + extension | Implemented awaiting verification. Opt-in phone status, approved notification sound. | Verify revocation, add notification filters and permission-gated integrations. |
+| 7 · Clipboard | M5 | Implemented awaiting verification. Private-code filtering, pins, expiry, clear history. | Verified synthetic private codes and local pin expiry. Verify echo suppression and Android focus. Image sync pending. |
+| 8 · Sync and downloads | M4 + extension | Implemented awaiting verification. Manual Phone → PC incremental backup, version-preserving conflicts, pause. | Android HTTPS manager implemented awaiting verification. Verified backup fixture and Java Range tests (ETag changes, ignored Range, resume byte equality). Verify handset SAF copy. Other directions pending. |
+| 9 · Integration | M2–M5 | In progress. CLI release and Android ARM64 build passed, real QUIC loopback deadlines expired. | Check native UI layout and final builds, retry live smoke test. |
+
+### GitHub source baseline · 0.2.0 · main at 0af1ed3
+
+Compare the working tree and current HEAD with this snapshot before relying on it. Preserve later changes. The existing roadmap records older acceptance runs. Use the current code for feature inventory and new tests for verification.
+
+- Both native apps already implement Workspace, Files and Devices. Compare the existing desktop app.rs and Android SenderActivity.kt screens with Figma. Refine the current timeline, composer, clipboard review and navigation in place. Preserve portable Windows data paths, installers, trusted identities and inbox history.
+- AndroidManifest.xml and SenderActivity.kt register and stage ACTION_SEND_MULTIPLE. Exercise two distinct files through the Android Sharesheet, verify both receipts and correct stale single-item documentation after testing.
+- crates/transfer/src/trusted.rs uses the shared 1 GiB check in crates/protocol/src/frame.rs. Preserve v1 compatibility. Add negotiated, bounded chunks with durable transfer IDs and idempotent receipt recovery for larger files. Test both directions at the limit, above it, after interruption and against older peers.
+- Extend existing ListRoots, ListFolder and PullFile operations for approved Windows roots. Reuse stored sync pairs, clipboard history and DownloadHandoff. Verify actual copied bytes, conflict handling and resumed content separately from settings or metadata. Treat remote control, phone permissions and multiple conversations as new work requiring capability checks.
+
+### Evidence to reconcile
+
+The 2026-12-10 build record reports 13 automated tests. A subsequent developer report describes 15 passing tests and an Android screenshot transfer via Attach files. For the reverse PDF test the harness invoked Rust directly and inserted the Windows timeline entry. Confirm the current test count from a fresh run. Verify the Android system Share path and Windows composer separately, including receipt-driven updates after restart. Keep the original M1 result scoped to the native CLI.
+
 ## Development environment
 
 The initial directory was empty and had no Git metadata. The host is x64 Windows 11 Home, build 26300, with PowerShell, Git and Android Platform Tools. Initial PATH and standard installation checks found no Cargo, rustc, rustup, MSVC C++ toolchain, Windows SDK, Android NDK, JDK, Gradle or cargo-ndk. The native milestone uses direct Cargo cross-compilation, without Gradle or cargo-ndk.

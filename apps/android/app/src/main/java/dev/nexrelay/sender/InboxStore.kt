@@ -10,8 +10,8 @@ import android.provider.MediaStore
 import java.io.File
 import java.util.UUID
 
-class InboxStore(private val context: Context) :
-    SQLiteOpenHelper(context, "nexrelay.sqlite3", null, 2) {
+class InboxStore(private val context: Context, val scope: String = "") :
+    SQLiteOpenHelper(context, "nexrelay$scope.sqlite3", null, 2) {
 
     data class InboxItem(
         val id: Long,
@@ -156,7 +156,7 @@ class InboxStore(private val context: Context) :
     }
 
     fun thumbFileFor(inboxId: Long): File {
-        val dir = File(context.filesDir, "thumbs").apply { mkdirs() }
+        val dir = File(context.filesDir, "thumbs$scope").apply { mkdirs() }
         return File(dir, "$inboxId.jpg")
     }
 
@@ -180,7 +180,7 @@ class InboxStore(private val context: Context) :
             put("receipt", receipt)
             if (statusDetail != null) put("status_detail", statusDetail) else putNull("status_detail")
         }
-        return writableDatabase.insert("inbox", null, cv)
+        return writableDatabase.insertOrThrow("inbox", null, cv)
     }
 
     fun updateInboxReceipt(id: Long, receipt: String, statusDetail: String? = null) {
@@ -212,7 +212,7 @@ class InboxStore(private val context: Context) :
     fun listInbox(): List<InboxItem> {
         val out = mutableListOf<InboxItem>()
         readableDatabase.rawQuery(
-            "SELECT id, title, sender, arrived, file_path, kind, direction, size_bytes, receipt, status_detail FROM inbox ORDER BY id DESC LIMIT 200",
+            "SELECT id, title, sender, arrived, file_path, kind, direction, size_bytes, receipt, status_detail FROM inbox WHERE NOT EXISTS (SELECT 1 FROM prefs WHERE key='hidden_'||inbox.id AND value='true') ORDER BY EXISTS (SELECT 1 FROM prefs WHERE key='pinned_'||inbox.id AND value='true') DESC,id DESC LIMIT 200",
             null
         ).use { c ->
             while (c.moveToNext()) {
@@ -241,13 +241,19 @@ class InboxStore(private val context: Context) :
             put("text", text)
             put("peer_name", peerName)
         }
-        writableDatabase.insert("clipboard_history", null, cv)
+        writableDatabase.insertOrThrow("clipboard_history", null, cv)
     }
 
+    fun clipPinned(id: Long) = getPref("clip_pin_$id") == "true"
+    fun clearClipboard() {
+        writableDatabase.delete("clipboard_history",null,null)
+        writableDatabase.delete("prefs","key GLOB 'clip_pin_*' OR key='pending_clip_apply'",null)
+    }
     fun listClipboard(): List<ClipboardItem> {
+        writableDatabase.execSQL("DELETE FROM clipboard_history WHERE created_at < datetime('now','localtime','-7 days') AND NOT EXISTS (SELECT 1 FROM prefs WHERE key='clip_pin_'||clipboard_history.id AND value='true')")
         val out = mutableListOf<ClipboardItem>()
         readableDatabase.rawQuery(
-            "SELECT id, direction, text, peer_name, created_at FROM clipboard_history ORDER BY id DESC LIMIT 100",
+            "SELECT id, direction, text, peer_name, created_at FROM clipboard_history ORDER BY EXISTS(SELECT 1 FROM prefs WHERE key='clip_pin_'||clipboard_history.id AND value='true') DESC, id DESC LIMIT 100",
             null
         ).use { c ->
             while (c.moveToNext()) {

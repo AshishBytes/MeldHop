@@ -8,7 +8,19 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-class SafVault(private val context: Context) {
+class SafVault(private val context: Context, private val owner: String) {
+    private val grants = context.getSharedPreferences("folder_grants", Context.MODE_PRIVATE)
+    fun migrate() {
+        if (grants.contains("migrated")) return
+        val editor = grants.edit()
+        for (p in context.contentResolver.persistedUriPermissions) {
+            if (p.isReadPermission && DocumentsContract.isTreeUri(p.uri)) editor.putString(p.uri.toString(), owner)
+        }
+        check(editor.putBoolean("migrated", true).commit())
+    }
+    fun revokeAll() {
+        for ((uri, id) in grants.all) if (id == owner) revokeTree(uri)
+    }
     data class GrantedRoot(
         val id: String,
         val name: String,
@@ -16,11 +28,15 @@ class SafVault(private val context: Context) {
     )
 
     fun grantTree(uri: Uri) {
+        require(owner.isNotEmpty()) { "Pair a device first." }
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
         context.contentResolver.takePersistableUriPermission(uri, flags)
+        check(grants.edit().putString(uri.toString(), owner).commit())
     }
 
     fun revokeTree(uriString: String) {
+        if (grants.getString(uriString, null) != owner) return
+        check(grants.edit().remove(uriString).commit())
         val uri = Uri.parse(uriString)
         try {
             context.contentResolver.releasePersistableUriPermission(
@@ -37,7 +53,7 @@ class SafVault(private val context: Context) {
         for (p in perms) {
             if (!p.isReadPermission) continue
             val uri = p.uri
-            if (!DocumentsContract.isTreeUri(uri)) continue
+            if (!DocumentsContract.isTreeUri(uri) || owner.isEmpty() || grants.getString(uri.toString(), null) != owner) continue
             val docId = try {
                 DocumentsContract.getTreeDocumentId(uri)
             } catch (_: Exception) {
@@ -113,6 +129,7 @@ class SafVault(private val context: Context) {
                     val buf = ByteArray(65536)
                     var total = 0L
                     while (true) {
+                        check(grants.getString(rootId, null) == owner) { "Access revoked." }
                         val n = stream.read(buf)
                         if (n < 0) break
                         total += n

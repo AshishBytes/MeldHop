@@ -55,6 +55,11 @@ fn call_void(jvm: &JavaVM, target: &GlobalRef, method: &str, sig: &str, args: &[
     }
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_safeClip(mut env:JNIEnv,_obj:JObject,value:JString)->jni::sys::jboolean{
+    read_jstring(&mut env,&value).is_ok_and(|text|Share::Clipboard{text}.validate().is_ok()).into()
+}
+
 fn call_void_str(jvm: &JavaVM, target: &GlobalRef, method: &str, arg: &str) {
     if let Ok(mut env) = jvm.attach_current_thread()
         && let Ok(s) = env.new_string(arg)
@@ -316,7 +321,9 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_sendShare(
                 .enable_all()
                 .build()?;
             let path = (!source.is_empty()).then(|| Path::new(&source));
-            let addr = runtime.block_on(trusted::share_with_options(
+            let addr = if let Share::File { name }=&item {
+                runtime.block_on(trusted::send_recoverable(&identity,&peer,path.context("missing source")?,name,Path::new(&format!("{source}.ticket")),hint_ip,Some(&cancel_flag),progress))?
+            }else{runtime.block_on(trusted::share_with_options(
                 &identity,
                 &peer,
                 &item,
@@ -324,7 +331,7 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_sendShare(
                 hint_ip,
                 Some(&cancel_flag),
                 progress,
-            ))?;
+            ))?};
             Ok(addr.ip().to_string())
         })();
 
@@ -452,6 +459,25 @@ async fn handle_incoming(
     remote_ip: &str,
 ) -> Result<()> {
     match &share.item {
+        Share::Capabilities=>share.receive(None).await?.send_json(&nexrelay_protocol::Features{resume_v1:true,browse:true,phone_status:true,media:true}).await,
+        Share::DeviceAction{action}=>{
+            let action=format!("{action:?}");
+            let reply=share.receive(None).await?;
+            if action!="Status" {
+                let jvm=jvm.clone();let handler=handler.clone();let cmd=action.clone();
+                let decision=tokio::task::spawn_blocking(move||call_str_returning_str(&jvm,&handler,"approveAction","(Ljava/lang/String;)Ljava/lang/String;",&[&cmd])).await??;
+                if decision!="yes" || !reply.connected(){return reply.send_json(&serde_json::json!({"message":"Denied or expired"})).await;}
+            }
+            let message=call_str_returning_str(jvm,handler,"deviceAction","(Ljava/lang/String;)Ljava/lang/String;",&[&action])?;
+            reply.send_json(&serde_json::json!({"message":message})).await
+        }
+        Share::Stream{manifest}=>{
+            let manifest=manifest.clone();
+            let dir=call_str_returning_str(jvm,handler,"transferRoot","()Ljava/lang/String;",&[])?;
+            let published=share.receive_recoverable(Path::new(&dir),None).await?;
+            record_file(jvm,handler,&manifest.name,&published.path.to_string_lossy(),manifest.size as jlong,remote_ip)?;
+            published.reply.confirm().await
+        }
         Share::Probe => share.receive(None).await?.confirm().await,
         Share::Text { text } => {
             let text = text.clone();
@@ -465,10 +491,8 @@ async fn handle_incoming(
                     "(Ljava/lang/String;Ljava/lang/String;)V",
                     &[JValue::Object(&jt), JValue::Object(&jip)],
                 );
-                if res.is_err() && env.exception_check().unwrap_or(false) {
-                    let _ = env.exception_clear();
-                }
-            }
+                if res.is_err() { let _=env.exception_clear(); anyhow::bail!("storage callback failed"); }
+            } else {anyhow::bail!("failed to call inbox");}
             reply.confirm().await
         }
         Share::Clipboard { text } => {
@@ -483,10 +507,8 @@ async fn handle_incoming(
                     "(Ljava/lang/String;Ljava/lang/String;)V",
                     &[JValue::Object(&jt), JValue::Object(&jip)],
                 );
-                if res.is_err() && env.exception_check().unwrap_or(false) {
-                    let _ = env.exception_clear();
-                }
-            }
+                if res.is_err() { let _=env.exception_clear(); anyhow::bail!("storage callback failed"); }
+            } else {anyhow::bail!("failed to call inbox");}
             reply.confirm().await
         }
         Share::DownloadHandoff { .. } => {
@@ -502,10 +524,8 @@ async fn handle_incoming(
                     "(Ljava/lang/String;Ljava/lang/String;)V",
                     &[JValue::Object(&jh), JValue::Object(&jip)],
                 );
-                if res.is_err() && env.exception_check().unwrap_or(false) {
-                    let _ = env.exception_clear();
-                }
-            }
+                if res.is_err() { let _=env.exception_clear(); anyhow::bail!("storage callback failed"); }
+            } else {anyhow::bail!("failed to call inbox");}
             reply.confirm().await
         }
         Share::File { name } => {
@@ -526,28 +546,7 @@ async fn handle_incoming(
             let dest = PathBuf::from(&dest_str);
             let reply = share.receive(Some(&dest)).await?;
             let size = std::fs::metadata(&dest)?.len() as jlong;
-            if let Ok(mut env) = jvm.attach_current_thread()
-                && let (Ok(jn), Ok(jp), Ok(jip)) = (
-                    env.new_string(&display_name),
-                    env.new_string(&dest_str),
-                    env.new_string(remote_ip),
-                )
-            {
-                let res = env.call_method(
-                    handler.as_obj(),
-                    "onIncomingFile",
-                    "(Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;)V",
-                    &[
-                        JValue::Object(&jn),
-                        JValue::Object(&jp),
-                        JValue::Long(size),
-                        JValue::Object(&jip),
-                    ],
-                );
-                if res.is_err() && env.exception_check().unwrap_or(false) {
-                    let _ = env.exception_clear();
-                }
-            }
+            record_file(jvm,handler,&display_name,&dest_str,size,remote_ip)?;
             reply.confirm().await
         }
         Share::ListRoots => {
@@ -608,5 +607,45 @@ async fn handle_incoming(
             let _ = std::fs::remove_file(&staged_path);
             send_result.map(|_| ())
         }
+    }
+}
+
+fn record_file(jvm:&JavaVM,handler:&GlobalRef,name:&str,dest:&str,size:jlong,ip:&str)->Result<()> {
+    let mut env=jvm.attach_current_thread()?;
+    let name=env.new_string(name)?;
+    let dest=env.new_string(dest)?;
+    let ip=env.new_string(ip)?;
+    let res=env.call_method(handler.as_obj(),"onIncomingFile","(Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;)V",&[JValue::Object(&name),JValue::Object(&dest),JValue::Long(size),JValue::Object(&ip)]);
+    if res.is_err(){let _=env.exception_clear();anyhow::bail!("file inbox commit failed");}
+    Ok(())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_request(
+    mut env:JNIEnv,_obj:JObject,identity_json:JString,peer_json:JString,hint:JString,request:JString,dest:JString
+)->jstring {
+    let result=(||->Result<String>{
+        let identity:Identity=serde_json::from_str(&read_jstring(&mut env,&identity_json)?)?;
+        let peer:Peer=serde_json::from_str(&read_jstring(&mut env,&peer_json)?)?;
+        let hint=read_jstring(&mut env,&hint)?.parse().ok();
+        let item:Share=serde_json::from_str(&read_jstring(&mut env,&request)?)?;
+        let dest=read_jstring(&mut env,&dest)?;
+        let rt=tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        rt.block_on(async{
+            let caps:nexrelay_protocol::Features=trusted::query(&identity,&peer,hint,&Share::Capabilities).await?;
+            match &item {
+                Share::DeviceAction{..} if caps.media=>Ok(trusted::query::<serde_json::Value>(&identity,&peer,hint,&item).await?.to_string()),
+                Share::ListRoots if caps.browse=>Ok(serde_json::json!({"roots":trusted::list_roots(&identity,&peer,hint).await?.0}).to_string()),
+                Share::ListFolder{root_id,folder_id} if caps.browse=>Ok(serde_json::to_string(&trusted::list_folder(&identity,&peer,root_id,folder_id.as_deref(),hint).await?.0)?),
+                Share::PullFile{root_id,file_id} if caps.browse && !dest.is_empty()=>{
+                    let (bytes,_)=trusted::pull_file(&identity,&peer,root_id,file_id,Path::new(&dest),hint,None,None).await?;
+                    Ok(serde_json::json!({"size":bytes}).to_string())
+                }
+                _=>anyhow::bail!("PC does not support this feature")
+            }
+        })
+    })();
+    match result.and_then(|v|Ok(env.new_string(v)?.into_raw())){
+        Ok(s)=>s,Err(e)=>{throw_io(&mut env,e.to_string());std::ptr::null_mut()}
     }
 }

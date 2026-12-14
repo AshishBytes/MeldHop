@@ -1,3 +1,5 @@
+mod recovery;
+pub use recovery::{query,send_recoverable};
 use std::time::Instant;
 
 use super::*;
@@ -34,12 +36,12 @@ fn roots(cert: &[u8]) -> Result<rustls::RootCertStore> {
     Ok(store)
 }
 
-fn listen(identity: &Identity, peer: Option<&Peer>, address: SocketAddrV4) -> Result<Endpoint> {
+fn listen(identity: &Identity, peer: Option<&[Peer]>, address: SocketAddrV4) -> Result<Endpoint> {
     let builder = rustls::ServerConfig::builder();
     let (builder, alpn) = match peer {
         Some(peer) => (
             builder.with_client_cert_verifier(
-                rustls::server::WebPkiClientVerifier::builder(Arc::new(roots(&peer.certificate)?))
+                rustls::server::WebPkiClientVerifier::builder(Arc::new({let mut pins=rustls::RootCertStore::empty(); for trusted in peer {trusted.validate()?;pins.add(CertificateDer::from(trusted.certificate.clone()))?;} pins}))
                     .build()?,
             ),
             SHARE_ALPN,
@@ -189,6 +191,7 @@ pub struct Reply {
 }
 
 impl Reply {
+    pub fn connected(&self)->bool{self._connection.close_reason().is_none()}
     pub fn peer_address(&self) -> SocketAddr {
         self._connection.remote_address()
     }
@@ -241,7 +244,11 @@ pub fn trusted_listener(
     peer: &Peer,
     address: SocketAddrV4,
 ) -> Result<Endpoint> {
-    listen(identity, Some(peer), address)
+    trusted_group(identity,std::slice::from_ref(peer),address)
+}
+pub fn trusted_group(identity:&Identity,peers:&[Peer],address:SocketAddrV4)->Result<Endpoint>{
+    ensure!(!peers.is_empty(),"no trusted devices");
+    listen(identity,Some(peers),address)
 }
 
 pub struct IncomingShare {
@@ -252,6 +259,9 @@ pub struct IncomingShare {
 
 impl IncomingShare {
     pub async fn accept(incoming: quinn::Incoming, peer: &Peer) -> Result<Self> {
+        Ok(Self::accept_group(incoming,std::slice::from_ref(peer)).await?.0)
+    }
+    pub async fn accept_group(incoming:quinn::Incoming, peers:&[Peer])->Result<(Self,Peer)>{
         timeout(Duration::from_secs(5), async {
             let conn = incoming.await?;
             let chain = conn
@@ -259,23 +269,19 @@ impl IncomingShare {
                 .context("missing client certificate")?
                 .downcast::<Vec<CertificateDer<'static>>>()
                 .map_err(|_| anyhow::anyhow!("invalid client identity"))?;
-            ensure!(
-                chain
-                    .first()
-                    .is_some_and(|leaf| leaf.as_ref() == peer.certificate),
-                "unexpected client identity"
-            );
+            let leaf=chain.first().context("missing certificate")?;
+            let peer=peers.iter().find(|p|p.certificate==leaf.as_ref()).context("unexpected client identity")?.clone();
             let (reply, mut stream) = conn.accept_bi().await?;
             let item: Share = read_frame(&mut stream).await?;
             item.validate()?;
-            Ok(Self {
+            Ok((Self {
                 item,
                 stream,
                 reply: Reply {
                     _connection: conn,
                     stream: reply,
                 },
-            })
+            },peer))
         })
         .await
         .context("share header timed out")?
@@ -317,6 +323,9 @@ impl IncomingShare {
     }
 }
 
+pub fn peer_id(peer:&Peer)->String {
+    digest::digest(&digest::SHA256,&peer.certificate).as_ref().iter().map(|b|format!("{b:02x}")).collect()
+}
 pub fn peer_fingerprint(peer: &Peer) -> String {
     let hash = digest::digest(&digest::SHA256, &peer.certificate);
     hash.as_ref()[..8]
