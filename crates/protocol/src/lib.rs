@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 mod frame;
 pub use frame::{LIMIT, check_size};
 
+// Intentional legacy wire/mDNS identifiers preserved for protocol backward compatibility.
 pub const ALPN: &[u8] = b"nexrelay/file/1";
 pub const SERVER_NAME: &str = "receiver.nexrelay.invalid";
 pub const SECRET_LEN: usize = 32;

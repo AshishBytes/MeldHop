@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report a bug in NexRelay (Windows desktop, Android app, CLI, or transfer engine)
+description: Report a bug in MeldHop (Windows desktop, Android app, CLI, or transfer engine)
 title: "[Bug]: "
 labels: ["bug"]
 body:
@@ -12,9 +12,9 @@ body:
     attributes:
       label: Affected component
       options:
-        - Windows Desktop (nexrelay-desktop)
+        - Windows Desktop (meldhop-desktop)
         - Android App (Kotlin / JNI)
-        - CLI (nexrelay)
+        - CLI (meldhop)
         - Transfer Engine / Protocol
         - Build / Packaging / Documentation
     validations:
@@ -51,7 +51,7 @@ body:
       label: Steps to reproduce
       description: Clear, numbered steps to trigger the issue.
       placeholder: |
-        1. Open nexrelay-desktop on Windows and NexRelay Sender on Android
+        1. Open meldhop-desktop on Windows and MeldHop on Android
         2. Share a file/screenshot via ...
         3. Observe status ...
     validations:

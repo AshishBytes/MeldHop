@@ -26,7 +26,7 @@ TLS supplies channel integrity and confidentiality. SHA-256 provides an applicat
 
 ## Trusted sharing (`nexrelay/share/1` and `nexrelay/pair/1`)
 
-After one-time QR enrollment (`nexrelay/pair/1`), both Windows and Android listen on UDP port `46272` with mutual TLS (`nexrelay/share/1`), pinning the paired peer's certificate. Each bidirectional stream begins with a 4-byte length-prefixed JSON `Share` frame bounded by `FRAME_LIMIT` (`262144` bytes):
+MeldHop intentionally preserves the legacy wire ALPNs (`nexrelay/file/1`, `nexrelay/share/1`, `nexrelay/pair/1`), TLS SNI (`receiver.nexrelay.invalid`), mDNS service (`_nexrelay._udp.local.`), and QR prefix (`nexrelay-pair:`) for full wire compatibility. After one-time QR enrollment (`nexrelay/pair/1`), both Windows and Android listen on UDP port `46272` with mutual TLS (`nexrelay/share/1`), pinning the paired peer's certificate. Each bidirectional stream begins with a 4-byte length-prefixed JSON `Share` frame bounded by `FRAME_LIMIT` (`262144` bytes):
 
 - `Probe`: reachability check; receiver confirms with `stored`.
 - `Text`: UTF-8 note or link (1–4096 bytes); receiver persists to inbox and confirms with `stored`.

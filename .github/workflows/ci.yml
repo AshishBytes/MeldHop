@@ -45,8 +45,8 @@ jobs:
 
       - name: Build CLI and Desktop binaries
         run: |
-          cargo build --locked --release -p nexrelay
-          cargo build --locked --release -p nexrelay-desktop
+          cargo build --locked --release -p meldhop
+          cargo build --locked --release -p meldhop-desktop
 
       - name: Check Markdown links and images
         shell: pwsh
@@ -56,11 +56,11 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $iss = (Resolve-Path "installer\nexrelay.iss").Path
+          $iss = (Resolve-Path "installer\meldhop.iss").Path
           $raw = Get-Content -LiteralPath $iss -Raw
-          if ($raw -notmatch 'PrivilegesRequired=lowest') { throw "installer/nexrelay.iss must set PrivilegesRequired=lowest" }
-          if ($raw -notmatch 'ArchitecturesAllowed=') { throw "installer/nexrelay.iss must restrict target architectures" }
-          if ($raw -match 'portable\.txt') { throw "installer/nexrelay.iss must never bundle portable.txt" }
+          if ($raw -notmatch 'PrivilegesRequired=lowest') { throw "installer/meldhop.iss must set PrivilegesRequired=lowest" }
+          if ($raw -notmatch 'ArchitecturesAllowed=') { throw "installer/meldhop.iss must restrict target architectures" }
+          if ($raw -match 'portable\.txt') { throw "installer/meldhop.iss must never bundle portable.txt" }
 
           $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
           if (!$iscc) {
@@ -136,7 +136,7 @@ jobs:
           export CC_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
           export AR_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
-          cargo build --locked --release --target aarch64-linux-android -p nexrelay -p nexrelay-android
+          cargo build --locked --release --target aarch64-linux-android -p meldhop -p meldhop-android
 
       - name: Build Android Debug APK
         run: gradle -p apps/android :app:assembleDebug
@@ -144,5 +144,5 @@ jobs:
       - name: Upload Debug APK
         uses: actions/upload-artifact@v7
         with:
-          name: nexrelay-android-debug-apk
+          name: meldhop-android-debug-apk
           path: apps/android/app/build/outputs/apk/debug/app-debug.apk

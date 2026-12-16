@@ -10,7 +10,7 @@ license = "MIT"
 authors = ["Ashish Singh"]
 repository = "https://github.com/AshishBytes/NexRelay-rs"
 homepage = "https://github.com/AshishBytes/NexRelay-rs"
-description = "Secure, offline-first file transfer between Android and Windows"
+description = "MeldHop — Your devices. One workspace. Private, offline-first personal device ecosystem connecting phones and computers"
 
 [workspace.dependencies]
 anyhow = "1"
@@ -18,8 +18,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "rt", "time"] }
 tempfile = "3"
-nexrelay-protocol = { path = "crates/protocol" }
-nexrelay-transfer = { path = "crates/transfer" }
+meldhop-protocol = { path = "crates/protocol" }
+meldhop-transfer = { path = "crates/transfer" }
 
 [profile.release]
 lto = "thin"

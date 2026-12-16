@@ -6,12 +6,14 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use nexrelay_protocol::{INVITE_LIMIT, Invitation};
-use nexrelay_transfer::{Receiver, send};
+use meldhop_protocol::{INVITE_LIMIT, Invitation};
+use meldhop_transfer::{Receiver, send};
 
-const USAGE: &str = "nexrelay receive <local-ipv4:port> <new-output-file> <new-ticket.invite>\n\
-                     nexrelay receive-qr <local-ipv4:port> <new-output-file> <new-private-qr.svg>\n\
-                     nexrelay send <ticket.invite> <source-file>";
+const USAGE: &str = "MeldHop CLI — Your devices. One workspace.\n\
+                     meldhop receive <local-ipv4:port> <new-output-file> <new-ticket.invite>\n\
+                     meldhop receive-qr <local-ipv4:port> <new-output-file> <new-private-qr.svg>\n\
+                     meldhop send <ticket.invite> <source-file>\n\
+                     meldhop --version";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
@@ -71,6 +73,9 @@ async fn main() -> Result<()> {
             );
         }
         [cmd] if cmd == "--help" || cmd == "-h" => println!("{USAGE}"),
+        [cmd] if cmd == "--version" || cmd == "-V" => {
+            println!("meldhop {}", env!("CARGO_PKG_VERSION"));
+        }
         _ => bail!("{USAGE}"),
     }
     Ok(())

@@ -1,9 +1,9 @@
 # Verify Android sharing on a physical hotspot
 
-1. Build Windows and the Android debug APK as described in the README. Install the APK on the Nord with ADB. Open the Windows Workspace and NexRelay on Android. Join Windows to the Nord’s hotspot.
-2. On Windows, find the Wi-Fi IPv4 address with `ipconfig`. In Workspace select **Add device**, enter that address and select **Show pairing QR**. Android **Add device** scans it. Tap **Pair** on Android, then approve the Nord in Workspace. Verify both devices show their saved peer.
-3. Quit and reopen the Windows app. Force-stop and reopen NexRelay on Android. Turn off mobile data and USB tethering while leaving the Wi-Fi hotspot active. Disconnect Ethernet and any other upstream. Check that Windows still has its hotspot address and that neither device can load an uncached web page. USB may remain attached for ADB diagnostics.
-4. Take a screenshot on the Nord. In its screenshot preview or Gallery, choose **Share → NexRelay**. Review the preview, select **My PC** and tap **Send**. Android should report delivery after Windows stores the item.
+1. Build Windows and the Android debug APK as described in the README. Install the APK on the Nord with ADB. Open the Windows Workspace and MeldHop on Android. Join Windows to the Nord’s hotspot.
+2. On Windows, find the Wi-Fi IPv4 address with `ipconfig`. In Devices select **Add device**, enter that address and show the pairing QR. Android **Add device** scans it. Tap **Pair** on Android, then approve the Nord in Devices. Verify both devices show their saved peer.
+3. Quit and reopen the Windows app. Force-stop and reopen MeldHop on Android. Turn off mobile data and USB tethering while leaving the Wi-Fi hotspot active. Disconnect Ethernet and any other upstream. Check that Windows still has its hotspot address and that neither device can load an uncached web page. USB may remain attached for ADB diagnostics.
+4. Take a screenshot on the Nord. In its screenshot preview or Gallery, choose **Share → MeldHop**. Review the preview, select **My PC** and tap **Send**. Android should report delivery after Windows stores the item.
 5. In Workspace verify the screenshot name, sender and local receipt time. Open it and compare to the original. Restart Windows again and confirm the entry persists. Repeat with a PDF and an HTTP(S) link. Use **Copy** on the link to verify the original text.
 6. To check address changes, reconnect both devices on a different local network with peer traffic and multicast enabled. Send again using **My PC**. For a negative check, forget the Nord in Windows and confirm the old Android record can no longer send.
 

@@ -1,12 +1,12 @@
 name: Feature Request
-description: Propose an improvement or new capability for NexRelay
+description: Propose an improvement or new capability for MeldHop
 title: "[Feature]: "
 labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
       value: |
-        NexRelay preserves offline, peer-to-peer local operation without accounts, DNS, or mandatory cloud relays.
+        MeldHop preserves offline, peer-to-peer local operation without accounts, DNS, or mandatory cloud relays.
   - type: dropdown
     id: platform
     attributes:

@@ -14,10 +14,10 @@ use jni::{
     objects::{GlobalRef, JObject, JString, JValue},
     sys::{jint, jlong, jstring},
 };
-use nexrelay_protocol::{
+use meldhop_protocol::{
     FolderListing, Invitation, Peer, RemoteRoot, SHARE_PORT, Share, sanitize_local_filename,
 };
-use nexrelay_transfer::{
+use meldhop_transfer::{
     ProgressCallback,
     trusted::{self, Identity, IncomingShare},
 };
@@ -99,10 +99,26 @@ fn call_str_returning_str(
     let val = match val {
         Ok(v) => v,
         Err(err) => {
-            if env.exception_check().unwrap_or(false) {
+            let java_msg = if env.exception_check().unwrap_or(false) {
+                let exc = env.exception_occurred().ok();
                 let _ = env.exception_clear();
-            }
-            return Err(anyhow::anyhow!("Java callback {method} failed: {err}"));
+                exc.and_then(|t| {
+                    let obj: JObject = t.into();
+                    let msg_val = env
+                        .call_method(&obj, "getMessage", "()Ljava/lang/String;", &[])
+                        .ok()?;
+                    let msg_obj = msg_val.l().ok()?;
+                    if msg_obj.is_null() {
+                        return None;
+                    }
+                    let jstr = JString::from(msg_obj);
+                    env.get_string(&jstr).ok().map(|s| s.into())
+                })
+            } else {
+                None
+            };
+            let detail: String = java_msg.unwrap_or_else(|| err.to_string());
+            return Err(anyhow::anyhow!("{method}: {detail}"));
         }
     };
     let obj = val.l()?;
@@ -126,7 +142,7 @@ pub extern "system" fn Java_dev_nexrelay_sender_SenderActivity_sendFile(
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        runtime.block_on(nexrelay_transfer::send(&invitation, Path::new(&source)))
+        runtime.block_on(meldhop_transfer::send(&invitation, Path::new(&source)))
     })();
     match result {
         Ok(size) => size as jlong,
@@ -268,7 +284,7 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_probePeer(
             _ => hint_ip,
         };
         let features = runtime
-            .block_on(trusted::query::<nexrelay_protocol::Features>(
+            .block_on(trusted::query::<meldhop_protocol::Features>(
                 &identity,
                 &peer,
                 hint_resolved,
@@ -407,7 +423,7 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_startListener(
         listeners().lock().unwrap().insert(id, stop_tx);
 
         std::thread::Builder::new()
-            .name(format!("nexrelay-listener-{id}"))
+            .name(format!("meldhop-listener-{id}"))
             .spawn(move || {
                 let jvm_run = jvm.clone();
                 let handler_run = handler_ref.clone();
@@ -435,12 +451,19 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_startListener(
                                         let handler_c = handler_run.clone();
                                         tokio::spawn(async move {
                                             if let Err(err) = handle_incoming(share, &jvm_c, &handler_c, &remote_ip).await {
-                                                call_void_str(
-                                                    &jvm_c,
-                                                    &handler_c,
-                                                    "onListenerError",
-                                                    &format!("{err:#}"),
-                                                );
+                                                let text = format!("{err:#}");
+                                                let expected_policy = text.contains("disabled for this")
+                                                    || text.contains("Notifications disabled")
+                                                    || text.contains("Notifications/DND disabled")
+                                                    || text.contains("Phone permissions changed");
+                                                if !expected_policy {
+                                                    call_void_str(
+                                                        &jvm_c,
+                                                        &handler_c,
+                                                        "onListenerError",
+                                                        &text,
+                                                    );
+                                                }
                                             }
                                         });
                                     }
@@ -504,7 +527,7 @@ async fn handle_incoming(
             })
             .await?
             .ok()
-            .and_then(|raw| serde_json::from_str::<nexrelay_protocol::Features>(&raw).ok())
+            .and_then(|raw| serde_json::from_str::<meldhop_protocol::Features>(&raw).ok())
             .unwrap_or_default();
             reply.send_json(&features).await
         }
@@ -704,7 +727,7 @@ async fn handle_incoming(
                 Ok::<_, anyhow::Error>(out)
             })
             .await??;
-            let msgs: Vec<nexrelay_protocol::SyncMessage> = serde_json::from_str(&json)?;
+            let msgs: Vec<meldhop_protocol::SyncMessage> = serde_json::from_str(&json)?;
             reply.send_json(&msgs).await
         }
         Share::Clipboard { text } => {
@@ -746,7 +769,7 @@ async fn handle_incoming(
             .await??;
             let dest = PathBuf::from(&dest_str);
             let reply = share.receive(Some(&dest)).await?;
-            let actual_hash = nexrelay_transfer::sha256_file_hex(&dest)?;
+            let actual_hash = meldhop_transfer::sha256_file_hex(&dest)?;
             if actual_hash != expected_hash {
                 let _ = std::fs::remove_file(&dest);
                 anyhow::bail!("clipboard image digest mismatch");
@@ -1010,7 +1033,7 @@ async fn handle_incoming(
                 )
             })
             .await??;
-            let entry: nexrelay_protocol::RemoteEntry = serde_json::from_str(&json)?;
+            let entry: meldhop_protocol::RemoteEntry = serde_json::from_str(&json)?;
             reply.send_json(&entry).await
         }
         Share::RenameEntry {
@@ -1034,7 +1057,7 @@ async fn handle_incoming(
                 )
             })
             .await??;
-            let entry: nexrelay_protocol::RemoteEntry = serde_json::from_str(&json)?;
+            let entry: meldhop_protocol::RemoteEntry = serde_json::from_str(&json)?;
             reply.send_json(&entry).await
         }
         Share::MoveEntry {
@@ -1058,7 +1081,7 @@ async fn handle_incoming(
                 )
             })
             .await??;
-            let entry: nexrelay_protocol::RemoteEntry = serde_json::from_str(&json)?;
+            let entry: meldhop_protocol::RemoteEntry = serde_json::from_str(&json)?;
             reply.send_json(&entry).await
         }
         Share::DeleteEntry { root_id, entry_id } => {
@@ -1095,7 +1118,7 @@ async fn handle_incoming(
                 )
             })
             .await??;
-            let payload: nexrelay_protocol::PhoneSummaryPayload = serde_json::from_str(&json)?;
+            let payload: meldhop_protocol::PhoneSummaryPayload = serde_json::from_str(&json)?;
             reply.send_json(&payload).await
         }
         Share::RequestSensitivePreview { item_id } => {
@@ -1211,7 +1234,7 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_request(
             .enable_all()
             .build()?;
         rt.block_on(async {
-            let caps: nexrelay_protocol::Features =
+            let caps: meldhop_protocol::Features =
                 trusted::query(&identity, &peer, hint, &Share::Capabilities).await?;
             match &item {
                 Share::DeviceAction { .. } if caps.media => Ok(

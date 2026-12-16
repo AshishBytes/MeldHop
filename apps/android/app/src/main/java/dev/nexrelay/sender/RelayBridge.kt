@@ -2,7 +2,7 @@ package dev.nexrelay.sender
 
 object RelayBridge {
     init {
-        System.loadLibrary("nexrelay_android")
+        System.loadLibrary("meldhop_android")
     }
 
     interface TransferCallback {

@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use nexrelay_protocol::{ALPN, Invitation, RECEIVED, SECRET_LEN, SERVER_NAME, check_size};
+use meldhop_protocol::{ALPN, Invitation, RECEIVED, SECRET_LEN, SERVER_NAME, check_size};
 use quinn::{
     ClientConfig, Endpoint, RecvStream, SendStream, ServerConfig,
     crypto::rustls::{QuicClientConfig, QuicServerConfig},
@@ -276,7 +276,7 @@ pub(crate) async fn store_file_with(
     store_file_bounded(
         stream,
         destination,
-        nexrelay_protocol::LIMIT,
+        meldhop_protocol::LIMIT,
         cancel,
         progress,
     )
@@ -376,7 +376,7 @@ pub(crate) async fn store_file_append(
     cancel: Option<&AtomicBool>,
     progress: Option<&ProgressCallback>,
 ) -> Result<u64> {
-    use nexrelay_protocol::STREAM_LIMIT;
+    use meldhop_protocol::STREAM_LIMIT;
     use tokio::io::{AsyncSeekExt, SeekFrom};
     let mut header = [0u8; 16];
     stream.read_exact(&mut header).await?;
@@ -591,7 +591,7 @@ mod tests {
 
     #[tokio::test]
     async fn oversized_payload_is_rejected() {
-        rejected_body(nexrelay_protocol::LIMIT + 1, &[], false).await;
+        rejected_body(meldhop_protocol::LIMIT + 1, &[], false).await;
     }
 
     #[tokio::test]

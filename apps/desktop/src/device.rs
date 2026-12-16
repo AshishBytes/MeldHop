@@ -13,8 +13,8 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use image::{ImageEncoder, imageops::FilterType};
-use nexrelay_protocol::{Action, ControlCommand, Features, Peer, ScreenFrame, Share};
-use nexrelay_transfer::trusted::{self, Identity, peer_id};
+use meldhop_protocol::{Action, ControlCommand, Features, Peer, ScreenFrame, Share};
+use meldhop_transfer::trusted::{self, Identity, peer_id};
 
 use crate::{
     net::{AppEvent, Events},
@@ -115,14 +115,33 @@ impl PowerExecutor for Win32PowerExecutor {
                 Ok(())
             }
             "sleep" => {
-                #[link(name = "powrprof")]
+                use std::ffi::c_void;
+                #[link(name = "kernel32")]
                 unsafe extern "system" {
-                    fn SetSuspendState(hibernate: u8, force: u8, disable_wake: u8) -> u8;
+                    fn LoadLibraryW(lp_lib_file_name: *const u16) -> *mut c_void;
+                    fn GetProcAddress(
+                        h_module: *mut c_void,
+                        lp_proc_name: *const u8,
+                    ) -> *mut c_void;
+                    fn FreeLibrary(h_lib_module: *mut c_void) -> i32;
                 }
-                ensure!(
-                    unsafe { SetSuspendState(0, 0, 0) } != 0,
-                    "Sleep request failed"
-                );
+                type SetSuspendStateFn = unsafe extern "system" fn(u8, u8, u8) -> u8;
+                let dll_w: Vec<u16> = "powrprof.dll\0".encode_utf16().collect();
+                let module = unsafe { LoadLibraryW(dll_w.as_ptr()) };
+                ensure!(!module.is_null(), "Could not load powrprof.dll");
+                let proc = unsafe { GetProcAddress(module, c"SetSuspendState".as_ptr().cast()) };
+                if proc.is_null() {
+                    unsafe {
+                        FreeLibrary(module);
+                    }
+                    bail!("SetSuspendState unavailable");
+                }
+                let suspend: SetSuspendStateFn = unsafe { std::mem::transmute(proc) };
+                let ok = unsafe { suspend(0, 0, 0) };
+                unsafe {
+                    FreeLibrary(module);
+                }
+                ensure!(ok != 0, "Sleep request failed");
                 Ok(())
             }
             "restart" | "shutdown" => {

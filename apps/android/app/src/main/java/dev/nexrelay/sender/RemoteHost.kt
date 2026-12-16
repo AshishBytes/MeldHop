@@ -56,7 +56,7 @@ internal class RemoteHost(
             }
             "Scroll" -> {
                 check(scroll(dy)) { "View did not scroll" }
-                "Scrolled NexRelay"
+                "Scrolled MeldHop"
             }
             "Gesture" -> {
                 if (name == "home") activity.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME))

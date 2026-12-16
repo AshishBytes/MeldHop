@@ -2,7 +2,7 @@
 
 ## Threat Model
 
-NexRelay is built for **offline, peer-to-peer transfer between nearby trusted devices** over local Wi-Fi or a phone hotspot without cloud relays, DNS, accounts, or public PKI.
+MeldHop is built for **offline, peer-to-peer transfer between nearby trusted devices** over local Wi-Fi or a phone hotspot without cloud relays, DNS, accounts, or public PKI.
 
 ### In Scope (Security Guarantees)
 
@@ -40,7 +40,7 @@ NexRelay is built for **offline, peer-to-peer transfer between nearby trusted de
 Please report suspected vulnerabilities privately using either method:
 
 1. **GitHub Private Vulnerability Reporting (Preferred):** [Open a Private Security Advisory](https://github.com/AshishBytes/NexRelay-rs/security/advisories/new).
-2. **Maintainer Contact:** Contact Ashish Singh via GitHub (`@AshishBytes`, `75130408+AshishBytes@users.noreply.github.com`) with `[NexRelay Security]` in the subject line.
+2. **Maintainer Contact:** Contact Ashish Singh via GitHub (`@AshishBytes`, `75130408+AshishBytes@users.noreply.github.com`) with `[MeldHop Security]` in the subject line.
 
 ### What to Include
 

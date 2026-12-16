@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="assets/icon.svg" alt="NexRelay Logo" width="120" height="120">
+<img src="assets/icon.svg" alt="MeldHop Logo" width="120" height="120">
 
-# NexRelay
+# MeldHop
 
-**Secure, offline-first file and message transfer between Android and Windows over hotspot or local Wi-Fi: no cloud, no internet, no account.**
+**Your devices. One workspace. Private, offline-first personal device ecosystem connecting Android and Windows over hotspot or local Wi-Fi.**
 
 Share files, screenshots, notes, links, and clipboard items directly between your phone and PC without accounts, DNS, internet access, or third-party servers.
 
@@ -20,11 +20,11 @@ Share files, screenshots, notes, links, and clipboard items directly between you
 
 ---
 
-## Why NexRelay
+## Why MeldHop
 
 **Stop relying on cloud relays to move personal files between your own devices.**
 
-Traditional sharing uploads your data to third-party servers, waits for sync, and downloads it back—requiring internet access and accounts. NexRelay connects your Windows PC and Android phone directly over local Wi-Fi or a mobile hotspot.
+Traditional sharing uploads your data to third-party servers, waits for sync, and downloads it back—requiring internet access and accounts. MeldHop connects your Windows PC and Android phone directly over local Wi-Fi or a mobile hotspot.
 
 ### The Problem
 
@@ -34,7 +34,7 @@ Traditional sharing uploads your data to third-party servers, waits for sync, an
 - **Account overhead:** Requires logins, quotas, or file-size limits
 - **Added latency:** Local-room transfers take an unnecessary internet round-trip
 
-### The NexRelay Solution
+### The MeldHop Solution
 
 - **Direct peer-to-peer:** Connects directly between your PC and phone without intermediate servers
 - **Encrypted in transit:** Mutual TLS 1.3 over QUIC with persistent per-device trust after one-time pairing
@@ -45,7 +45,7 @@ Traditional sharing uploads your data to third-party servers, waits for sync, an
 
 <div align="center">
 
-| Traditional Cloud Sharing | NexRelay |
+| Traditional Cloud Sharing | MeldHop |
 |--------------------------|----------|
 | Requires internet connection | Works offline via hotspot or local Wi-Fi |
 | Files pass through servers | Direct peer-to-peer QUIC connection |
@@ -57,7 +57,7 @@ Traditional sharing uploads your data to third-party servers, waits for sync, an
 
 ## Table of contents
 
-- [Why NexRelay](#why-nexrelay)
+- [Why MeldHop](#why-meldhop)
 - [Features](#features)
 - [Installation](#installation)
 - [Usage](#usage)
@@ -85,9 +85,9 @@ Traditional sharing uploads your data to third-party servers, waits for sync, an
 
 ### Platform support
 
-- **Windows:** Native desktop GUI (`nexrelay-desktop`) built with `egui` and `wgpu`, drag-and-drop staging, file/folder picker, local SQLite inbox history, per-user installer (`-setup.exe`), and portable mode (`portable.txt`). Supports Windows x64 and ARM64.
+- **Windows:** Native desktop GUI (`meldhop-desktop`) built with `egui` and `wgpu`, drag-and-drop staging, file/folder picker, local SQLite workspace history, per-user installer (`-setup.exe`), and portable mode (`portable.txt`). Supports Windows x64 and ARM64.
 - **Android:** Native Android app (Kotlin + JNI Rust engine, Android 7.0+ / API 24+) supporting system document picker, Share menu intents, camera QR scanner, and signed release APKs (`v0.2.0+`).
-- **CLI Tools:** Cross-platform command-line sender and receiver (`nexrelay`) for headless workflows and loopback testing.
+- **CLI Tools:** Cross-platform command-line sender and receiver (`meldhop`) for headless workflows and loopback testing.
 
 ---
 
@@ -99,41 +99,41 @@ Prebuilt releases, installers, portable archives, and checksums are published on
 
 | Platform | Package | Download Artifact | Best For |
 | --- | --- | --- | --- |
-| **Windows (64-bit x64)** | Per-user installer | `nexrelay-windows-x64-<tag>-setup.exe` | Standard Windows installs (Start menu entry, optional desktop shortcut, Settings uninstall, no admin needed) |
-| **Windows (64-bit x64)** | Portable archive | `nexrelay-windows-x64-<tag>.zip` | USB drives or self-contained folders (contains `portable.txt`; saves workspace data under `./data`) |
-| **Windows on ARM (ARM64)** | Per-user installer | `nexrelay-windows-arm64-<tag>-setup.exe` | Native ARM64 Windows PCs (Copilot+ / Snapdragon) |
-| **Windows on ARM (ARM64)** | Portable archive | `nexrelay-windows-arm64-<tag>.zip` | Self-contained ARM64 folder with `portable.txt` |
-| **Android (arm64-v8a)** | Android APK | `nexrelay-android-<tag>.apk` | Android 7.0+ (API 24+) phones and tablets |
+| **Windows (64-bit x64)** | Per-user installer | `meldhop-windows-x64-<tag>-setup.exe` | Standard Windows installs (Start menu entry, optional desktop shortcut, Settings uninstall, no admin needed) |
+| **Windows (64-bit x64)** | Portable archive | `meldhop-windows-x64-<tag>.zip` | USB drives or self-contained folders (contains `portable.txt`; saves workspace data under `./data`) |
+| **Windows on ARM (ARM64)** | Per-user installer | `meldhop-windows-arm64-<tag>-setup.exe` | Native ARM64 Windows PCs (Copilot+ / Snapdragon) |
+| **Windows on ARM (ARM64)** | Portable archive | `meldhop-windows-arm64-<tag>.zip` | Self-contained ARM64 folder with `portable.txt` |
+| **Android (arm64-v8a)** | Android APK | `meldhop-android-<tag>.apk` | Android 7.0+ (API 24+) phones and tablets |
 | **All platforms** | Checksums | `SHA256SUMS.txt` | Verifying integrity of every downloaded asset |
 
 ### Windows installer setup
 
-1. Download `nexrelay-windows-x64-<tag>-setup.exe` (or `-arm64-<tag>-setup.exe` on ARM64 Windows).
+1. Download `meldhop-windows-x64-<tag>-setup.exe` (or `-arm64-<tag>-setup.exe` on ARM64 Windows).
 2. Verify its SHA-256 digest against `SHA256SUMS.txt`.
-3. Run the installer. It installs per-user under `%LOCALAPPDATA%\Programs\NexRelay` (no administrator prompt required), adds a Start menu shortcut, and optionally creates a desktop shortcut.
-4. Received files, settings, and `inbox.sqlite3` are stored under `%LOCALAPPDATA%\NexRelay`.
-5. To uninstall, open **Windows Settings -> Apps -> Installed apps**, find **NexRelay**, and click **Uninstall** (or run the Start menu **Uninstall NexRelay** shortcut). User data in `%LOCALAPPDATA%\NexRelay` is preserved unless deleted manually.
+3. Run the installer. It installs per-user under `%LOCALAPPDATA%\Programs\MeldHop` (no administrator prompt required), adds a Start menu shortcut, and optionally creates a desktop shortcut.
+4. Received files, settings, and `inbox.sqlite3` are stored under `%LOCALAPPDATA%\MeldHop` (and upgrades automatically migrate prior `%LOCALAPPDATA%\NexRelay` data and credentials).
+5. To uninstall, open **Windows Settings -> Apps -> Installed apps**, find **MeldHop**, and click **Uninstall** (or run the Start menu **Uninstall MeldHop** shortcut). User data in `%LOCALAPPDATA%\MeldHop` is preserved unless deleted manually.
 
 > **Windows SmartScreen notice:** Windows executables are currently unsigned (no paid Authenticode certificate yet). Windows SmartScreen may show *Windows protected your PC*; always verify `SHA256SUMS.txt` and/or GitHub build provenance first, then click **More info -> Run anyway**. See [docs/code-signing.md](docs/code-signing.md).
 
 ### Windows portable mode
 
-Extract `nexrelay-windows-x64-<tag>.zip` (or `-arm64-<tag>.zip`) into any folder and launch `nexrelay-desktop.exe`.
+Extract `meldhop-windows-x64-<tag>.zip` (or `-arm64-<tag>.zip`) into any folder and launch `meldhop-desktop.exe`.
 
-Because the portable archive includes `portable.txt` beside `nexrelay-desktop.exe`, NexRelay stores `inbox.sqlite3`, settings, and received files under `./data` inside that folder instead of `%LOCALAPPDATA%\NexRelay` (detailed in `README-portable.txt`). Paired device keys remain protected by Windows Credential Manager under your local Windows account. Removing or moving `portable.txt` switches back to `%LOCALAPPDATA%\NexRelay`.
+Because the portable archive includes `portable.txt` beside `meldhop-desktop.exe`, MeldHop stores `inbox.sqlite3`, settings, and received files under `./data` inside that folder instead of `%LOCALAPPDATA%\MeldHop` (detailed in `README-portable.txt`). Paired device keys remain protected by Windows Credential Manager under your local Windows account. Removing or moving `portable.txt` switches back to `%LOCALAPPDATA%\MeldHop`.
 
 ### Android APK installation
 
-1. Download `nexrelay-android-<tag>.apk` on your phone (Android 7.0 / API 24 or newer).
+1. Download `meldhop-android-<tag>.apk` on your phone (Android 7.0 / API 24 or newer).
 2. Verify the download checksum (optional) or certificate fingerprint documented in [docs/code-signing.md](docs/code-signing.md).
 3. Tap the downloaded APK. If Android prompts that your browser or file manager is not allowed to install unknown apps, open **Settings -> Install unknown apps** and enable permission for that source.
-4. Starting with `v0.2.0`, official APKs are signed with NexRelay's release keystore so subsequent updates install cleanly over prior versions.
+4. APKs preserve the `dev.nexrelay.sender` Android `applicationId` and release keystore so upgrading from prior NexRelay installs preserves trusted devices and history.
 
 ### Verifying checksums and provenance
 
 **Windows PowerShell:**
 ```powershell
-Get-FileHash nexrelay-windows-x64-<tag>-setup.exe -Algorithm SHA256
+Get-FileHash meldhop-windows-x64-<tag>-setup.exe -Algorithm SHA256
 Get-Content SHA256SUMS.txt
 ```
 
@@ -144,8 +144,8 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 
 **GitHub CLI build provenance attestation (`v0.2.0+`):**
 ```powershell
-gh attestation verify nexrelay-windows-x64-<tag>-setup.exe -R AshishBytes/NexRelay-rs
-gh attestation verify nexrelay-android-<tag>.apk -R AshishBytes/NexRelay-rs
+gh attestation verify meldhop-windows-x64-<tag>-setup.exe -R AshishBytes/NexRelay-rs
+gh attestation verify meldhop-android-<tag>.apk -R AshishBytes/NexRelay-rs
 ```
 
 ---
@@ -155,22 +155,22 @@ gh attestation verify nexrelay-android-<tag>.apk -R AshishBytes/NexRelay-rs
 ### Prerequisites
 
 - A **Windows PC** and an **Android phone** (Android 7.0+ / API 24+) on the same local Wi-Fi network or mobile hotspot.
-- **NexRelay Desktop** (`nexrelay-desktop`) installed on Windows and the **NexRelay Android app** (`nexrelay-android-<tag>.apk`) installed on Android.
+- **MeldHop Desktop** (`meldhop-desktop`) installed on Windows and the **MeldHop Android app** (`meldhop-android-<tag>.apk`) installed on Android.
 
 ### Quick start
 
-1. Launch `nexrelay-desktop` to open the Windows **Workspace**.
+1. Launch `meldhop-desktop` to open the Windows **Workspace**.
 2. Open **Devices** -> **Add device** on Windows, confirm your PC's local IPv4 address, and generate the pairing QR code.
 3. Open **Devices** -> **Add device** on Android and scan the Windows QR code.
 4. Confirm pairing on Android and approve the phone in Windows (mTLS device trust persists until you click **Forget device**).
-5. Share from either device: drop files or compose a note/link on Windows, or tap **Share -> NexRelay -> My PC** on Android.
+5. Share from either device: drop files or compose a note/link on Windows, or tap **Share -> MeldHop -> My PC** on Android.
 
 ### Common tasks
 
 | Task | How to do it |
 | --- | --- |
-| **Send files or folders from Windows** | Drag files/folders into **Workspace** or use the file/folder picker, then send to your paired phone. |
-| **Send from Android via Share sheet** | In any app (screenshots, gallery, browser), tap **Share -> NexRelay**, review the attachments, choose **My PC** and tap **Send**. |
+| **Send files or folders from Windows** | Drag files/folders into **Workspace** or use the composer attachment menu, then send to your paired phone. |
+| **Send from Android via Share sheet** | In any app (screenshots, gallery, browser), tap **Share -> MeldHop**, review the attachments, choose **My PC** and tap **Send**. |
 | **Send notes or links** | Type text or an `http://` / `https://` URL into the **Workspace** composer on either device and send. |
 | **Share clipboard manually** | Click/tap **Send clipboard** to preview clipboard text before sending over mTLS. Opt-in automatic sync is configurable per device. |
 | **Browse phone folders on Windows** | On Android under **Files**, grant read access to specific folders via Android's folder picker (SAF); browse and pull files from **Files** on Windows. |
@@ -182,7 +182,7 @@ gh attestation verify nexrelay-android-<tag>.apk -R AshishBytes/NexRelay-rs
 
 ## Notes and limitations
 
-- **Firewall & local ports:** NexRelay discovers peers using multicast DNS (`UDP 5353`), runs trusted mTLS/QUIC transfers on `UDP 46272`, and binds an ephemeral UDP port for initial QR enrollment. When Windows prompts for firewall access on your Wi-Fi/hotspot profile, permit `nexrelay-desktop.exe` (or `nexrelay.exe`).
+- **Firewall & local ports:** MeldHop discovers peers using multicast DNS (`UDP 5353`), runs trusted mTLS/QUIC transfers on `UDP 46272`, and binds an ephemeral UDP port for initial QR enrollment. When Windows prompts for firewall access on your Wi-Fi/hotspot profile, permit `meldhop-desktop.exe` (or `meldhop.exe`).
 - **Hotspot & router isolation:** Networks with AP/client isolation (such as guest Wi-Fi) or blocked multicast block direct discovery and UDP peer traffic. If mDNS discovery is blocked on an otherwise reachable LAN, enter the peer's IPv4 address manually under **Connection details**.
 - **Sharing and size limits.** Android stages single and multiple file shares in an editable preview. Confirm a receipt for each attachment. Legacy file frames allow 1 GiB. Peers advertising `resume_v1` support recoverable files up to 64 GiB.
 - **Folder sync.** Choose a granted phone root on Windows. Grant write access on Android for uploads. Use **Sync now** or enable the five-minute schedule for the selected device while the desktop app runs. Both peers need the new digest capability. The first scan compares contents without trusting legacy timestamps. Keep both preserves divergent versions. PC edits to an existing phone file are uploaded as a named sibling because Android storage providers may handle replacement differently.
@@ -215,11 +215,11 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 .\scripts\check-links.ps1
 
-# Build CLI (outputs target/release/nexrelay.exe)
-cargo build --locked --release -p nexrelay
+# Build CLI (outputs target/release/meldhop.exe)
+cargo build --locked --release -p meldhop
 
-# Build Desktop App (outputs target/release/nexrelay-desktop.exe)
-cargo build --locked --release -p nexrelay-desktop
+# Build Desktop App (outputs target/release/meldhop-desktop.exe)
+cargo build --locked --release -p meldhop-desktop
 
 # Build native Android Rust library (requires Android NDK)
 rustup target add aarch64-linux-android
@@ -250,12 +250,12 @@ Test the transfer engine without Android:
 
 **Terminal 1 - Receiver:**
 ```powershell
-cargo run --locked -p nexrelay -- receive 127.0.0.1:46271 received.txt local.invite
+cargo run --locked -p meldhop -- receive 127.0.0.1:46271 received.txt local.invite
 ```
 
 **Terminal 2 - Sender:**
 ```powershell
-cargo run --locked -p nexrelay -- send local.invite README.md
+cargo run --locked -p meldhop -- send local.invite README.md
 Get-FileHash README.md,received.txt
 ```
 
@@ -266,17 +266,17 @@ Get-FileHash README.md,received.txt
 ### Project structure
 
 ```text
-NexRelay/
+MeldHop/
 ├── crates/
 │   ├── protocol/          Wire constants, ALPN versioning, Share variants, validation
 │   └── transfer/          QUIC+mTLS engine, authentication, bounded streaming I/O
 ├── apps/
-│   ├── cli/               Command-line sender/receiver (nexrelay)
-│   ├── desktop/           Windows GUI (nexrelay-desktop, egui + wgpu, SQLite, portable mode)
-│   └── android/           Android app (Kotlin + SAF/Keystore) & JNI bindings (nexrelay-android)
-├── installer/             Inno Setup script (nexrelay.iss), portable.txt, README-portable.txt
+│   ├── cli/               Command-line sender/receiver (meldhop)
+│   ├── desktop/           Windows GUI (meldhop-desktop, egui + wgpu, SQLite, portable mode)
+│   └── android/           Android app (Kotlin + SAF/Keystore) & JNI bindings (meldhop-android)
+├── installer/             Inno Setup script (meldhop.iss), portable.txt, README-portable.txt
 ├── site/                  GitHub Pages landing page (index.html)
-├── assets/                Vector and Windows application icons (icon.svg, nexrelay.ico)
+├── assets/                Vector and Windows application icons (icon.svg, meldhop.ico)
 ├── docs/
 │   ├── architecture.md    Platform boundaries and design decisions
 │   ├── code-signing.md    APK certificate fingerprints, SHA-256, and provenance verification
@@ -379,6 +379,6 @@ This project is licensed under the **MIT License** - see [LICENSE](LICENSE) for 
 
 <div align="center">
 
-Built with Rust · [Website](https://ashishbytes.github.io/NexRelay-rs/) · [Back to top](#nexrelay)
+Built with Rust · [Website](https://ashishbytes.github.io/NexRelay-rs/) · [Back to top](#meldhop)
 
 </div>

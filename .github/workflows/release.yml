@@ -146,16 +146,16 @@ jobs:
 
       - name: Build CLI and Desktop executables
         run: |
-          cargo build --locked --release --target ${{ matrix.target }} -p nexrelay
-          cargo build --locked --release --target ${{ matrix.target }} -p nexrelay-desktop
+          cargo build --locked --release --target ${{ matrix.target }} -p meldhop
+          cargo build --locked --release --target ${{ matrix.target }} -p meldhop-desktop
 
       - name: Stage Windows binaries
         shell: pwsh
         run: |
           $binDir = "target\${{ matrix.target }}\release"
           New-Item -ItemType Directory -Force -Path staged-bin | Out-Null
-          Copy-Item "$binDir\nexrelay.exe" staged-bin\nexrelay.exe
-          Copy-Item "$binDir\nexrelay-desktop.exe" staged-bin\nexrelay-desktop.exe
+          Copy-Item "$binDir\meldhop.exe" staged-bin\meldhop.exe
+          Copy-Item "$binDir\meldhop-desktop.exe" staged-bin\meldhop-desktop.exe
 
       - name: Upload Windows binaries
         uses: actions/upload-artifact@v7
@@ -210,7 +210,7 @@ jobs:
           export CC_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
           export AR_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
-          cargo build --locked --release --target aarch64-linux-android -p nexrelay -p nexrelay-android
+          cargo build --locked --release --target aarch64-linux-android -p meldhop -p meldhop-android
 
       - name: Build Android release APK
         run: gradle -p apps/android :app:assembleRelease
@@ -240,8 +240,8 @@ jobs:
           fi
 
           ALIGNED_APK="app-release-aligned.apk"
-          FINAL_APK="nexrelay-android-${TAG}.apk"
-          KEYSTORE_FILE="$(mktemp -t nexrelay-ks-XXXXXX.jks)"
+          FINAL_APK="meldhop-android-${TAG}.apk"
+          KEYSTORE_FILE="$(mktemp -t meldhop-ks-XXXXXX.jks)"
           trap 'rm -f "$KEYSTORE_FILE" "$ALIGNED_APK"' EXIT
 
           "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
@@ -262,7 +262,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: android-apk
-          path: nexrelay-android-${{ needs.preflight.outputs.tag }}.apk
+          path: meldhop-android-${{ needs.preflight.outputs.tag }}.apk
 
   package:
     name: Package Windows Installers, Zips & Checksums
@@ -333,18 +333,18 @@ jobs:
             $portableDir = Join-Path $repoRoot "portable-$arch"
             Remove-Item -Recurse -Force $portableDir -ErrorAction SilentlyContinue
             New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
-            Copy-Item (Join-Path $binDir "nexrelay.exe") $portableDir
-            Copy-Item (Join-Path $binDir "nexrelay-desktop.exe") $portableDir
+            Copy-Item (Join-Path $binDir "meldhop.exe") $portableDir
+            Copy-Item (Join-Path $binDir "meldhop-desktop.exe") $portableDir
             Copy-Item (Join-Path $repoRoot "installer\portable.txt") $portableDir
             Copy-Item (Join-Path $repoRoot "installer\README-portable.txt") $portableDir
             Copy-Item (Join-Path $repoRoot "README.md") $portableDir
             Copy-Item (Join-Path $repoRoot "LICENSE") $portableDir
 
-            $zipPath = Join-Path $releaseAssets "nexrelay-windows-$arch-$env:TAG.zip"
+            $zipPath = Join-Path $releaseAssets "meldhop-windows-$arch-$env:TAG.zip"
             Compress-Archive -Force -Path "$portableDir\*" -DestinationPath $zipPath
 
             # Inno Setup installer (no portable.txt bundled)
-            $issPath = Join-Path $repoRoot "installer\nexrelay.iss"
+            $issPath = Join-Path $repoRoot "installer\meldhop.iss"
             & ISCC.exe `
               "/DAppVersion=$env:VERSION" `
               "/DTag=$env:TAG" `
@@ -376,8 +376,8 @@ jobs:
           TAG: ${{ needs.preflight.outputs.tag }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $setup = Join-Path (Get-Location).Path "release-assets\nexrelay-windows-x64-$env:TAG-setup.exe"
-          $installDir = Join-Path $env:RUNNER_TEMP "nexrelay-smoke-install"
+          $setup = Join-Path (Get-Location).Path "release-assets\meldhop-windows-x64-$env:TAG-setup.exe"
+          $installDir = Join-Path $env:RUNNER_TEMP "meldhop-smoke-install"
           Remove-Item -Recurse -Force $installDir -ErrorAction SilentlyContinue
 
           $installProc = Start-Process -FilePath $setup -ArgumentList @(
@@ -391,12 +391,12 @@ jobs:
             throw "Installer failed with exit code $($installProc.ExitCode)"
           }
 
-          if (!(Test-Path (Join-Path $installDir "nexrelay-desktop.exe"))) {
-            throw "Missing installed nexrelay-desktop.exe"
+          if (!(Test-Path (Join-Path $installDir "meldhop-desktop.exe"))) {
+            throw "Missing installed meldhop-desktop.exe"
           }
-          $cliExe = Join-Path $installDir "nexrelay.exe"
+          $cliExe = Join-Path $installDir "meldhop.exe"
           if (!(Test-Path $cliExe)) {
-            throw "Missing installed nexrelay.exe"
+            throw "Missing installed meldhop.exe"
           }
           if (Test-Path (Join-Path $installDir "portable.txt")) {
             throw "Installer unexpectedly bundled portable.txt"
@@ -404,7 +404,7 @@ jobs:
 
           & $cliExe --help
           if ($LASTEXITCODE -ne 0) {
-            throw "Installed nexrelay.exe --help failed with exit code $LASTEXITCODE"
+            throw "Installed meldhop.exe --help failed with exit code $LASTEXITCODE"
           }
 
           $uninstaller = Get-ChildItem -Path $installDir -Filter "unins*.exe" | Select-Object -First 1
@@ -421,7 +421,7 @@ jobs:
           }
 
           $deadline = (Get-Date).AddSeconds(30)
-          while ((Test-Path (Join-Path $installDir "nexrelay-desktop.exe")) -or (Test-Path $cliExe) -or (Test-Path $installDir)) {
+          while ((Test-Path (Join-Path $installDir "meldhop-desktop.exe")) -or (Test-Path $cliExe) -or (Test-Path $installDir)) {
             if ((Get-Date) -gt $deadline) {
               throw "Files or install directory remained after uninstall: $installDir"
             }
@@ -432,7 +432,7 @@ jobs:
       - name: Upload release bundle artifact
         uses: actions/upload-artifact@v7
         with:
-          name: nexrelay-release-bundle
+          name: meldhop-release-bundle
           path: release-assets/
           retention-days: 14
 
@@ -451,7 +451,7 @@ jobs:
       - name: Download packaged release bundle
         uses: actions/download-artifact@v8
         with:
-          name: nexrelay-release-bundle
+          name: meldhop-release-bundle
           path: dist
 
       - name: Assert exact asset set and checksums before upload
@@ -461,11 +461,11 @@ jobs:
           set -euo pipefail
           expected="$(printf '%s\n' \
             "SHA256SUMS.txt" \
-            "nexrelay-android-${TAG}.apk" \
-            "nexrelay-windows-arm64-${TAG}-setup.exe" \
-            "nexrelay-windows-arm64-${TAG}.zip" \
-            "nexrelay-windows-x64-${TAG}-setup.exe" \
-            "nexrelay-windows-x64-${TAG}.zip" | sort)"
+            "meldhop-android-${TAG}.apk" \
+            "meldhop-windows-arm64-${TAG}-setup.exe" \
+            "meldhop-windows-arm64-${TAG}.zip" \
+            "meldhop-windows-x64-${TAG}-setup.exe" \
+            "meldhop-windows-x64-${TAG}.zip" | sort)"
           actual="$(find dist -maxdepth 1 -type f -printf '%f\n' | sort)"
           if [ "$expected" != "$actual" ]; then
             echo "::error::Asset mismatch. Expected:"
@@ -495,26 +495,26 @@ jobs:
           base_dl = f"https://github.com/{repo}/releases/download/{tag}"
 
           body = textwrap.dedent(f"""\
-          ## NexRelay {version}
+          ## MeldHop {version}
 
-          **Secure, offline-first file and message transfer between Android and Windows over hotspot or local Wi-Fi — no cloud, no internet, no account.**
+          **Your devices. One workspace. Private, offline-first file transfer, messaging, remote control, and folder sync between Android and Windows — no cloud, no internet, no account.**
 
           ### Which file do I download?
 
           | Platform | Package | Download |
           |----------|---------|----------|
-          | **Windows (64-bit x64)** | Per-user installer (Start menu, optional desktop shortcut, Settings > Apps uninstall) | [nexrelay-windows-x64-{tag}-setup.exe]({base_dl}/nexrelay-windows-x64-{tag}-setup.exe) |
-          | **Windows (64-bit x64)** | Portable archive (stores data in `./data` beside the executable) | [nexrelay-windows-x64-{tag}.zip]({base_dl}/nexrelay-windows-x64-{tag}.zip) |
-          | **Windows on ARM (ARM64)** | Per-user installer | [nexrelay-windows-arm64-{tag}-setup.exe]({base_dl}/nexrelay-windows-arm64-{tag}-setup.exe) |
-          | **Windows on ARM (ARM64)** | Portable archive | [nexrelay-windows-arm64-{tag}.zip]({base_dl}/nexrelay-windows-arm64-{tag}.zip) |
-          | **Android (arm64-v8a, Android 7.0+)** | Signed APK (SHA-256 cert verified in [docs/code-signing.md](https://github.com/{repo}/blob/{tag}/docs/code-signing.md)) | [nexrelay-android-{tag}.apk]({base_dl}/nexrelay-android-{tag}.apk) |
+          | **Windows (64-bit x64)** | Per-user installer (Start menu, optional desktop shortcut, Settings > Apps uninstall) | [meldhop-windows-x64-{tag}-setup.exe]({base_dl}/meldhop-windows-x64-{tag}-setup.exe) |
+          | **Windows (64-bit x64)** | Portable archive (stores data in `./data` beside the executable) | [meldhop-windows-x64-{tag}.zip]({base_dl}/meldhop-windows-x64-{tag}.zip) |
+          | **Windows on ARM (ARM64)** | Per-user installer | [meldhop-windows-arm64-{tag}-setup.exe]({base_dl}/meldhop-windows-arm64-{tag}-setup.exe) |
+          | **Windows on ARM (ARM64)** | Portable archive | [meldhop-windows-arm64-{tag}.zip]({base_dl}/meldhop-windows-arm64-{tag}.zip) |
+          | **Android (arm64-v8a, Android 7.0+)** | Signed APK (SHA-256 cert verified in [docs/code-signing.md](https://github.com/{repo}/blob/{tag}/docs/code-signing.md)) | [meldhop-android-{tag}.apk]({base_dl}/meldhop-android-{tag}.apk) |
           | **Checksums** | SHA-256 digests for all artifacts | [SHA256SUMS.txt]({base_dl}/SHA256SUMS.txt) |
 
           ### Verify your download
 
           **Windows (PowerShell):**
           ```powershell
-          Get-FileHash nexrelay-windows-x64-{tag}-setup.exe -Algorithm SHA256
+          Get-FileHash meldhop-windows-x64-{tag}-setup.exe -Algorithm SHA256
           # Compare with SHA256SUMS.txt
           ```
 
@@ -526,7 +526,7 @@ jobs:
           ### Installation notes
 
           - **Windows SmartScreen:** Release executables are not signed with a paid EV/OV Authenticode certificate yet. Windows SmartScreen may display *Windows protected your PC*; verify the SHA-256 checksum against `SHA256SUMS.txt`, then click **More info -> Run anyway**.
-          - **Android sideloading:** When installing the APK outside Google Play, allow installs from your browser/file manager under **Settings -> Install unknown apps**. All `v0.2.0+` builds are signed with NexRelay's pinned release key so future updates preserve app data.
+          - **Android sideloading:** When installing the APK outside Google Play, allow installs from your browser/file manager under **Settings -> Install unknown apps**. All `v0.2.0+` builds (including legacy NexRelay installs using `dev.nexrelay.sender`) share the pinned release key so future updates preserve app data.
 
           ---
           """).lstrip()
@@ -545,7 +545,7 @@ jobs:
           gh release create "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --draft \
-            --title "NexRelay ${VERSION}" \
+            --title "MeldHop ${VERSION}" \
             --notes-file release-body.md \
             dist/*
 
@@ -559,11 +559,11 @@ jobs:
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -D verify-download --clobber
           expected="$(printf '%s\n' \
             "SHA256SUMS.txt" \
-            "nexrelay-android-${TAG}.apk" \
-            "nexrelay-windows-arm64-${TAG}-setup.exe" \
-            "nexrelay-windows-arm64-${TAG}.zip" \
-            "nexrelay-windows-x64-${TAG}-setup.exe" \
-            "nexrelay-windows-x64-${TAG}.zip" | sort)"
+            "meldhop-android-${TAG}.apk" \
+            "meldhop-windows-arm64-${TAG}-setup.exe" \
+            "meldhop-windows-arm64-${TAG}.zip" \
+            "meldhop-windows-x64-${TAG}-setup.exe" \
+            "meldhop-windows-x64-${TAG}.zip" | sort)"
           actual="$(find verify-download -maxdepth 1 -type f -printf '%f\n' | sort)"
           if [ "$expected" != "$actual" ]; then
             echo "::error::Draft release asset mismatch. Expected:"

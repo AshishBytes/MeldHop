@@ -1,7 +1,7 @@
 //! A resumable transfer uses a new, explicitly negotiated Share operation.
 //! The local outbox ticket is written before the first byte leaves the sender.
 use super::*;
-use nexrelay_protocol::{CHUNK_SIZE, Features, Manifest, sanitize_local_filename};
+use meldhop_protocol::{CHUNK_SIZE, Features, Manifest, sanitize_local_filename};
 use std::{fs, io::Write, path::PathBuf};
 use tokio::io::{AsyncSeekExt, SeekFrom};
 
@@ -453,8 +453,8 @@ mod tests {
             assert_eq!(fs::read(&saved_path)?, payload);
 
             // Verify v1 single-file check stays strictly bounded at 1 GiB while Stream allows >1 GiB up to 64 GiB
-            assert!(nexrelay_protocol::check_size(nexrelay_protocol::LIMIT).is_ok());
-            assert!(nexrelay_protocol::check_size(nexrelay_protocol::LIMIT + 1).is_err());
+            assert!(meldhop_protocol::check_size(meldhop_protocol::LIMIT).is_ok());
+            assert!(meldhop_protocol::check_size(meldhop_protocol::LIMIT + 1).is_err());
             Ok::<_, anyhow::Error>(())
         })
         .await?

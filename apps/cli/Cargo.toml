@@ -1,5 +1,5 @@
 [package]
-name = "nexrelay"
+name = "meldhop"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -7,8 +7,8 @@ publish.workspace = true
 [dependencies]
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 anyhow.workspace = true
-nexrelay-protocol.workspace = true
-nexrelay-transfer.workspace = true
+meldhop-protocol.workspace = true
+meldhop-transfer.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tokio.workspace = true

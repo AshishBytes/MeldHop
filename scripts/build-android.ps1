@@ -23,7 +23,7 @@ try {
         $previous[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
         [Environment]::SetEnvironmentVariable($key, $settings[$key], 'Process')
     }
-    cargo build --locked --release --target aarch64-linux-android -p nexrelay -p nexrelay-android
+    cargo build --locked --release --target aarch64-linux-android -p meldhop -p meldhop-android
     if ($LASTEXITCODE) { throw 'Android build failed' }
 } finally {
     foreach ($key in $previous.Keys) {

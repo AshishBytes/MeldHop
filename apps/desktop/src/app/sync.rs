@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Default)]
-pub(super) struct Schedule(HashMap<i64, Instant>);
+pub struct Schedule(HashMap<i64, Instant>);
 
 impl Schedule {
     pub(super) fn finished(&mut self, id: i64, now: Instant) {
@@ -25,7 +25,7 @@ fn automatic_runs_space_retries_without_starving_other_pairs() {
     assert!(Schedule::default().due(1, now));
 }
 
-impl NexRelayApp {
+impl MeldHopApp {
     pub(super) fn invalidate_sync_connection(&mut self) {
         self.clear_phone_data();
         self.peer_features = None;
@@ -39,9 +39,7 @@ impl NexRelayApp {
     fn sync_ready(&self, pair: &SyncPair) -> bool {
         self.peer.is_some()
             && self.backup.is_none()
-            && self
-                .last_seen
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(45))
+            && self.is_peer_online()
             && self.peer_features.as_ref().is_some_and(|f| {
                 crate::backup::can_sync(pair, f, self.reachable_transport.as_ref())
             })
@@ -83,98 +81,111 @@ impl NexRelayApp {
             self.start_pair(ctx, &pair);
         }
     }
+
     pub(super) fn render_folder_sync(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette;
+
         egui::Frame::new()
-            .fill(BG_WORKSPACE)
+            .fill(p.bg)
             .inner_margin(Margin::same(20))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("folder_sync_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.label(
-                            RichText::new("FOLDER SYNC")
-                                .size(10.5)
-                                .color(TEXT_TAG)
-                                .family(semibold()).strong(),
-                        );
-                        let mut enabled=self.auto_sync;
-                        if ui.checkbox(&mut enabled, "Automatically sync active pairs every 5 minutes while connected").changed() {
-                            match storage::set_setting(&self.db,"auto_sync",if enabled {"true"} else {"false"}) {
-                                Ok(())=>{
-                                    self.auto_sync=enabled;
-                                    self.sync_schedule=Default::default();
-                                    if !enabled && let Some((_,cancel))=&self.backup {cancel.store(true,Ordering::Relaxed);}
+                        components::surface_card(&p).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            components::section_heading(
+                                ui,
+                                &p,
+                                "Automatic folder & camera sync",
+                                Some("Incremental Phone -> PC, PC -> Phone, or Two-way sync. Keep both preserves conflicts and archives replaced copies into .meldhop-versions/."),
+                            );
+                            ui.add_space(10.0);
+                            let mut enabled = self.auto_sync;
+                            if components::toggle_switch(
+                                ui,
+                                &p,
+                                &mut enabled,
+                                "Sync active pairs automatically every 5 minutes",
+                                Some("Runs only while connected to the paired device."),
+                            ) {
+                                match storage::set_setting(
+                                    &self.db,
+                                    "auto_sync",
+                                    if enabled { "true" } else { "false" },
+                                ) {
+                                    Ok(()) => {
+                                        self.auto_sync = enabled;
+                                        self.sync_schedule = Default::default();
+                                        if !enabled
+                                            && let Some((_, cancel)) = &self.backup
+                                        {
+                                            cancel.store(true, Ordering::Relaxed);
+                                        }
+                                    }
+                                    Err(e) => self.error_banner = e.to_string(),
                                 }
-                                Err(e)=>self.error_banner=e.to_string()
                             }
-                        }
-                        ui.label(
-                            RichText::new("Folder pair")
-                                .size(17.0)
-                                .color(TEXT_PRIMARY)
-                                .family(semibold()).strong(),
-                        );
-                        ui.add_space(10.0);
-                        egui::Frame::new()
-                            .fill(BLUE_SOFT_BG)
-                            .stroke(Stroke::new(1.0_f32, BLUE_SOFT_BORDER))
-                            .corner_radius(CornerRadius::same(12))
-                            .inner_margin(Margin::same(12))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(
-                                    RichText::new("Incremental folder & camera sync")
-                                        .size(13.5)
-                                        .color(BLUE_DARK)
-                                        .family(semibold()).strong(),
-                                );
-                                ui.add_space(2.0);
-                                ui.label(
-                                    RichText::new("Run Phone -> PC, PC -> Phone, or Two-way sync. Keep both preserves conflicting files by default and archives replaced copies into .nexrelay-versions/.")
-                                        .size(12.0)
-                                        .color(TEXT_PRIMARY),
-                                );
-                            });
+                        });
 
                         ui.add_space(12.0);
-                        card_frame().show(ui, |ui| {
+
+                        components::surface_card(&p).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new("Pair a PC folder with a phone folder")
-                                        .size(14.5)
-                                        .color(TEXT_PRIMARY)
-                                        .family(semibold()).strong(),
+                                components::section_heading(
+                                    ui,
+                                    &p,
+                                    "Create folder sync pair",
+                                    None,
                                 );
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if soft_blue_button(ui, "Camera & Screenshots preset").clicked() {
-                                        let dest = crate::backup::default_backup_folder();
-                                        let _ = std::fs::create_dir_all(&dest);
-                                        self.sync_pc_folder_input = dest.to_string_lossy().into_owned();
-                                        if let Some(pos) = self.phone_roots.iter().position(|r| {
-                                            let l = r.name.to_ascii_lowercase();
-                                            l.contains("camera") || l.contains("dcim") || l.contains("screenshot")
-                                        }) {
-                                            self.sync_phone_folder_idx = pos;
-                                        } else {
-                                            self.sync_phone_folder_idx = usize::MAX;
-                                            self.error_banner = "Grant a camera or screenshots folder on the phone, then refresh folders.".into();
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if components::soft_button(
+                                            ui,
+                                            &p,
+                                            true,
+                                            "Camera & Screenshots preset",
+                                        )
+                                        .clicked()
+                                        {
+                                            let dest = crate::backup::default_backup_folder();
+                                            let _ = std::fs::create_dir_all(&dest);
+                                            self.sync_pc_folder_input =
+                                                dest.to_string_lossy().into_owned();
+                                            if let Some(pos) = self.phone_roots.iter().position(|r| {
+                                                let l = r.name.to_ascii_lowercase();
+                                                l.contains("camera")
+                                                    || l.contains("dcim")
+                                                    || l.contains("screenshot")
+                                            }) {
+                                                self.sync_phone_folder_idx = pos;
+                                            } else {
+                                                self.sync_phone_folder_idx = usize::MAX;
+                                                self.error_banner = "Grant a Camera or Screenshots folder on the phone first.".into();
+                                            }
+                                            self.sync_direction_idx = 1;
+                                            self.sync_conflict_idx = 3;
                                         }
-                                        self.sync_direction_idx = 1; // Phone -> PC
-                                        self.sync_conflict_idx = 3; // Keep both
-                                    }
-                                });
+                                    },
+                                );
                             });
-                            ui.add_space(8.0);
+                            ui.add_space(10.0);
+
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("PC folder:").size(12.5).color(TEXT_MUTED));
+                                ui.label(
+                                    RichText::new("PC folder:")
+                                        .size(12.5)
+                                        .color(p.text_secondary),
+                                );
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.sync_pc_folder_input)
                                         .hint_text("Choose a local PC folder…")
                                         .desired_width(280.0),
                                 );
-                                if secondary_button(ui, "Choose…").clicked()
+                                if components::secondary_button(ui, &p, "Choose…").clicked()
                                     && let Some(folder) = rfd::FileDialog::new().pick_folder()
                                 {
                                     self.sync_pc_folder_input =
@@ -182,9 +193,12 @@ impl NexRelayApp {
                                 }
                             });
                             ui.add_space(6.0);
+
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new("Phone folder:").size(12.5).color(TEXT_MUTED),
+                                    RichText::new("Phone folder:")
+                                        .size(12.5)
+                                        .color(p.text_secondary),
                                 );
                                 if !self.phone_roots.is_empty() {
                                     let current = self
@@ -204,19 +218,33 @@ impl NexRelayApp {
                                             }
                                         });
                                 } else {
-                                    ui.label("Grant a folder on the phone first.");
+                                    ui.label(
+                                        RichText::new("Grant a folder on Android first.")
+                                            .size(12.0)
+                                            .color(p.text_secondary),
+                                    );
+                                }
+                                if components::soft_button(
+                                    ui,
+                                    &p,
+                                    !self.phone_browse_loading
+                                        && self.peer_features.as_ref().is_some_and(|f| f.browse),
+                                    "Refresh folders",
+                                )
+                                .clicked()
+                                {
+                                    self.phone_roots.clear();
+                                    self.sync_phone_folder_idx = 0;
+                                    self.maybe_fetch_phone_roots(ui.ctx());
                                 }
                             });
                             ui.add_space(6.0);
-                            if primary_button(ui,!self.phone_browse_loading && self.peer_features.as_ref().is_some_and(|f|f.browse),"Refresh phone folders").clicked() {
-                                self.phone_roots.clear();
-                                self.sync_phone_folder_idx=0;
-                                self.maybe_fetch_phone_roots(ui.ctx());
-                            }
+
                             let dirs = ["PC -> Phone", "Phone -> PC", "Two-way"];
                             let policies = ["Keep newer", "Keep PC", "Keep phone", "Keep both"];
+                            let nets = ["Any local network", "Direct Hotspot / Ethernet only"];
                             ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new("Direction:").size(12.5).color(TEXT_MUTED));
+                                ui.label(RichText::new("Direction:").size(12.5).color(p.text_secondary));
                                 egui::ComboBox::from_id_salt("sync_dir")
                                     .selected_text(dirs[self.sync_direction_idx])
                                     .show_ui(ui, |ui| {
@@ -228,34 +256,19 @@ impl NexRelayApp {
                                             );
                                         }
                                     });
-                                ui.label(RichText::new("Conflicts:").size(12.5).color(TEXT_MUTED));
+                                ui.label(RichText::new("Conflicts:").size(12.5).color(p.text_secondary));
                                 egui::ComboBox::from_id_salt("sync_conflict")
                                     .selected_text(policies[self.sync_conflict_idx])
                                     .show_ui(ui, |ui| {
-                                        for (i, p) in policies.iter().enumerate() {
+                                        for (i, pol) in policies.iter().enumerate() {
                                             ui.selectable_value(
                                                 &mut self.sync_conflict_idx,
                                                 i,
-                                                *p,
+                                                *pol,
                                             );
                                         }
                                     });
-                            });
-                            ui.add_space(6.0);
-                            let nets = ["Any local network", "Direct Hotspot / Ethernet only"];
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new("Exclude:").size(12.5).color(TEXT_MUTED));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.sync_exclusions_input)
-                                        .hint_text("*.tmp,*.part,Thumbs.db")
-                                        .desired_width(210.0),
-                                );
-                                ui.label(RichText::new("Limit MB (0=unlim):").size(12.5).color(TEXT_MUTED));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.sync_max_mb_input)
-                                        .desired_width(60.0),
-                                );
-                                ui.label(RichText::new("Network:").size(12.5).color(TEXT_MUTED));
+                                ui.label(RichText::new("Network:").size(12.5).color(p.text_secondary));
                                 egui::ComboBox::from_id_salt("sync_net_pref")
                                     .selected_text(nets[self.sync_network_idx])
                                     .show_ui(ui, |ui| {
@@ -264,26 +277,77 @@ impl NexRelayApp {
                                         }
                                     });
                             });
-                            ui.add_space(4.0);
-                            ui.checkbox(
+                            ui.add_space(6.0);
+
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("Exclude:").size(12.5).color(p.text_secondary));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.sync_exclusions_input)
+                                        .hint_text("*.tmp,*.part,Thumbs.db")
+                                        .desired_width(210.0),
+                                );
+                                ui.label(RichText::new("Limit MB (0=unlimited):").size(12.5).color(p.text_secondary));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.sync_max_mb_input)
+                                        .desired_width(60.0),
+                                );
+                            });
+                            ui.add_space(6.0);
+                            components::toggle_switch(
+                                ui,
+                                &p,
                                 &mut self.sync_safe_delete,
-                                "Safe delete: move files removed on phone into .nexrelay-versions/.trash instead of keeping deleted copies",
+                                "Safe delete to .meldhop-versions/.trash",
+                                Some("Archive deleted copies safely instead of permanent deletion."),
                             );
                             ui.add_space(10.0);
-                            let selected=self.phone_roots.get(self.sync_phone_folder_idx);
-                            let writable=self.sync_direction_idx==1 || selected.is_some_and(|r| r.writable) && self.peer_features.as_ref().is_some_and(|f|f.browse_write);
-                            let allowed=self.peer_features.as_ref().is_some_and(|f|f.sync_v2 && f.sync_digest && f.browse) && writable;
+
+                            let selected = self.phone_roots.get(self.sync_phone_folder_idx);
+                            let writable = self.sync_direction_idx == 1
+                                || selected.is_some_and(|r| r.writable)
+                                    && self.peer_features.as_ref().is_some_and(|f| f.browse_write);
+                            let allowed = self
+                                .peer_features
+                                .as_ref()
+                                .is_some_and(|f| f.sync_v2 && f.sync_digest && f.browse)
+                                && writable;
                             if !allowed {
-                                ui.label("Connect an updated phone and allow folder access. Uploads also require a writable folder.");
+                                ui.label(
+                                    RichText::new("Connect paired phone with folder access enabled (uploads also require writable folder permission).")
+                                        .size(11.5)
+                                        .color(p.text_secondary),
+                                );
+                                ui.add_space(4.0);
                             }
-                            if primary_button(ui,allowed && selected.is_some(), "Save sync pair").clicked() && let Some(r)=selected {
+                            if components::primary_button(
+                                ui,
+                                &p,
+                                allowed && selected.is_some(),
+                                "Save sync pair",
+                            )
+                            .clicked()
+                                && let Some(r) = selected
+                            {
                                 let pc_path = self.sync_pc_folder_input.trim().to_string();
-                                let (rid,rname) = (r.id.clone(), r.name.clone());
-                                let max_mb = self.sync_max_mb_input.trim().parse::<i64>().unwrap_or(0).max(0);
-                                let net_pref = if self.sync_network_idx == 1 { "direct" } else { "any" };
-                                if !Path::new(&pc_path).is_absolute() || !Path::new(&pc_path).is_dir() || rname.is_empty() {
+                                let (rid, rname) = (r.id.clone(), r.name.clone());
+                                let max_mb = self
+                                    .sync_max_mb_input
+                                    .trim()
+                                    .parse::<i64>()
+                                    .unwrap_or(0)
+                                    .max(0);
+                                let net_pref = if self.sync_network_idx == 1 {
+                                    "direct"
+                                } else {
+                                    "any"
+                                };
+                                if !Path::new(&pc_path).is_absolute()
+                                    || !Path::new(&pc_path).is_dir()
+                                    || rname.is_empty()
+                                {
                                     self.error_banner =
-                                        "Choose both a PC folder and a phone folder.".into();
+                                        "Choose both an existing PC folder and a phone folder."
+                                            .into();
                                 } else if let Err(e) = storage::insert_sync_pair_with_options(
                                     &self.db,
                                     &pc_path,
@@ -306,18 +370,23 @@ impl NexRelayApp {
                         });
 
                         ui.add_space(12.0);
+                        if !self.backup_status.is_empty() {
+                            ui.label(
+                                RichText::new(&self.backup_status)
+                                    .size(12.5)
+                                    .color(p.accent_text),
+                            );
+                            ui.add_space(6.0);
+                        }
                         if self.sync_pairs.is_empty() {
-                            card_frame().show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(
-                                    RichText::new("No folder sync pairs configured.")
-                                        .size(13.0)
-                                        .color(TEXT_MUTED),
-                                );
-                            });
+                            ui.label(
+                                RichText::new("No folder sync pairs configured yet.")
+                                    .size(13.0)
+                                    .color(p.text_secondary),
+                            );
                             return;
                         }
-                        if !self.backup_status.is_empty(){ui.label(&self.backup_status);}
+
                         for pair in self.sync_pairs.clone() {
                             let stats = self
                                 .sync_stats_cache
@@ -342,7 +411,7 @@ impl NexRelayApp {
                                 })
                                 .clone();
 
-                            card_frame().show(ui, |ui| {
+                            components::surface_card(&p).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(
@@ -351,24 +420,25 @@ impl NexRelayApp {
                                             pair.pc_folder, pair.phone_folder_name
                                         ))
                                         .size(13.5)
-                                        .color(TEXT_PRIMARY)
-                                        .family(semibold()).strong(),
+                                        .color(p.text_primary)
+                                        .family(semibold())
+                                        .strong(),
                                     );
-                                    pill_badge(
+                                    components::pill_badge(
                                         ui,
                                         &pair.direction,
-                                        BLUE_SOFT_BG,
-                                        BLUE_SOFT_BORDER,
-                                        BLUE_DARK,
+                                        p.soft_primary_bg,
+                                        p.soft_primary_border,
+                                        p.accent_text,
                                         None,
                                     );
                                     if pair.paused {
-                                        pill_badge(
+                                        components::pill_badge(
                                             ui,
                                             "Paused",
-                                            AMBER_BG,
-                                            Color32::from_rgb(253, 230, 138),
-                                            AMBER_TEXT,
+                                            p.warning_bg,
+                                            p.warning_border,
+                                            p.warning,
                                             None,
                                         );
                                     }
@@ -376,35 +446,48 @@ impl NexRelayApp {
                                 ui.add_space(4.0);
                                 ui.label(
                                     RichText::new(format!(
-                                        "PC folder scan: {} files ({}) · Net: {} · Conflicts: {}{}",
+                                        "{} files ({}) · {} · Conflicts: {}{}",
                                         stats.files,
                                         format_bytes(stats.bytes),
-                                        if pair.network_pref == "direct" { "Direct only" } else { "Any LAN" },
+                                        if pair.network_pref == "direct" {
+                                            "Direct only"
+                                        } else {
+                                            "Any LAN"
+                                        },
                                         pair.conflict_policy,
-                                        if pair.safe_delete { " · Safe trash on" } else { "" }
+                                        if pair.safe_delete { " · Safe trash" } else { "" }
                                     ))
                                     .size(12.0)
-                                    .color(TEXT_MUTED),
+                                    .color(p.text_secondary),
                                 );
                                 ui.add_space(8.0);
                                 ui.horizontal_wrapped(|ui| {
-                                    if primary_button(ui,self.sync_ready(&pair),"Sync now").clicked() {
-                                        self.start_pair(ui.ctx(),&pair);
+                                    if components::primary_button(
+                                        ui,
+                                        &p,
+                                        self.sync_ready(&pair),
+                                        "Sync now",
+                                    )
+                                    .clicked()
+                                    {
+                                        self.start_pair(ui.ctx(), &pair);
                                     }
-                                    if secondary_button(ui, "Versions").clicked() {
+                                    if components::secondary_button(ui, &p, "Versions").clicked() {
                                         let pc = PathBuf::from(&pair.pc_folder);
                                         match crate::backup::list_versions(&pc) {
                                             Ok(list) => self.versions_modal = Some((pc, list)),
                                             Err(e) => self.error_banner = e.to_string(),
                                         }
                                     }
-                                    let toggle_label = if pair.paused {
-                                        "Resume"
-                                    } else {
-                                        "Pause syncing"
-                                    };
-                                    if secondary_button(ui, toggle_label).clicked() {
-                                        if let Some((id,flag))=&self.backup && *id==pair.id{flag.store(true,Ordering::Relaxed);}
+                                    let toggle_label =
+                                        if pair.paused { "Resume" } else { "Pause" };
+                                    if components::secondary_button(ui, &p, toggle_label).clicked()
+                                    {
+                                        if let Some((id, flag)) = &self.backup
+                                            && *id == pair.id
+                                        {
+                                            flag.store(true, Ordering::Relaxed);
+                                        }
                                         let _ = storage::set_sync_pair_paused(
                                             &self.db,
                                             pair.id,
@@ -413,8 +496,12 @@ impl NexRelayApp {
                                         self.sync_pairs =
                                             storage::list_sync_pairs(&self.db).unwrap_or_default();
                                     }
-                                    if secondary_button(ui, "Remove").clicked() {
-                                        if let Some((id,flag))=&self.backup && *id==pair.id{flag.store(true,Ordering::Relaxed);}
+                                    if components::danger_button(ui, &p, "Remove").clicked() {
+                                        if let Some((id, flag)) = &self.backup
+                                            && *id == pair.id
+                                        {
+                                            flag.store(true, Ordering::Relaxed);
+                                        }
                                         let _ = storage::delete_sync_pair(&self.db, pair.id);
                                         self.sync_pairs =
                                             storage::list_sync_pairs(&self.db).unwrap_or_default();

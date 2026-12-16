@@ -3,7 +3,7 @@ pub use recovery::{query, send_recoverable};
 use std::time::Instant;
 
 use super::*;
-use nexrelay_protocol::{
+use meldhop_protocol::{
     FRAME_LIMIT, FolderListing, PAIR_ALPN, Peer, RemoteRoot, SHARE_ALPN, SHARE_PORT, SHARE_SERVICE,
     Share,
 };
@@ -260,7 +260,7 @@ impl Reply {
             ensure!(metadata.is_file(), "source must be a regular file");
             let total_size = metadata.len();
             ensure!(
-                total_size <= nexrelay_protocol::STREAM_LIMIT,
+                total_size <= meldhop_protocol::STREAM_LIMIT,
                 "file exceeds 64 GiB limit"
             );
             ensure!(offset <= total_size, "offset exceeds file size");
@@ -378,7 +378,7 @@ impl IncomingShare {
                     crate::store_payload(
                         &mut self.stream,
                         destination.context("missing destination")?,
-                        nexrelay_protocol::STREAM_LIMIT,
+                        meldhop_protocol::STREAM_LIMIT,
                         Some((bytes_done, sha256_hex)),
                         cancel,
                         progress.as_ref(),
@@ -389,7 +389,7 @@ impl IncomingShare {
                     crate::store_file_bounded(
                         &mut self.stream,
                         destination.context("missing destination")?,
-                        nexrelay_protocol::STREAM_LIMIT,
+                        meldhop_protocol::STREAM_LIMIT,
                         cancel,
                         progress.as_ref(),
                     )
@@ -399,7 +399,7 @@ impl IncomingShare {
                     crate::store_file_bounded(
                         &mut self.stream,
                         destination.context("missing destination")?,
-                        nexrelay_protocol::CLIPBOARD_IMAGE_LIMIT,
+                        meldhop_protocol::CLIPBOARD_IMAGE_LIMIT,
                         cancel,
                         progress.as_ref(),
                     )
@@ -617,12 +617,12 @@ async fn send_share_with_options(
                 check_size(size)?;
             } else if matches!(item, Share::ClipboardImage { .. }) {
                 ensure!(
-                    size <= nexrelay_protocol::CLIPBOARD_IMAGE_LIMIT,
+                    size <= meldhop_protocol::CLIPBOARD_IMAGE_LIMIT,
                     "clipboard image exceeds 16 MiB limit"
                 );
             } else {
                 ensure!(
-                    size <= nexrelay_protocol::STREAM_LIMIT,
+                    size <= meldhop_protocol::STREAM_LIMIT,
                     "upload exceeds 64 GiB limit"
                 );
             }

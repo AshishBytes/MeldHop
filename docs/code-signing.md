@@ -1,13 +1,13 @@
 # Code Signing & Binary Verification
 
-This document describes the cryptographic signing status, verification steps, and certificate fingerprints for official NexRelay releases published on [GitHub Releases](https://github.com/AshishBytes/NexRelay-rs/releases).
+This document describes the cryptographic signing status, verification steps, and certificate fingerprints for official MeldHop (formerly NexRelay) releases published on [GitHub Releases](https://github.com/AshishBytes/NexRelay-rs/releases).
 
 ## Signing Status by Platform
 
 | Platform | Artifact Pattern | Signing Status | Verification Method |
 | --- | --- | --- | --- |
-| **Android (arm64-v8a)** | `nexrelay-android-<tag>.apk` | **Signed (`v0.2.0+`)** with NexRelay's release keystore (`RSA-2048` / `SHA256withRSA`) | `apksigner verify --print-certs`, `SHA256SUMS.txt`, GitHub Attestations |
-| **Windows (x64 & ARM64)** | `nexrelay-windows-*-<tag>-setup.exe`, `nexrelay-windows-*-<tag>.zip` | **Unsigned** (no EV/OV Authenticode certificate) | `SHA256SUMS.txt`, `gh attestation verify` |
+| **Android (arm64-v8a)** | `meldhop-android-<tag>.apk` | **Signed (`v0.2.0+`)** with the pinned release keystore (`RSA-2048` / `SHA256withRSA`) | `apksigner verify --print-certs`, `SHA256SUMS.txt`, GitHub Attestations |
+| **Windows (x64 & ARM64)** | `meldhop-windows-*-<tag>-setup.exe`, `meldhop-windows-*-<tag>.zip` | **Unsigned** (no EV/OV Authenticode certificate) | `SHA256SUMS.txt`, `gh attestation verify` |
 
 > [!NOTE]
 > The initial `v0.1.0` proof-of-concept release published an unsigned Android APK (`app-release-unsigned.apk`). Starting with `v0.2.0`, every release workflow run runs `zipalign` and `apksigner sign` in CI using repository secrets (`ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) and checks `apksigner verify --print-certs` before publishing.
@@ -16,7 +16,7 @@ This document describes the cryptographic signing status, verification steps, an
 
 Official signed APKs (`v0.2.0` and later) verify against the following X.509 signing certificate:
 
-- **Owner / Issuer:** `CN=NexRelay Release, O=AshishBytes, C=US`
+- **Owner / Issuer (preserved legacy certificate CN):** `CN=NexRelay Release, O=AshishBytes, C=US`
 - **Signature Algorithm:** `SHA256withRSA` (`RSA 2048`)
 - **SHA-256 Fingerprint:**
   ```text
@@ -29,15 +29,15 @@ Official signed APKs (`v0.2.0` and later) verify against the following X.509 sig
 
 ### Verifying the Android APK
 
-Before sideloading `nexrelay-android-<tag>.apk`, inspect the embedded certificate using Android SDK Build Tools:
+Before sideloading `meldhop-android-<tag>.apk`, inspect the embedded certificate using Android SDK Build Tools:
 
 ```powershell
-apksigner verify --print-certs nexrelay-android-<tag>.apk
+apksigner verify --print-certs meldhop-android-<tag>.apk
 ```
 
-Confirm that the printed SHA-256 digest matches `D8:40:C6:B7:4B:30:75:16:08:90:CE:94:0B:D4:13:DE:50:40:BA:E1:D3:51:5A:EF:2A:E3:AD:D4:A1:0B:D9:1A`. Because this release key is pinned across `v0.2.0+` releases, Android updates install cleanly in place without clearing paired device trust or inbox data.
+Confirm that the printed SHA-256 digest matches `D8:40:C6:B7:4B:30:75:16:08:90:CE:94:0B:D4:13:DE:50:40:BA:E1:D3:51:5A:EF:2A:E3:AD:D4:A1:0B:D9:1A`. Because this release key (and `dev.nexrelay.sender` application ID) stays pinned across updates, MeldHop upgrades install cleanly over NexRelay without clearing paired device trust or inbox data.
 
-*(Note: Android's APK signing certificate is separate from NexRelay's per-device mTLS identity keys, which are generated locally on each device and wrapped inside Android Keystore / Windows Credential Manager.)*
+*(Note: Android's APK signing certificate is separate from MeldHop's per-device mTLS identity keys, which are generated locally on each device and wrapped inside Android Keystore / Windows Credential Manager.)*
 
 ## Verifying Windows Downloads & Build Provenance
 
@@ -49,7 +49,7 @@ Always verify integrity against the release checksums and GitHub build provenanc
 
    On Windows PowerShell:
    ```powershell
-   Get-FileHash nexrelay-windows-x64-<tag>-setup.exe -Algorithm SHA256
+   Get-FileHash meldhop-windows-x64-<tag>-setup.exe -Algorithm SHA256
    Get-Content SHA256SUMS.txt
    ```
 
@@ -63,8 +63,8 @@ Always verify integrity against the release checksums and GitHub build provenanc
    Every `v0.2.0+` release generates SLSA build provenance attestations directly from GitHub Actions (`actions/attest-build-provenance`):
 
    ```powershell
-   gh attestation verify nexrelay-windows-x64-<tag>-setup.exe -R AshishBytes/NexRelay-rs
-   gh attestation verify nexrelay-android-<tag>.apk -R AshishBytes/NexRelay-rs
+   gh attestation verify meldhop-windows-x64-<tag>-setup.exe -R AshishBytes/NexRelay-rs
+   gh attestation verify meldhop-android-<tag>.apk -R AshishBytes/NexRelay-rs
    ```
 
 ## Future Windows Signing Path

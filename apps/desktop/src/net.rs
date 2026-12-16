@@ -11,8 +11,8 @@ use std::{
 
 use anyhow::{Context, Result};
 use eframe::egui;
-use nexrelay_protocol::{FolderListing, Peer, RemoteRoot, SHARE_PORT, Share};
-use nexrelay_transfer::{
+use meldhop_protocol::{FolderListing, Peer, RemoteRoot, SHARE_PORT, Share};
+use meldhop_transfer::{
     ProgressCallback,
     trusted::{self, Identity, IncomingShare, Pairing},
 };
@@ -119,14 +119,14 @@ pub enum AppEvent {
     },
     Listening,
     Backup(String, bool),
-    Control(nexrelay_protocol::Action, oneshot::Sender<bool>),
+    Control(meldhop_protocol::Action, oneshot::Sender<bool>),
     ControlSessionRequest(String, oneshot::Sender<bool>),
     ControlPowerConfirm(String, oneshot::Sender<bool>),
     RemoteClientSession {
         session_id: Option<String>,
         message: String,
     },
-    RemoteScreenFrame(nexrelay_protocol::ScreenFrame),
+    RemoteScreenFrame(meldhop_protocol::ScreenFrame),
     RemoteControlChanged,
     DeviceResponse(String),
     PhoneStatus(String),
@@ -135,7 +135,7 @@ pub enum AppEvent {
         rtt_ms: Option<u64>,
         transport: TransportKind,
     },
-    PeerFeatures(nexrelay_protocol::Features),
+    PeerFeatures(meldhop_protocol::Features),
     PeerUnreachable(String),
     InboxUpdated,
     ClipboardArrived(String),
@@ -173,7 +173,7 @@ pub enum AppEvent {
         message: String,
         refresh_root: Option<(String, Option<String>)>,
     },
-    PhoneSummary(nexrelay_protocol::PhoneSummaryPayload),
+    PhoneSummary(meldhop_protocol::PhoneSummaryPayload),
     SensitivePreviewResult {
         item_id: String,
         ok: bool,
@@ -204,6 +204,7 @@ pub fn spawn_pairing(
                 storage::read_credential("identity")?.context("missing PC identity")?;
             let pairing = Pairing::bind(&identity, address)?;
             let payload = format!(
+                // Legacy URI scheme preserved so existing paired NexRelay/MeldHop cameras scan cleanly.
                 "nexrelay-pair:{}",
                 serde_json::to_string(&pairing.invitation)?
             );
@@ -329,7 +330,7 @@ async fn handle_share(
             share
                 .receive(None)
                 .await?
-                .send_json(&nexrelay_protocol::Features {
+                .send_json(&meldhop_protocol::Features {
                     resume_v1: true,
                     browse: perms.allow_browse,
                     browse_write: perms.allow_browse && perms.allow_browse_write,
@@ -417,7 +418,7 @@ async fn handle_share(
                     .send_json(&serde_json::json!({"ok": false, "message": "Session inactive or revoked"}))
                     .await;
             }
-            if let nexrelay_protocol::ControlCommand::PowerAction { op } = &cmd {
+            if let meldhop_protocol::ControlCommand::PowerAction { op } = &cmd {
                 let (tx, rx) = oneshot::channel();
                 events.send(AppEvent::ControlPowerConfirm(op.clone(), tx));
                 let confirmed = matches!(timeout(Duration::from_secs(15), rx).await, Ok(Ok(true)));
@@ -440,7 +441,7 @@ async fn handle_share(
             let perms = storage::read_peer_permissions(&db)?;
             if !perms.allow_remote_control || !crate::device::is_valid_session(&sid, peer) {
                 return reply
-                    .send_json(&nexrelay_protocol::ScreenFrame {
+                    .send_json(&meldhop_protocol::ScreenFrame {
                         ok: false,
                         width: 0,
                         height: 0,
@@ -534,7 +535,7 @@ async fn handle_share(
             let (dir, dest) =
                 storage::unique_file_destination(&root.join("files").join("clipboard"), &display_name)?;
             let reply = share.receive(Some(&dest)).await?;
-            let actual_hash = nexrelay_transfer::sha256_file_hex(&dest)?;
+            let actual_hash = meldhop_transfer::sha256_file_hex(&dest)?;
             if actual_hash != expected_hash {
                 let _ = std::fs::remove_file(&dest);
                 anyhow::bail!("clipboard image digest mismatch");
@@ -665,7 +666,20 @@ async fn handle_share(
             let listing=crate::roots::list(&db,root_id,folder_id.as_deref())?;
             share.receive(None).await?.send_json(&listing).await
         }
-        Share::FileDigest {..} => anyhow::bail!("Sync digest host runs on Android"),
+        Share::FileDigest { root_id, file_id } => {
+            let root_id = root_id.clone();
+            let file_id = file_id.clone();
+            let reply = share.receive(None).await?;
+            let db = storage::open_db(root)?;
+            anyhow::ensure!(
+                storage::read_peer_permissions(&db)?.allow_browse,
+                "Folder browsing is disabled for this device"
+            );
+            let path = crate::roots::resolve(&db, &root_id, Some(&file_id))?;
+            anyhow::ensure!(path.is_file(), "Target is not a regular file");
+            let digest = meldhop_transfer::sha256_file_hex(&path)?;
+            reply.send_json(&digest).await
+        }
         Share::PullFile{root_id,file_id}=>{
             let root_id=root_id.clone();
             let file_id=file_id.clone();
@@ -767,7 +781,7 @@ pub fn spawn_probe(runtime: &Runtime, peer: Peer, hint_ip: Option<Ipv4Addr>, eve
                         transport: classify_transport(ip),
                     });
                     if let Ok(Some(identity)) = storage::read_credential::<Identity>("identity")
-                        && let Ok(features) = trusted::query::<nexrelay_protocol::Features>(
+                        && let Ok(features) = trusted::query::<meldhop_protocol::Features>(
                             &identity,
                             &peer,
                             Some(ip),
@@ -778,7 +792,7 @@ pub fn spawn_probe(runtime: &Runtime, peer: Peer, hint_ip: Option<Ipv4Addr>, eve
                         let want_backfill = features.backfill_v1;
                         events.send(AppEvent::PeerFeatures(features));
                         if want_backfill
-                            && let Ok(msgs) = trusted::query::<Vec<nexrelay_protocol::SyncMessage>>(
+                            && let Ok(msgs) = trusted::query::<Vec<meldhop_protocol::SyncMessage>>(
                                 &identity,
                                 &peer,
                                 Some(ip),
@@ -1130,7 +1144,7 @@ pub fn spawn_pull_file(
             let identity: Identity =
                 storage::read_credential("identity")?.context("missing PC identity")?;
             let (keep_dir, dest) = if let Some(folder) = target_folder {
-                let safe = nexrelay_protocol::sanitize_local_filename(&display_name);
+                let safe = meldhop_protocol::sanitize_local_filename(&display_name);
                 let mut candidate = folder.join(&safe);
                 if candidate.exists() {
                     let (dir, uniq) = storage::unique_file_destination(&folder, &display_name)?;
@@ -1328,7 +1342,7 @@ pub fn spawn_phone_summary(
         let res = async {
             let identity: Identity =
                 storage::read_credential("identity")?.context("missing PC identity")?;
-            trusted::query::<nexrelay_protocol::PhoneSummaryPayload>(
+            trusted::query::<meldhop_protocol::PhoneSummaryPayload>(
                 &identity,
                 &peer,
                 hint_ip,

@@ -1,6 +1,16 @@
-# Working on NexRelay
+# Working on MeldHop
 
-NexRelay moves personal files and messages between nearby devices. Preserve local operation without accounts, internet connectivity, DNS resolution or a cloud relay.
+MeldHop (*Your devices. One workspace.*) moves personal files, messages, folders, remote controls, and clipboard items between nearby devices. Preserve local operation without accounts, internet connectivity, DNS resolution or a cloud relay.
+
+Support both `"Resume MeldHop"` and `"Resume NexRelay"` recovery commands by reading [the active checkpoint](docs/roadmap.md#active-execution-checkpoint) and reconciling against the working tree.
+
+### Intentional legacy identifiers preserved for backward compatibility
+
+- Android `applicationId` / namespace / authority: `dev.nexrelay.sender`, `dev.nexrelay.sender.fileprovider`, Keystore alias `nexrelay.device.storage`, JNI prefix `Java_dev_nexrelay_sender_*`.
+- Wire/mDNS identifiers: `nexrelay/file/1`, `nexrelay/share/1`, `nexrelay/pair/1`, `receiver.nexrelay.invalid`, `_nexrelay._udp.local.`, and `nexrelay-pair:` QR prefix (also accepting `meldhop-pair:`).
+- Windows Inno Setup upgrade `AppId={{8D6D473A-89F1-4E53-A1C9-6F7204D4890B}}`.
+- Idempotent migrations: `%LOCALAPPDATA%\NexRelay` -> `%LOCALAPPDATA%\MeldHop`, Credential Manager `"NexRelay"` -> `"MeldHop"`, HKCU Run `"NexRelay"` -> `"MeldHop"`, Android SQLite `nexrelay<scope>.sqlite3` -> `meldhop<scope>.sqlite3`.
+- External toolchain directory (`%LOCALAPPDATA%\NexRelayBuild`) and GitHub remote repository URLs remain unchanged until moved separately.
 
 ## All-phase execution mode
 
@@ -83,17 +93,17 @@ Run the full checks and builds below, launch available targets, then exercise th
 ## Repository architecture
 
 ```text
-NexRelay/
+MeldHop/
 ├── crates/
 │   ├── protocol/      Wire constants, ALPN versioning, Share variants, validation, filename sanitization
 │   └── transfer/      Session policy, pairing, QUIC/mTLS listeners and clients, bounded streaming I/O
 ├── apps/
-│   ├── cli/           CLI adapter (`nexrelay` binary) and loopback / physical hotspot harness
-│   ├── desktop/       Windows native GUI (`nexrelay-desktop`, `egui`/`eframe` + `wgpu`, SQLite, `keyring`, portable `./data` mode)
+│   ├── cli/           CLI adapter (`meldhop` binary) and loopback / physical hotspot harness
+│   ├── desktop/       Windows native GUI (`meldhop-desktop`, `egui`/`eframe` + `wgpu`, SQLite, `keyring`, portable `./data` mode)
 │   └── android/
-│       ├── native/    Rust JNI bridge (`nexrelay-android` / `libnexrelay_android.so`)
+│       ├── native/    Rust JNI bridge (`meldhop-android` / `libmeldhop_android.so`)
 │       └── app/       Android Kotlin app (`SenderActivity`, `RelayEngine`, `InboxStore`, SAF/Keystore)
-├── installer/         Inno Setup script (`nexrelay.iss`), `portable.txt`, and `README-portable.txt`
+├── installer/         Inno Setup script (`meldhop.iss`), `portable.txt`, and `README-portable.txt`
 ├── site/              Self-contained GitHub Pages website (`index.html`)
 ├── assets/            Application SVG and Windows multi-resolution `.ico` icons
 ├── docs/              `architecture.md`, `code-signing.md`, `protocol.md`, `trusted-sharing.md`, `hotspot-test.md`, `roadmap.md`
@@ -126,8 +136,8 @@ cargo test --workspace --locked
 When building Windows release binaries:
 
 ```powershell
-cargo build --locked --release -p nexrelay
-cargo build --locked --release -p nexrelay-desktop
+cargo build --locked --release -p meldhop
+cargo build --locked --release -p meldhop-desktop
 ```
 
 When modifying Android native code or Kotlin UI:

@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory)][ipaddress]$WindowsAddress,
     [int]$Port = 46271,
-    [string]$Receiver = (Join-Path $PSScriptRoot '../target/debug/nexrelay.exe')
+    [string]$Receiver = (Join-Path $PSScriptRoot '../target/debug/meldhop.exe')
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
@@ -121,10 +121,10 @@ try {
     } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $record
     if (!$pass) { throw "Evidence did not meet the hotspot acceptance criteria. See $record." }
     Write-Output "Passed. Evidence saved to $record"
-    [void][Windows.Forms.MessageBox]::Show("Both SHA-256 hashes match. You can turn mobile data back on.","NexRelay transfer verified")
+    [void][Windows.Forms.MessageBox]::Show("Both SHA-256 hashes match. You can turn mobile data back on.","MeldHop transfer verified")
 } catch {
     $_.Exception.Message | Set-Content -LiteralPath (Join-Path $dir 'error.txt')
-    [void][Windows.Forms.MessageBox]::Show("The test stopped. Turn mobile data back on to continue. $($_.Exception.Message)","NexRelay test")
+    [void][Windows.Forms.MessageBox]::Show("The test stopped. Turn mobile data back on to continue. $($_.Exception.Message)","MeldHop test")
     throw
 } finally {
     if (!$process.HasExited) { $process.Kill(); $process.WaitForExit() }

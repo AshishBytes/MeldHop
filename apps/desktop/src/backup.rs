@@ -4,9 +4,9 @@ use crate::{
     storage::{self, SyncPair},
 };
 use anyhow::{Context, Result, bail, ensure};
-use nexrelay_protocol::{Peer, RemoteEntry, Share, sanitize_local_filename};
-use nexrelay_transfer::sha256_file_hex;
-use nexrelay_transfer::trusted::{self, Identity};
+use meldhop_protocol::{Peer, RemoteEntry, Share, sanitize_local_filename};
+use meldhop_transfer::sha256_file_hex;
+use meldhop_transfer::trusted::{self, Identity};
 use rusqlite::{Connection, params};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -22,7 +22,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const VERSIONS_DIR: &str = ".nexrelay-versions";
+const VERSIONS_DIR: &str = ".meldhop-versions";
+const LEGACY_VERSIONS_DIR: &str = ".nexrelay-versions";
 const TRASH_DIR: &str = ".trash";
 const MIN_FREE_MARGIN_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -72,10 +73,14 @@ impl SyncReport {
 
 pub fn default_backup_folder() -> PathBuf {
     if let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
-        let pics = profile.join("Pictures").join("NexRelay Sync");
-        return pics;
+        let modern = profile.join("Pictures").join("MeldHop Sync");
+        let legacy = profile.join("Pictures").join("NexRelay Sync");
+        if !modern.exists() && legacy.exists() {
+            return legacy;
+        }
+        return modern;
     }
-    PathBuf::from("NexRelay Sync")
+    PathBuf::from("MeldHop Sync")
 }
 
 fn child(dir: &Path, name: &str) -> Result<PathBuf> {
@@ -193,10 +198,13 @@ pub fn should_exclude(rel_path: &str, exclusions: &str) -> bool {
     let normalized = rel_path.replace('\\', "/");
     if normalized
         .split('/')
-        .any(|p| p.starts_with(".nexrelay-stage-"))
+        .any(|p| p.starts_with(".meldhop-stage-") || p.starts_with(".nexrelay-stage-"))
         || normalized == VERSIONS_DIR
         || normalized.starts_with(&format!("{VERSIONS_DIR}/"))
         || normalized.split('/').any(|seg| seg == VERSIONS_DIR)
+        || normalized == LEGACY_VERSIONS_DIR
+        || normalized.starts_with(&format!("{LEGACY_VERSIONS_DIR}/"))
+        || normalized.split('/').any(|seg| seg == LEGACY_VERSIONS_DIR)
     {
         return true;
     }
@@ -398,7 +406,7 @@ trait SyncPeerBackend: Send + Sync {
         &'a self,
         root_id: &'a str,
         folder_id: Option<&'a str>,
-    ) -> BoxFut<'a, Result<nexrelay_protocol::FolderListing>>;
+    ) -> BoxFut<'a, Result<meldhop_protocol::FolderListing>>;
 
     fn pull_file<'a>(
         &'a self,
@@ -456,7 +464,7 @@ impl SyncPeerBackend for QuicSyncBackend {
         &'a self,
         root_id: &'a str,
         folder_id: Option<&'a str>,
-    ) -> BoxFut<'a, Result<nexrelay_protocol::FolderListing>> {
+    ) -> BoxFut<'a, Result<meldhop_protocol::FolderListing>> {
         Box::pin(async move {
             let (listing, _) =
                 trusted::list_folder(&self.identity, &self.peer, root_id, folder_id, self.hint)
@@ -977,7 +985,7 @@ async fn run_sync_with_backend(
                 let dir = safe_dir(&parent)?;
                 ensure!(dir.starts_with(&target), "Outside sync root");
                 let stage = tempfile::Builder::new()
-                    .prefix(".nexrelay-stage-")
+                    .prefix(".meldhop-stage-")
                     .tempdir_in(&dir)?;
                 let incoming = stage.path().join("incoming");
                 let size = backend
@@ -1129,7 +1137,7 @@ async fn run_sync_with_backend(
 
 pub fn can_sync(
     pair: &SyncPair,
-    caps: &nexrelay_protocol::Features,
+    caps: &meldhop_protocol::Features,
     network: Option<&TransportKind>,
 ) -> bool {
     !pair.paused
@@ -1162,7 +1170,7 @@ async fn backup(
     }
     let db = std::sync::Mutex::new(storage::open_db(&base)?);
     let identity: Identity = storage::read_credential("identity")?.context("missing identity")?;
-    let caps: nexrelay_protocol::Features =
+    let caps: meldhop_protocol::Features =
         trusted::query(&identity, &peer, hint, &Share::Capabilities).await?;
     ensure!(
         can_sync(&pair, &caps, hint.map(classify_transport).as_ref()),
@@ -1245,7 +1253,7 @@ impl SyncPeerBackend for LocalMockBackend {
         &'a self,
         root_id: &'a str,
         folder_id: Option<&'a str>,
-    ) -> BoxFut<'a, Result<nexrelay_protocol::FolderListing>> {
+    ) -> BoxFut<'a, Result<meldhop_protocol::FolderListing>> {
         let root_id = root_id.to_string();
         let folder = folder_id.map(str::to_string);
         Box::pin(async move {
@@ -1275,7 +1283,7 @@ impl SyncPeerBackend for LocalMockBackend {
                 });
             }
             entries.sort_by(|a, b| a.name.cmp(&b.name));
-            Ok(nexrelay_protocol::FolderListing {
+            Ok(meldhop_protocol::FolderListing {
                 root_id,
                 folder_id: folder,
                 entries,
@@ -1470,7 +1478,7 @@ async fn equal_size_edits_conflicts_restart_and_permissions() -> Result<()> {
         true,
     )?;
     let mut pair = storage::list_sync_pairs(&conn)?.remove(0);
-    let mut caps = nexrelay_protocol::Features {
+    let mut caps = meldhop_protocol::Features {
         browse: true,
         sync_v2: true,
         sync_digest: true,

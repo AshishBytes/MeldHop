@@ -1,5 +1,5 @@
 [package]
-name = "nexrelay-protocol"
+name = "meldhop-protocol"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

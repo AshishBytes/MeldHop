@@ -1,7 +1,10 @@
-//! Developer-only W1–W4 render harness. Does not open installed credentials or start a listener.
+//! Developer-only W1–W6 visual render harness. Does not open installed credentials or start a listener.
 #[cfg(not(windows))]
 fn main() {}
 
+#[cfg(windows)]
+#[path = "../src/app/mod.rs"]
+mod app;
 #[cfg(windows)]
 #[path = "../src/backup.rs"]
 mod backup;
@@ -27,30 +30,39 @@ mod system;
 #[cfg(windows)]
 mod fixture {
     #![allow(dead_code)]
-    include!("../src/app.rs");
+    use std::sync::Arc;
+
+    use anyhow::Result;
+    use eframe::egui;
+    use meldhop_transfer::trusted::Identity;
+    use tokio::runtime::Runtime;
+
+    use crate::{app::*, storage};
 
     pub struct Capture {
         _root: tempfile::TempDir,
-        pub app: NexRelayApp,
+        pub app: MeldHopApp,
         page: usize,
         frame: usize,
     }
+
     impl Capture {
         pub fn new() -> Result<Self> {
             let dir = tempfile::tempdir()?;
             let peer = Identity::create("My Nord".into())?.peer;
-            let mut app = NexRelayApp::from_profile(
+            let mut app = MeldHopApp::from_profile(
                 Arc::new(Runtime::new()?),
                 dir.path().to_owned(),
                 Some(peer.clone()),
                 vec![peer],
                 None,
             )?;
+
             let shot = dir.path().join("Screenshot_20261210_1022.png");
-            let img = image::RgbaImage::from_fn(270, 600, |x, y| {
+            let img = image::RgbaImage::from_fn(270, 520, |x, y| {
                 if y < 56 {
                     image::Rgba([37, 99, 235, 255])
-                } else if !(24..=246).contains(&x) {
+                } else if !(20..=250).contains(&x) {
                     image::Rgba([241, 245, 249, 255])
                 } else {
                     image::Rgba([255, 255, 255, 255])
@@ -58,6 +70,10 @@ mod fixture {
             });
             img.save(&shot)?;
             let shot_len = std::fs::metadata(&shot)?.len() as i64;
+
+            let pdf_item = dir.path().join("Architecture_Notes_v2.pdf");
+            std::fs::File::create(&pdf_item)?.set_len(2_400_000)?;
+
             storage::insert_inbox_item(
                 &app.db,
                 "Review notes — Keep the annotated screenshots with the brief.",
@@ -66,7 +82,7 @@ mod fixture {
                 "text",
                 "received",
                 None,
-                "confirmed",
+                "delivered",
             )?;
             storage::insert_inbox_item(
                 &app.db,
@@ -76,7 +92,7 @@ mod fixture {
                 "text",
                 "received",
                 None,
-                "confirmed",
+                "delivered",
             )?;
             storage::insert_inbox_item(
                 &app.db,
@@ -86,42 +102,70 @@ mod fixture {
                 "file",
                 "received",
                 Some(shot_len),
-                "confirmed",
+                "delivered",
             )?;
+            storage::insert_inbox_item(
+                &app.db,
+                "Architecture_Notes_v2.pdf",
+                "My Nord",
+                Some(&pdf_item),
+                "file",
+                "sent",
+                Some(2_400_000),
+                "delivered",
+            )?;
+            storage::insert_inbox_item(
+                &app.db,
+                "Sent updated release checklist from Windows.",
+                "My Nord",
+                None,
+                "text",
+                "sent",
+                None,
+                "delivered",
+            )?;
+
             app.inbox_items = storage::list_inbox(&app.db)?;
-            let root = nexrelay_protocol::RemoteRoot {
+            let root = meldhop_protocol::RemoteRoot {
                 id: "screenshots".into(),
                 name: "DCIM/Screenshots (3 files)".into(),
                 writable: false,
             };
             app.phone_roots = vec![
                 root.clone(),
-                nexrelay_protocol::RemoteRoot {
+                meldhop_protocol::RemoteRoot {
                     id: "receipts".into(),
                     name: "Documents/Receipts (2 files)".into(),
-                    writable: false,
+                    writable: true,
                 },
             ];
             app.phone_current_root = Some(root);
-            app.phone_listing = Some(nexrelay_protocol::FolderListing {
+            app.phone_listing = Some(meldhop_protocol::FolderListing {
                 root_id: "screenshots".into(),
                 folder_id: None,
                 entries: vec![
-                    nexrelay_protocol::RemoteEntry {
+                    meldhop_protocol::RemoteEntry {
+                        id: "0".into(),
+                        name: "SharedAssets".into(),
+                        is_dir: true,
+                        size: 0,
+                        modified_ms: None,
+                    },
+                    meldhop_protocol::RemoteEntry {
                         id: "1".into(),
                         name: "Screenshot_20261210_1022.png".into(),
                         is_dir: false,
                         size: 1_600_000,
                         modified_ms: None,
                     },
-                    nexrelay_protocol::RemoteEntry {
+                    meldhop_protocol::RemoteEntry {
                         id: "2".into(),
                         name: "Screenshot_20261210_1014.png".into(),
                         is_dir: false,
                         size: 1_400_000,
                         modified_ms: None,
                     },
-                    nexrelay_protocol::RemoteEntry {
+                    meldhop_protocol::RemoteEntry {
                         id: "3".into(),
                         name: "Wireframe_Notes_03.png".into(),
                         is_dir: false,
@@ -140,26 +184,53 @@ mod fixture {
             })
         }
     }
+
     impl eframe::App for Capture {
         fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
             if !self.app.theme_applied {
                 configure_ui(ctx);
-                self.app.theme_applied = true;
+                self.app.mark_theme_applied();
             }
             if self.frame == 0 {
-                self.app.tab = match self.page {
-                    1 | 2 => NavTab::Workspace,
-                    3 => NavTab::Files,
-                    _ => NavTab::Devices,
-                };
-                if self.page == 2 {
-                    let pdf = self._root.path().join("Project_Brief_v2.pdf");
-                    std::fs::File::create(&pdf)
-                        .unwrap()
-                        .set_len(2400000)
-                        .unwrap();
-                    self.app.queue_paths(&[pdf]);
-                    self.app.compose_text = "Here’s the latest project brief.".into();
+                match self.page {
+                    1 => {
+                        self.app.apply_theme(ctx, ThemeMode::Light);
+                        self.app.tab = NavTab::Workspace;
+                        self.app.staged_files.clear();
+                        self.app.compose_text.clear();
+                    }
+                    2 => {
+                        self.app.apply_theme(ctx, ThemeMode::Dark);
+                        self.app.tab = NavTab::Workspace;
+                        let pdf = self._root.path().join("Project_Brief_v2.pdf");
+                        std::fs::File::create(&pdf)
+                            .unwrap()
+                            .set_len(2_400_000)
+                            .unwrap();
+                        self.app.staged_files.clear();
+                        self.app.queue_paths(&[pdf]);
+                        self.app.compose_text = "Here’s the latest project brief.".into();
+                    }
+                    3 => {
+                        self.app.apply_theme(ctx, ThemeMode::Light);
+                        self.app.staged_files.clear();
+                        self.app.compose_text.clear();
+                        self.app.tab = NavTab::Files;
+                        self.app.files_tab = FilesSubTab::PairedDevice;
+                        self.app.file_grid = true;
+                    }
+                    4 => {
+                        self.app.apply_theme(ctx, ThemeMode::Light);
+                        self.app.tab = NavTab::Remote;
+                    }
+                    5 => {
+                        self.app.apply_theme(ctx, ThemeMode::Light);
+                        self.app.tab = NavTab::Devices;
+                    }
+                    _ => {
+                        self.app.apply_theme(ctx, ThemeMode::Dark);
+                        self.app.tab = NavTab::Settings;
+                    }
                 }
             }
             self.app.render_panels(ctx);
@@ -189,13 +260,14 @@ mod fixture {
                 self.frame = 0;
                 self.page += 1;
             }
-            if self.page > 4 || self.frame > 120 {
+            if self.page > 6 || self.frame > 120 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             ctx.request_repaint();
         }
     }
 }
+
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all("target/visual-fixtures")?;
@@ -205,10 +277,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..Default::default()
     };
     eframe::run_native(
-        "NexRelay visual fixtures - synthetic data",
+        "MeldHop visual fixtures - synthetic data",
         options,
         Box::new(move |cc| {
-            fixture::configure_ui(&cc.egui_ctx);
+            crate::app::configure_ui(&cc.egui_ctx);
             let mut app = app;
             app.app.mark_theme_applied();
             Ok(Box::new(app))

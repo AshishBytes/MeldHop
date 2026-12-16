@@ -1,6 +1,6 @@
 //! Windows resumable HTTPS download manager with Range/ETag/SHA-256 checkpoint verification.
 use anyhow::{Context, Result, bail, ensure};
-use nexrelay_protocol::{Share, sanitize_local_filename, strong_etag};
+use meldhop_protocol::{Share, sanitize_local_filename, strong_etag};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::c_void,
@@ -11,7 +11,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-const MAX_DOWNLOAD_BYTES: u64 = nexrelay_protocol::STREAM_LIMIT;
+const MAX_DOWNLOAD_BYTES: u64 = meldhop_protocol::STREAM_LIMIT;
 const CHUNK_SIZE: usize = 64 * 1024;
 
 type Hinternet = *mut c_void;
@@ -220,7 +220,7 @@ pub fn checkpoint_info(dir: &Path) -> Option<(u64, Option<u64>, String, bool)> {
     let state_path = dir.join("validator.json");
     let state: CheckpointState = serde_json::from_slice(&fs::read(&state_path).ok()?).ok()?;
     let bytes = fs::metadata(&partial).ok()?.len();
-    let actual_sha = nexrelay_transfer::sha256_file_hex(&partial).ok()?;
+    let actual_sha = meldhop_transfer::sha256_file_hex(&partial).ok()?;
     let valid =
         actual_sha == state.sha256_hex && strong_etag(&state.validator) && bytes < state.total;
     Some((bytes, Some(state.total), state.sha256_hex, valid))
@@ -267,7 +267,7 @@ pub fn import_partial(
     let path = stage.path().join("content.part");
     ensure!(
         fs::metadata(&path)?.len() == *bytes_done
-            && nexrelay_transfer::sha256_file_hex(&path)? == *sha256_hex,
+            && meldhop_transfer::sha256_file_hex(&path)? == *sha256_hex,
         "Invalid download prefix"
     );
     let state = CheckpointState {
@@ -500,7 +500,7 @@ pub(crate) fn run_download_internal(
                 ));
             }
         };
-        let actual_sha = nexrelay_transfer::sha256_file_hex(&partial)?;
+        let actual_sha = meldhop_transfer::sha256_file_hex(&partial)?;
         if state.url != url.trim()
             || !strong_etag(&state.validator)
             || offset >= state.total
@@ -523,7 +523,7 @@ pub(crate) fn run_download_internal(
     } else {
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
     };
-    let agent_w = to_wide("NexRelay/0.2");
+    let agent_w = to_wide("MeldHop/0.2");
     let session = WinHttpHandle::new(
         unsafe { WinHttpOpen(agent_w.as_ptr(), access_type, ptr::null(), ptr::null(), 0) },
         "WinHttpOpen",
@@ -689,7 +689,7 @@ pub(crate) fn run_download_internal(
     out.sync_all()?;
     drop(out);
 
-    let partial_sha = nexrelay_transfer::sha256_file_hex(&partial)?;
+    let partial_sha = meldhop_transfer::sha256_file_hex(&partial)?;
     if done < total {
         let state = CheckpointState {
             url: url.trim().to_string(),
@@ -777,7 +777,7 @@ mod tests {
             bytes_done: 3,
             total_bytes: 8,
             validator: "\"v1\"".into(),
-            sha256_hex: nexrelay_transfer::sha256_hex(b"abc"),
+            sha256_hex: meldhop_transfer::sha256_hex(b"abc"),
         };
         let stage = tempfile::tempdir_in(root)?;
         let part = stage.path().join("content.part");
@@ -959,7 +959,7 @@ mod tests {
             } => {
                 assert_eq!(total as usize, payload_v1.len());
                 assert_eq!(fs::read(&file)?, payload_v1);
-                assert_eq!(sha256_hex, nexrelay_transfer::sha256_hex(&payload_v1));
+                assert_eq!(sha256_hex, meldhop_transfer::sha256_hex(&payload_v1));
             }
             other => panic!("Expected completed download, got {other:?}"),
         }

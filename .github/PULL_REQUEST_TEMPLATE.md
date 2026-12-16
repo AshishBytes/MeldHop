@@ -17,7 +17,7 @@ Closes #
 - [ ] `cargo fmt --all -- --check` passes
 - [ ] `cargo clippy --workspace --all-targets --locked -- -D warnings` passes
 - [ ] `cargo test --workspace --locked` passes
-- [ ] Windows release binaries build (`cargo build --locked --release -p nexrelay -p nexrelay-desktop`)
+- [ ] Windows release binaries build (`cargo build --locked --release -p meldhop -p meldhop-desktop`)
 - [ ] Android debug APK builds (`gradle -p apps/android :app:assembleDebug`) when native, protocol, or Android code changed
 
 ## Security & Boundary Checks

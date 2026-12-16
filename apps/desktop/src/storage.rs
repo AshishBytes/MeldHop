@@ -5,8 +5,8 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use nexrelay_protocol::{Peer, sanitize_local_filename};
-use nexrelay_transfer::trusted::peer_id;
+use meldhop_protocol::{Peer, sanitize_local_filename};
+use meldhop_transfer::trusted::peer_id;
 
 pub fn profile_dir(base: &Path, peer: &Peer) -> Result<PathBuf> {
     let id = peer_id(peer);
@@ -154,14 +154,29 @@ pub fn remember_ip(peer: &Peer, ip: std::net::Ipv4Addr) {
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+pub const CREDENTIAL_SERVICE: &str = "MeldHop";
+pub const LEGACY_CREDENTIAL_SERVICE: &str = "NexRelay";
+
 pub fn credential(name: &str) -> Result<keyring::Entry> {
-    Ok(keyring::Entry::new("NexRelay", name)?)
+    Ok(keyring::Entry::new(CREDENTIAL_SERVICE, name)?)
+}
+
+fn legacy_credential(name: &str) -> Result<keyring::Entry> {
+    Ok(keyring::Entry::new(LEGACY_CREDENTIAL_SERVICE, name)?)
 }
 
 pub fn read_credential<T: serde::de::DeserializeOwned>(name: &str) -> Result<Option<T>> {
     match credential(name)?.get_secret() {
         Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
-        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(keyring::Error::NoEntry) => match legacy_credential(name)?.get_secret() {
+            Ok(bytes) => {
+                let parsed: T = serde_json::from_slice(&bytes)?;
+                let _ = credential(name).and_then(|entry| Ok(entry.set_secret(&bytes)?));
+                Ok(Some(parsed))
+            }
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(error) => Err(error.into()),
+        },
         Err(error) => Err(error.into()),
     }
 }
@@ -173,6 +188,10 @@ pub fn save_credential(name: &str, value: &impl serde::Serialize) -> Result<()> 
 
 pub fn delete_credential(name: &str) -> Result<()> {
     match credential(name)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => {}
+        Err(error) => return Err(error.into()),
+    }
+    match legacy_credential(name)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(error) => Err(error.into()),
     }
@@ -350,21 +369,54 @@ pub struct DownloadHandoffEntry {
 }
 
 /// Resolves the storage root for `inbox.sqlite3`, settings, and received files.
-/// Uses `<exe_dir>/data` when `<exe_dir>/portable.txt` exists; otherwise `<local_app_data>/NexRelay`.
+/// Uses `<exe_dir>/data` when `<exe_dir>/portable.txt` exists; otherwise `<local_app_data>/MeldHop`.
 pub fn resolve_app_root(exe_dir: Option<&Path>, local_app_data: Option<&Path>) -> Result<PathBuf> {
     if let Some(dir) = exe_dir.filter(|dir| dir.join("portable.txt").is_file()) {
         return Ok(dir.join("data"));
     }
     let local = local_app_data.context("missing LOCALAPPDATA")?;
-    Ok(local.join("NexRelay"))
+    Ok(local.join("MeldHop"))
+}
+
+fn copy_dir_missing(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let target = dst.join(&name);
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            copy_dir_missing(&entry.path(), &target)?;
+        } else if file_type.is_file() && !target.exists() {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Idempotently copies existing NexRelay user database, trusted device storage,
+/// and received files into `<local_app_data>/MeldHop` when `MeldHop/inbox.sqlite3`
+/// does not exist yet.
+pub fn migrate_legacy_root(legacy_dir: &Path, new_dir: &Path) -> Result<bool> {
+    if !legacy_dir.join("inbox.sqlite3").is_file() || new_dir.join("inbox.sqlite3").exists() {
+        return Ok(false);
+    }
+    copy_dir_missing(legacy_dir, new_dir)?;
+    Ok(true)
 }
 
 pub fn app_root() -> Result<PathBuf> {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let portable = exe_dir
+        .as_deref()
+        .is_some_and(|dir| dir.join("portable.txt").is_file());
     let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     let root = resolve_app_root(exe_dir.as_deref(), local_app_data.as_deref())?;
+    if !portable && let Some(local) = local_app_data.as_deref() {
+        let _ = migrate_legacy_root(&local.join("NexRelay"), &root);
+    }
     fs::create_dir_all(root.join("files"))?;
     Ok(root)
 }
@@ -584,7 +636,7 @@ pub fn inbox_msg_id(db: &Connection, id: i64) -> Result<Option<String>> {
 pub fn list_backfill_messages(
     db: &Connection,
     limit: u32,
-) -> Result<Vec<nexrelay_protocol::SyncMessage>> {
+) -> Result<Vec<meldhop_protocol::SyncMessage>> {
     let mut stmt = db.prepare(
         "SELECT COALESCE(msg_id, 'row-' || id), kind, direction, title, size_bytes, CAST(strftime('%s', arrived) AS INTEGER)
          FROM inbox
@@ -592,7 +644,7 @@ pub fn list_backfill_messages(
          ORDER BY id DESC LIMIT ?1",
     )?;
     let rows = stmt.query_map([limit.clamp(1, 200)], |r| {
-        Ok(nexrelay_protocol::SyncMessage {
+        Ok(meldhop_protocol::SyncMessage {
             msg_id: r.get(0)?,
             kind: r.get(1)?,
             direction: r.get(2)?,
@@ -607,7 +659,7 @@ pub fn list_backfill_messages(
 pub fn merge_backfill_messages(
     db: &Connection,
     peer_name: &str,
-    msgs: &[nexrelay_protocol::SyncMessage],
+    msgs: &[meldhop_protocol::SyncMessage],
 ) -> Result<usize> {
     let mut inserted = 0usize;
     let tx = db.unchecked_transaction()?;
@@ -1060,17 +1112,17 @@ mod tests {
         let exe_dir = tempfile::tempdir().unwrap();
         let local_app_data = tempfile::tempdir().unwrap();
 
-        // Standard mode uses LOCALAPPDATA\NexRelay when portable.txt is absent.
+        // Standard mode uses LOCALAPPDATA\MeldHop when portable.txt is absent.
         assert_eq!(
             resolve_app_root(Some(exe_dir.path()), Some(local_app_data.path())).unwrap(),
-            local_app_data.path().join("NexRelay")
+            local_app_data.path().join("MeldHop")
         );
 
         // A directory named portable.txt must not trigger portable mode.
         fs::create_dir(exe_dir.path().join("portable.txt")).unwrap();
         assert_eq!(
             resolve_app_root(Some(exe_dir.path()), Some(local_app_data.path())).unwrap(),
-            local_app_data.path().join("NexRelay")
+            local_app_data.path().join("MeldHop")
         );
         fs::remove_dir(exe_dir.path().join("portable.txt")).unwrap();
 
@@ -1087,6 +1139,40 @@ mod tests {
 
         // Without portable.txt and without LOCALAPPDATA, resolution fails cleanly.
         assert!(resolve_app_root(None, None).is_err());
+    }
+
+    #[test]
+    fn migrate_legacy_root_copies_database_files_idempotently() {
+        let tmp = tempfile::tempdir().unwrap();
+        let legacy = tmp.path().join("NexRelay");
+        let modern = tmp.path().join("MeldHop");
+        fs::create_dir_all(legacy.join("files")).unwrap();
+        fs::create_dir_all(legacy.join("devices/peer1/files")).unwrap();
+        fs::write(legacy.join("inbox.sqlite3"), b"sqlite-legacy").unwrap();
+        fs::write(legacy.join("files/photo.png"), b"png-bytes").unwrap();
+        fs::write(legacy.join("devices/peer1/files/doc.pdf"), b"pdf-bytes").unwrap();
+
+        assert!(migrate_legacy_root(&legacy, &modern).unwrap());
+        assert_eq!(
+            fs::read(modern.join("inbox.sqlite3")).unwrap(),
+            b"sqlite-legacy"
+        );
+        assert_eq!(
+            fs::read(modern.join("files/photo.png")).unwrap(),
+            b"png-bytes"
+        );
+        assert_eq!(
+            fs::read(modern.join("devices/peer1/files/doc.pdf")).unwrap(),
+            b"pdf-bytes"
+        );
+
+        // Second run is idempotent and preserves edits in MeldHop without overwriting.
+        fs::write(modern.join("inbox.sqlite3"), b"sqlite-updated").unwrap();
+        assert!(!migrate_legacy_root(&legacy, &modern).unwrap());
+        assert_eq!(
+            fs::read(modern.join("inbox.sqlite3")).unwrap(),
+            b"sqlite-updated"
+        );
     }
 }
 
@@ -1109,8 +1195,8 @@ pub fn mark_item(db: &Connection, id: i64, pin: bool, save: bool, hide: bool) ->
 #[test]
 fn histories_and_flags_are_scoped_by_certificate() -> Result<()> {
     let tmp = tempfile::tempdir()?;
-    let a = nexrelay_transfer::trusted::Identity::create("Same name".into())?.peer;
-    let b = nexrelay_transfer::trusted::Identity::create("Same name".into())?.peer;
+    let a = meldhop_transfer::trusted::Identity::create("Same name".into())?.peer;
+    let b = meldhop_transfer::trusted::Identity::create("Same name".into())?.peer;
     let legacy = open_db(tmp.path())?;
     let id = insert_inbox_item(
         &legacy,
@@ -1181,8 +1267,8 @@ fn clip_expiry_and_pin() -> Result<()> {
 #[test]
 fn two_peer_permissions_and_forget_isolation() -> Result<()> {
     let tmp = tempfile::tempdir()?;
-    let a = nexrelay_transfer::trusted::Identity::create("Pixel".into())?.peer;
-    let b = nexrelay_transfer::trusted::Identity::create("Nord".into())?.peer;
+    let a = meldhop_transfer::trusted::Identity::create("Pixel".into())?.peer;
+    let b = meldhop_transfer::trusted::Identity::create("Nord".into())?.peer;
     let catalog = open_db(tmp.path())?;
     insert_inbox_item(
         &catalog,

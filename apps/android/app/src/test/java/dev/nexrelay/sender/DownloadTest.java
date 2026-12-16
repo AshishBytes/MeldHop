@@ -25,7 +25,7 @@ public class DownloadTest {
     }
     public static void main(String[] args) throws Exception {
         new java.util.Random(4).nextBytes(content);
-        File dir=Files.createTempDirectory("nexrelay-http").toFile();
+        File dir=Files.createTempDirectory("meldhop-http").toFile();
         URL url=new URL(null,"https://example.invalid/file",new URLStreamHandler(){
             protected URLConnection openConnection(URL u){return new Response(u);}
         });

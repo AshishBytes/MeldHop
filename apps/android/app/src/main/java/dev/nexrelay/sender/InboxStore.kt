@@ -11,7 +11,37 @@ import java.io.File
 import java.util.UUID
 
 class InboxStore(private val context: Context, val scope: String = "") :
-    SQLiteOpenHelper(context, "nexrelay$scope.sqlite3", null, 4) {
+    SQLiteOpenHelper(context, resolveDatabaseName(context, scope), null, 4) {
+
+    companion object {
+        internal fun migrateDatabaseFiles(legacyDb: File, targetDb: File): Boolean {
+            if (!legacyDb.exists() || targetDb.exists()) {
+                return false
+            }
+            targetDb.parentFile?.mkdirs()
+            for (suffix in listOf("", "-wal", "-shm", "-journal")) {
+                val src = File("${legacyDb.absolutePath}$suffix")
+                val dst = File("${targetDb.absolutePath}$suffix")
+                if (src.exists() && !dst.exists()) {
+                    src.copyTo(dst, overwrite = false)
+                }
+            }
+            return true
+        }
+
+        internal fun resolveDatabaseName(context: Context, scope: String): String {
+            val targetName = "meldhop$scope.sqlite3"
+            val legacyName = "nexrelay$scope.sqlite3"
+            try {
+                migrateDatabaseFiles(
+                    context.getDatabasePath(legacyName),
+                    context.getDatabasePath(targetName)
+                )
+            } catch (_: Exception) {
+            }
+            return targetName
+        }
+    }
 
     data class InboxItem(
         val id: Long,
@@ -28,6 +58,7 @@ class InboxStore(private val context: Context, val scope: String = "") :
         val category: String
             get() {
                 if (kind == "clipboard") return "Clipboard"
+                if (kind == "download") return "Link"
                 if (filePath != null || kind == "file") {
                     val lower = title.lowercase()
                     val ext = lower.substringAfterLast('.', "")
@@ -460,18 +491,18 @@ class InboxStore(private val context: Context, val scope: String = "") :
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, displayName)
                 put(MediaStore.Downloads.MIME_TYPE, mimeType)
-                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/NexRelay")
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/MeldHop")
             }
             val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: throw IllegalStateException("Could not create entry in Downloads.")
             context.contentResolver.openOutputStream(uri)?.use { out ->
                 source.inputStream().use { it.copyTo(out) }
             } ?: throw IllegalStateException("Could not write to Downloads.")
-            return "Saved to Downloads/NexRelay/$displayName"
+            return "Saved to Downloads/MeldHop/$displayName"
         } else {
             @Suppress("DEPRECATION")
             val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            val targetDir = File(downloads, "NexRelay").apply { mkdirs() }
+            val targetDir = File(downloads, "MeldHop").apply { mkdirs() }
             var candidate = File(targetDir, displayName)
             if (candidate.exists()) {
                 candidate = File(targetDir, "${System.currentTimeMillis()}-$displayName")

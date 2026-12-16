@@ -11,5 +11,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = 'NexRelaySender'
+rootProject.name = 'MeldHop'
 include ':app'

@@ -10,7 +10,8 @@ use std::{
 };
 
 pub const STARTUP_RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-pub const STARTUP_VALUE_NAME: &str = "NexRelay";
+pub const STARTUP_VALUE_NAME: &str = "MeldHop";
+pub const LEGACY_STARTUP_VALUE_NAME: &str = "NexRelay";
 
 type Handle = *mut c_void;
 type Hwnd = Handle;
@@ -208,6 +209,16 @@ unsafe extern "system" {
     fn SetForegroundWindow(h_wnd: Hwnd) -> Bool;
     fn GetCursorPos(lp_point: *mut Point) -> Bool;
     fn LoadIconW(h_instance: Handle, lp_icon_name: *const u16) -> Hicon;
+    fn CreateIconFromResourceEx(
+        presbits: *const u8,
+        dw_res_size: Dword,
+        f_icon: Bool,
+        dw_ver: Dword,
+        cx_desired: i32,
+        cy_desired: i32,
+        flags: Uint,
+    ) -> Hicon;
+    fn DestroyIcon(h_icon: Hicon) -> Bool;
 }
 
 #[link(name = "shell32")]
@@ -230,13 +241,128 @@ impl Drop for RegKeyGuard {
     }
 }
 
+fn load_embedded_tray_icon() -> Option<Hicon> {
+    const ICO: &[u8] = include_bytes!("../../../assets/meldhop.ico");
+    if ICO.len() < 6 {
+        return None;
+    }
+    let count = u16::from_le_bytes([ICO[4], ICO[5]]) as usize;
+    let mut best: Option<&[u8]> = None;
+    let mut best_score = i32::MAX;
+    for i in 0..count {
+        let dir_off = 6 + i * 16;
+        if dir_off + 16 > ICO.len() {
+            break;
+        }
+        let width = match ICO[dir_off] {
+            0 => 256i32,
+            w => i32::from(w),
+        };
+        let bytes_len = u32::from_le_bytes([
+            ICO[dir_off + 8],
+            ICO[dir_off + 9],
+            ICO[dir_off + 10],
+            ICO[dir_off + 11],
+        ]) as usize;
+        let img_off = u32::from_le_bytes([
+            ICO[dir_off + 12],
+            ICO[dir_off + 13],
+            ICO[dir_off + 14],
+            ICO[dir_off + 15],
+        ]) as usize;
+        if img_off
+            .checked_add(bytes_len)
+            .is_some_and(|end| end <= ICO.len())
+        {
+            let score = (width - 32).abs();
+            if score < best_score {
+                best_score = score;
+                best = Some(&ICO[img_off..img_off + bytes_len]);
+            }
+        }
+    }
+    let slice = best?;
+    let icon = unsafe {
+        CreateIconFromResourceEx(
+            slice.as_ptr(),
+            slice.len() as Dword,
+            1,
+            0x0003_0000,
+            32,
+            32,
+            0,
+        )
+    };
+    if icon.is_null() { None } else { Some(icon) }
+}
+
 pub fn is_startup_enabled() -> bool {
     is_startup_enabled_at(STARTUP_RUN_SUBKEY, STARTUP_VALUE_NAME)
+        || is_startup_enabled_at(STARTUP_RUN_SUBKEY, LEGACY_STARTUP_VALUE_NAME)
 }
 
 pub fn set_startup_enabled(enabled: bool) -> Result<()> {
     let exe = std::env::current_exe()?;
-    set_startup_enabled_at(STARTUP_RUN_SUBKEY, STARTUP_VALUE_NAME, &exe, enabled)
+    set_startup_enabled_at(STARTUP_RUN_SUBKEY, STARTUP_VALUE_NAME, &exe, enabled)?;
+    // Clean up legacy NexRelay autorun entry when saving under MeldHop.
+    let _ = delete_startup_value_at(STARTUP_RUN_SUBKEY, LEGACY_STARTUP_VALUE_NAME);
+    Ok(())
+}
+
+fn delete_startup_value_at(subkey: &str, value_name: &str) -> Result<()> {
+    let sub_w = to_wide(subkey);
+    let val_w = to_wide(value_name);
+    let mut key: Hkey = ptr::null_mut();
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            sub_w.as_ptr(),
+            0,
+            KEY_WRITE | KEY_SET_VALUE,
+            &raw mut key,
+        )
+    };
+    if status != ERROR_SUCCESS || key.is_null() {
+        return Ok(());
+    }
+    let _guard = RegKeyGuard(key);
+    let _ = unsafe { RegDeleteValueW(key, val_w.as_ptr()) };
+    Ok(())
+}
+
+/// Reads the Windows 11 Personalize setting (`AppsUseLightTheme`) to support Follow System theme.
+pub fn system_prefers_dark() -> bool {
+    const REG_DWORD: Dword = 4;
+    let sub_w = to_wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let val_w = to_wide("AppsUseLightTheme");
+    let mut key: Hkey = ptr::null_mut();
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            sub_w.as_ptr(),
+            0,
+            KEY_READ | KEY_QUERY_VALUE,
+            &raw mut key,
+        )
+    };
+    if status != ERROR_SUCCESS || key.is_null() {
+        return false;
+    }
+    let _guard = RegKeyGuard(key);
+    let mut ty: Dword = 0;
+    let mut data = [0u8; 4];
+    let mut len: Dword = 4;
+    let q = unsafe {
+        RegQueryValueExW(
+            key,
+            val_w.as_ptr(),
+            ptr::null_mut(),
+            &raw mut ty,
+            data.as_mut_ptr(),
+            &raw mut len,
+        )
+    };
+    q == ERROR_SUCCESS && ty == REG_DWORD && len == 4 && u32::from_le_bytes(data) == 0
 }
 
 pub fn is_startup_enabled_at(subkey: &str, value_name: &str) -> bool {
@@ -382,9 +508,9 @@ unsafe extern "system" fn tray_wnd_proc(
                 unsafe {
                     let menu = CreatePopupMenu();
                     if !menu.is_null() {
-                        let show_w = to_wide("Show NexRelay");
+                        let show_w = to_wide("Show MeldHop");
                         let pause_w = to_wide("Pause / Resume syncing");
-                        let quit_w = to_wide("Quit NexRelay");
+                        let quit_w = to_wide("Quit MeldHop");
                         let _ = AppendMenuW(menu, MF_STRING, CMD_SHOW, show_w.as_ptr());
                         let _ = AppendMenuW(menu, MF_STRING, CMD_PAUSE_SYNC, pause_w.as_ptr());
                         let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, quit_w.as_ptr());
@@ -442,7 +568,7 @@ impl TrayController {
 
         let thread = thread::spawn(move || unsafe {
             let h_instance = GetModuleHandleW(ptr::null());
-            let class_name = to_wide("NexRelayTrayWindowClass");
+            let class_name = to_wide("MeldHopTrayWindowClass");
             let wc = WndClassW {
                 style: 0,
                 lpfn_wnd_proc: Some(tray_wnd_proc),
@@ -456,7 +582,7 @@ impl TrayController {
                 lpsz_class_name: class_name.as_ptr(),
             };
             let _ = RegisterClassW(&raw const wc);
-            let title_w = to_wide("NexRelayTray");
+            let title_w = to_wide("MeldHopTray");
             let hwnd = CreateWindowExW(
                 0,
                 class_name.as_ptr(),
@@ -483,13 +609,14 @@ impl TrayController {
             let boxed = Box::new(TrayState { tx: tx_clone, ctx });
             SetWindowLongPtrW(hwnd, -21, Box::into_raw(boxed) as isize);
 
+            let custom_icon = load_embedded_tray_icon();
             let mut nid = NotifyIconDataW {
                 cb_size: std::mem::size_of::<NotifyIconDataW>() as Dword,
                 h_wnd: hwnd,
                 u_id: 1,
                 u_flags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
                 u_callback_message: WM_TRAY_CALLBACK,
-                h_icon: LoadIconW(ptr::null_mut(), IDI_APPLICATION),
+                h_icon: custom_icon.unwrap_or_else(|| LoadIconW(ptr::null_mut(), IDI_APPLICATION)),
                 sz_tip: [0; 128],
                 dw_state: 0,
                 dw_state_mask: 0,
@@ -500,7 +627,7 @@ impl TrayController {
                 guid_item: Guid::default(),
                 h_balloon_icon: ptr::null_mut(),
             };
-            let tip = to_wide("NexRelay — Local Workspace");
+            let tip = to_wide("MeldHop — Your devices. One workspace.");
             let copy_len = tip.len().min(nid.sz_tip.len());
             nid.sz_tip[..copy_len].copy_from_slice(&tip[..copy_len]);
             let _ = Shell_NotifyIconW(NIM_ADD, &raw mut nid);
@@ -520,6 +647,9 @@ impl TrayController {
                 DispatchMessageW(&raw const msg);
             }
             let _ = Shell_NotifyIconW(NIM_DELETE, &raw mut nid);
+            if let Some(icon) = custom_icon {
+                let _ = DestroyIcon(icon);
+            }
             let _ = UnregisterClassW(class_name.as_ptr(), h_instance);
         });
 
@@ -557,9 +687,9 @@ mod tests {
 
     #[test]
     fn startup_registry_roundtrip_in_isolated_key() -> Result<()> {
-        let subkey = format!(r"Software\NexRelayTest_{}", std::process::id());
-        let val_name = "NexRelayUnit";
-        let exe = Path::new(r"C:\Program Files\NexRelay\nexrelay-desktop.exe");
+        let subkey = format!(r"Software\MeldHopTest_{}", std::process::id());
+        let val_name = "MeldHopUnit";
+        let exe = Path::new(r"C:\Program Files\MeldHop\meldhop-desktop.exe");
 
         assert!(!is_startup_enabled_at(&subkey, val_name));
         set_startup_enabled_at(&subkey, val_name, exe, true)?;

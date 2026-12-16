@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use nexrelay_protocol::{FolderListing, RemoteEntry, RemoteRoot, sanitize_local_filename};
+use meldhop_protocol::{FolderListing, RemoteEntry, RemoteRoot, sanitize_local_filename};
 use rusqlite::{Connection, params};
 
 fn regular(path: &Path) -> Result<fs::Metadata> {
@@ -456,6 +456,39 @@ mod tests {
         delete_entry(&db, &r.id, &renamed.id)?;
         delete_entry(&db, &r.id, &sub.id)?;
         assert!(resolve(&db, &r.id, Some(&sub.id)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn approved_root_file_digest_verifies_sha256() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = crate::storage::open_db(tmp.path())?;
+        let dir = tmp.path().join("SyncDocs");
+        let sub = dir.join("Nested");
+        fs::create_dir_all(&sub)?;
+        let file = sub.join("report.bin");
+        fs::write(&file, b"meldhop-sync-payload")?;
+        grant(&db, &dir)?;
+
+        let root_id = &roots(&db)?[0].id;
+        let top = list(&db, root_id, None)?;
+        let nested_id = &top.entries.iter().find(|e| e.name == "Nested").unwrap().id;
+        let child_list = list(&db, root_id, Some(nested_id))?;
+        let file_id = &child_list
+            .entries
+            .iter()
+            .find(|e| e.name == "report.bin")
+            .unwrap()
+            .id;
+
+        let resolved = resolve(&db, root_id, Some(file_id))?;
+        assert!(resolved.is_file());
+        assert_eq!(
+            meldhop_transfer::sha256_file_hex(&resolved)?,
+            meldhop_transfer::sha256_hex(b"meldhop-sync-payload")
+        );
+        // Folder token resolves to a directory, which Share::FileDigest rejects cleanly.
+        assert!(!resolve(&db, root_id, Some(nested_id))?.is_file());
         Ok(())
     }
 }

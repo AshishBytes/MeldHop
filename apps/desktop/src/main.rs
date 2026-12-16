@@ -23,15 +23,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .worker_threads(2)
         .enable_all()
         .build()?;
+    let icon = load_app_icon();
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([740.0, 500.0]),
+            .with_min_inner_size([740.0, 500.0])
+            .with_icon(icon),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
     eframe::run_native(
-        "NexRelay Desktop   ·   Local workspace",
+        "MeldHop — Your devices. One workspace.",
         options,
         Box::new(move |cc| {
             app::configure_ui(&cc.egui_ctx);
@@ -41,7 +43,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn load_app_icon() -> eframe::egui::IconData {
+    let bytes = include_bytes!("../../../assets/meldhop-256.png");
+    if let Ok(img) = image::load_from_memory(bytes) {
+        let rgba = img.to_rgba8();
+        let (width, height) = rgba.dimensions();
+        return eframe::egui::IconData {
+            rgba: rgba.into_raw(),
+            width,
+            height,
+        };
+    }
+    eframe::egui::IconData::default()
+}
+
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("NexRelay Desktop is available on Windows.");
+    eprintln!("MeldHop Desktop is available on Windows.");
 }

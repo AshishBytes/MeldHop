@@ -1,0 +1,1763 @@
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NavTab {
+    Workspace,
+    Files,
+    Remote,
+    Devices,
+    Settings,
+}
+
+impl NavTab {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Workspace => "Workspace",
+            Self::Files => "Files",
+            Self::Remote => "Remote",
+            Self::Devices => "Devices",
+            Self::Settings => "Settings",
+        }
+    }
+
+    pub fn icon(self) -> theme::IconKind {
+        match self {
+            Self::Workspace => theme::IconKind::Workspace,
+            Self::Files => theme::IconKind::Files,
+            Self::Remote => theme::IconKind::Remote,
+            Self::Devices => theme::IconKind::Devices,
+            Self::Settings => theme::IconKind::Settings,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WorkspaceSubView {
+    Chat,
+    Clipboard,
+    History,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FilesSubTab {
+    PairedDevice,
+    ThisDevice,
+    SharedFolders,
+    FolderSync,
+    Downloads,
+    Favorites,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FileSort {
+    Name,
+    Size,
+    Date,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FileBrowseFilter {
+    All,
+    Folders,
+    Images,
+    Docs,
+    Videos,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum InboxFilter {
+    All,
+    Files,
+    Screenshots,
+    Photos,
+    Videos,
+    Documents,
+    NotesAndLinks,
+    Clipboard,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DirectionFilter {
+    All,
+    Received,
+    Sent,
+}
+
+#[derive(Clone)]
+pub enum RetryPayload {
+    File {
+        name: String,
+        path: PathBuf,
+        size: u64,
+    },
+    Text {
+        text: String,
+    },
+    Clipboard {
+        text: String,
+    },
+    ClipboardImage {
+        name: String,
+        path: PathBuf,
+        sha256_hex: String,
+    },
+    DownloadHandoff {
+        url: String,
+        filename: Option<String>,
+        bytes_done: u64,
+        total_bytes: Option<u64>,
+        resumable: bool,
+    },
+}
+
+#[derive(Clone)]
+pub enum ClipboardModalDraft {
+    Text(String),
+    Image {
+        path: PathBuf,
+        name: String,
+        width: u32,
+        height: u32,
+        size: u64,
+        sha256_hex: String,
+        rgba_hash: [u8; 32],
+    },
+}
+
+pub struct ActiveTransfer {
+    pub id: u64,
+    pub label: String,
+    pub transferred: u64,
+    pub total: u64,
+    pub cancel: Arc<AtomicBool>,
+}
+
+pub struct InFlightItem {
+    pub transfer_id: u64,
+    pub transferred: u64,
+    pub total: u64,
+    pub cancel: Arc<AtomicBool>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum CopyFeedbackTarget {
+    Timeline(i64),
+    Clipboard(usize),
+    Download(usize),
+}
+
+#[derive(Clone)]
+pub struct SyncFolderStats {
+    pub files: usize,
+    pub bytes: u64,
+}
+
+pub struct PreviewModal {
+    pub title: String,
+    pub path: PathBuf,
+    pub size_bytes: Option<i64>,
+    pub arrived: String,
+    pub texture: Option<egui::TextureHandle>,
+}
+
+pub struct StatusBadge {
+    pub text: String,
+    pub bg: Color32,
+    pub border: Color32,
+    pub dot: Color32,
+    pub text_color: Color32,
+    pub sidebar_sub: String,
+}
+
+pub struct MeldHopApp {
+    pub(super) runtime: Arc<Runtime>,
+    pub(super) peers: Vec<Peer>,
+    pub root: PathBuf,
+    pub db: Connection,
+    pub theme_mode: ThemeMode,
+    pub palette: Palette,
+    pub theme_applied: bool,
+    pub sidebar_collapsed: bool,
+    pub tab: NavTab,
+    pub workspace_subview: WorkspaceSubView,
+    pub workspace_search_open: bool,
+    pub files_tab: FilesSubTab,
+
+    // Identity & peer state
+    pub(super) peer: Option<Peer>,
+    pub(super) peer_fingerprint: String,
+    pub(super) peer_hint_ip: Option<Ipv4Addr>,
+    pub(super) manual_ip_input: String,
+    pub(super) peer_permissions: storage::PeerPermissions,
+    pub(super) peer_features: Option<meldhop_protocol::Features>,
+    pub(super) listening: bool,
+    pub(super) reachable_ip: Option<Ipv4Addr>,
+    pub(super) reachable_rtt_ms: Option<u64>,
+    pub(super) reachable_transport: Option<TransportKind>,
+    pub(super) last_seen: Option<Instant>,
+    pub(super) last_probe: Option<Instant>,
+    pub(super) probe_error: String,
+
+    // Worker / pairing / tray / network
+    pub(super) listener_worker: Option<JoinHandle<()>>,
+    pub(super) pairing_worker: Option<JoinHandle<()>>,
+    pub(super) tray_enabled: bool,
+    pub(super) tray: Option<crate::system::TrayController>,
+    pub(super) tray_quitting: bool,
+    pub(super) minimize_to_tray: bool,
+    pub(super) start_with_windows: bool,
+    pub(super) last_iface_check: Instant,
+    pub(super) last_iface_sig: Vec<(String, Ipv4Addr)>,
+    pub(super) event_tx: mpsc::Sender<AppEvent>,
+    pub(super) event_rx: mpsc::Receiver<AppEvent>,
+    pub(super) adding_device: bool,
+    pub(super) pairing_ip_input: String,
+    pub(super) local_ifaces: Vec<LocalInterface>,
+    pub(super) qr: Option<egui::TextureHandle>,
+    pub(super) confirm_forget: bool,
+    pub(super) device_response: String,
+    pub(super) control: Option<(meldhop_protocol::Action, oneshot::Sender<bool>)>,
+    pub(super) control_session_req: Option<(String, oneshot::Sender<bool>)>,
+    pub(super) control_power_confirm: Option<(String, oneshot::Sender<bool>)>,
+    pub(super) remote_client_session_id: Option<String>,
+    pub(super) remote_text_input: String,
+    pub(super) remote_screen_tex: Option<egui::TextureHandle>,
+    pub(super) approval: Option<(String, oneshot::Sender<bool>)>,
+
+    // Workspace & composer
+    pub inbox_items: Vec<InboxItem>,
+    pub(super) inbox_search: String,
+    pub(super) inbox_filter: InboxFilter,
+    pub(super) direction_filter: DirectionFilter,
+    pub(super) saved_only: bool,
+    pub(super) thumbnails: HashMap<i64, Option<egui::TextureHandle>>,
+    pub(super) preview_modal: Option<PreviewModal>,
+    pub staged_files: Vec<(String, PathBuf, u64)>,
+    pub compose_text: String,
+    pub(super) reply_quote: Option<String>,
+    pub(super) active_transfer: Option<ActiveTransfer>,
+    pub(super) in_flight_items: HashMap<i64, InFlightItem>,
+    pub(super) retry_sources: HashMap<i64, RetryPayload>,
+    pub(super) pending_note_inbox_id: Option<i64>,
+    pub(super) attachment_removed_hint: bool,
+    pub(super) show_timeline_filters: bool,
+    pub(super) scroll_to_latest_requested: bool,
+    pub(super) clipboard_modal: Option<ClipboardModalDraft>,
+    pub(super) clipboard_submitted_at: Option<Instant>,
+    pub(super) copied_to_pc_toast: Option<(String, Instant)>,
+    pub(super) devices_details_open: bool,
+    pub(super) copy_feedback: Option<(CopyFeedbackTarget, Instant)>,
+
+    // Clipboard
+    pub(super) shared_clipboard: bool,
+    pub(super) last_clipboard_seen: Option<String>,
+    pub(super) last_clipboard_image_hash: Option<[u8; 32]>,
+    pub(super) last_clipboard_poll: Instant,
+    pub(super) clipboard_entries: Vec<ClipboardEntry>,
+
+    // Files explorer (Paired device & This device)
+    pub phone_roots: Vec<RemoteRoot>,
+    pub phone_listing: Option<FolderListing>,
+    pub(super) phone_breadcrumbs: Vec<(String, String)>,
+    pub phone_current_root: Option<RemoteRoot>,
+    pub(super) phone_browse_loading: bool,
+    pub(super) phone_browse_error: String,
+    pub(super) local_current_dir: Option<PathBuf>,
+    pub(super) local_selected_root: Option<String>,
+    pub(super) file_search: String,
+    pub(super) file_sort: FileSort,
+    pub(super) file_sort_desc: bool,
+    pub(super) file_filter: FileBrowseFilter,
+    pub file_grid: bool,
+    pub(super) file_favs_only: bool,
+    pub(super) selected_file_ids: std::collections::HashSet<String>,
+    pub(super) file_clipboard: Option<(String, meldhop_protocol::RemoteEntry)>,
+    pub(super) new_folder_name: String,
+    pub(super) rename_entry_modal: Option<(String, meldhop_protocol::RemoteEntry, String)>,
+    pub(super) delete_entry_modal: Option<(String, Vec<meldhop_protocol::RemoteEntry>)>,
+    pub(super) props_entry_modal: Option<meldhop_protocol::RemoteEntry>,
+    pub(super) active_transfer_started_at: Option<Instant>,
+    pub(super) paused_pull: Option<(String, meldhop_protocol::RemoteEntry, Option<PathBuf>)>,
+    pub(super) phone_summary: Option<meldhop_protocol::PhoneSummaryPayload>,
+    pub(super) ephemeral_preview: Option<(String, String, Instant)>,
+
+    // Folder sync
+    pub(super) backup: Option<(i64, Arc<AtomicBool>)>,
+    pub(super) backup_status: String,
+    pub(super) auto_sync: bool,
+    pub(super) sync_schedule: sync::Schedule,
+    pub(super) sync_pairs: Vec<SyncPair>,
+    pub(super) sync_pc_folder_input: String,
+    pub(super) sync_phone_folder_idx: usize,
+    pub(super) sync_direction_idx: usize,
+    pub(super) sync_conflict_idx: usize,
+    pub(super) sync_exclusions_input: String,
+    pub(super) sync_max_mb_input: String,
+    pub(super) sync_network_idx: usize,
+    pub(super) sync_safe_delete: bool,
+    pub(super) sync_stats_cache: HashMap<String, SyncFolderStats>,
+    pub(super) versions_modal: Option<(PathBuf, Vec<crate::backup::VersionedFile>)>,
+
+    // Downloads
+    pub(super) download_handoffs: Vec<DownloadHandoffEntry>,
+    pub(super) dl_url_input: String,
+    pub(super) dl_filename_input: String,
+    pub(super) active_downloads: HashMap<i64, Arc<AtomicBool>>,
+
+    pub(super) error_banner: String,
+}
+
+/// Keep the window usable when Windows denies access to Credential Manager.
+/// Never substitute a blank profile or a different identity on failure.
+#[allow(dead_code)]
+pub struct Startup {
+    pub(crate) runtime: Arc<Runtime>,
+    pub(crate) workspace: Option<MeldHopApp>,
+    pub(crate) secure_storage_error: bool,
+}
+
+#[allow(dead_code)]
+impl Startup {
+    pub fn new(runtime: Runtime) -> Self {
+        let mut state = Self {
+            runtime: Arc::new(runtime),
+            workspace: None,
+            secure_storage_error: false,
+        };
+        state.retry();
+        state
+    }
+
+    fn retry(&mut self) {
+        self.apply_result(MeldHopApp::load(self.runtime.clone()));
+    }
+
+    pub(crate) fn apply_result(&mut self, result: Result<MeldHopApp>) {
+        match result {
+            Ok(mut app) => {
+                app.mark_theme_applied();
+                self.workspace = Some(app);
+            }
+            Err(error) => {
+                self.secure_storage_error = error.downcast_ref::<keyring::Error>().is_some();
+                self.workspace = None;
+            }
+        }
+    }
+}
+
+impl eframe::App for Startup {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if let Some(app) = &mut self.workspace {
+            return eframe::App::update(app, ctx, frame);
+        }
+        let palette = Palette::resolve(ThemeMode::System);
+        theme::apply_visuals(ctx, &palette);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(palette.bg))
+            .show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(ui.available_height() * 0.33);
+                    ui.label(
+                        RichText::new("MeldHop could not open your workspace")
+                            .size(18.0)
+                            .color(palette.text_primary)
+                            .family(semibold())
+                            .strong(),
+                    );
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new(if self.secure_storage_error {
+                            "Windows Credential Manager is unavailable. Restore access and retry to load your paired devices."
+                        } else {
+                            "Check that your local data folder is accessible, then retry."
+                        })
+                        .size(13.0)
+                        .color(palette.text_secondary),
+                    );
+                    ui.add_space(16.0);
+                    if components::primary_button(ui, &palette, true, "Retry").clicked() {
+                        self.retry();
+                    }
+                });
+            });
+    }
+}
+
+impl MeldHopApp {
+    pub fn mark_theme_applied(&mut self) {
+        self.theme_applied = true;
+    }
+
+    pub fn apply_theme(&mut self, ctx: &egui::Context, mode: ThemeMode) {
+        self.theme_mode = mode;
+        self.palette = Palette::resolve(mode);
+        theme::apply_visuals(ctx, &self.palette);
+        let _ = storage::set_setting(&self.db, "theme_mode", mode.as_str());
+    }
+
+    pub(super) fn reload_workspace(&mut self, ctx: &egui::Context) {
+        let tray_enabled = self.tray_enabled;
+        let tray = self.tray.take();
+        let theme_mode = self.theme_mode;
+        self.invalidate_sync_connection();
+        self.stop_listener();
+        self.stop_pairing();
+        match Self::load(self.runtime.clone()) {
+            Ok(mut next) => {
+                next.tray_enabled = tray_enabled;
+                next.tray = tray;
+                next.theme_mode = theme_mode;
+                next.palette = Palette::resolve(theme_mode);
+                theme::apply_visuals(ctx, &next.palette);
+                next.theme_applied = true;
+                *self = next;
+                self.ensure_listener(ctx);
+            }
+            Err(err) => {
+                self.tray = tray;
+                self.error_banner = err.to_string();
+            }
+        }
+    }
+
+    pub fn load(runtime: Arc<Runtime>) -> Result<Self> {
+        if storage::read_credential::<Identity>("identity")?.is_none() {
+            storage::save_credential("identity", &Identity::create("My PC".into())?)?;
+        }
+        let base = storage::app_root()?;
+        let catalog = storage::open_db(&base)?;
+        let peer: Option<Peer> = storage::read_credential("phone")?;
+        if let Some(p) = &peer {
+            let had_legacy = storage::get_setting(&catalog, "legacy_peer")?.is_some();
+            storage::migrate_legacy_catalog_entry(&catalog, p)?;
+            if !had_legacy
+                && let Some(ip) = storage::read_credential::<String>("peer_hint_ip")?
+                    .and_then(|ip| ip.parse().ok())
+            {
+                storage::remember_ip(p, ip);
+            }
+            if !storage::profiles()?
+                .iter()
+                .any(|other| other.certificate == p.certificate)
+            {
+                storage::enroll(p)?;
+            }
+        }
+        let peers = storage::profiles()?;
+        let peer = peer.or_else(|| peers.first().cloned());
+        let root = match &peer {
+            Some(p) => storage::profile_dir(&base, p)?,
+            None => base,
+        };
+        let peer_hint_ip: Option<Ipv4Addr> = peer
+            .as_ref()
+            .and_then(|p| {
+                storage::read_credential::<String>(&format!("hint-{}", trusted::peer_id(p)))
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|s| s.parse().ok());
+        let mut app = Self::from_profile(runtime, root, peer, peers, peer_hint_ip)?;
+        app.tray_enabled = true;
+        Ok(app)
+    }
+
+    pub fn from_profile(
+        runtime: Arc<Runtime>,
+        root: PathBuf,
+        peer: Option<Peer>,
+        peers: Vec<Peer>,
+        peer_hint_ip: Option<Ipv4Addr>,
+    ) -> Result<Self> {
+        let db = storage::open_db(&root)?;
+        let peer_fingerprint = peer
+            .as_ref()
+            .map(trusted::peer_fingerprint)
+            .unwrap_or_default();
+        let manual_ip_input = storage::get_setting(&db, "manual_peer_ip")?.unwrap_or_default();
+        let peer_permissions = storage::read_peer_permissions(&db)?;
+        let shared_clipboard =
+            storage::get_setting(&db, "shared_clipboard")?.as_deref() == Some("true");
+        let theme_mode =
+            ThemeMode::from_setting(storage::get_setting(&db, "theme_mode")?.as_deref());
+        let palette = Palette::resolve(theme_mode);
+
+        let local_ifaces = net::local_interfaces();
+        let mut last_iface_sig: Vec<(String, Ipv4Addr)> = local_ifaces
+            .iter()
+            .map(|i| (i.name.clone(), i.ip))
+            .collect();
+        last_iface_sig.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        let minimize_to_tray =
+            storage::get_setting(&db, "minimize_to_tray")?.as_deref() == Some("true");
+        let start_with_windows = crate::system::is_startup_enabled();
+        let default_pair_ip = local_ifaces
+            .iter()
+            .find(|i| !i.likely_hotspot)
+            .or_else(|| local_ifaces.first())
+            .map(|i| i.ip.to_string())
+            .unwrap_or_default();
+
+        storage::fail_stale_sending_items(&db)?;
+        let inbox_items = storage::list_inbox(&db)?;
+        let clipboard_entries = storage::list_clipboard(&db)?;
+        let auto_sync = storage::get_setting(&db, "auto_sync")?.as_deref() == Some("true");
+        let sync_pairs = storage::list_sync_pairs(&db)?;
+        let download_handoffs = storage::list_download_handoffs(&db)?;
+
+        let (event_tx, event_rx) = mpsc::channel();
+        let initial_clip = if shared_clipboard {
+            arboard::Clipboard::new()
+                .ok()
+                .and_then(|mut c| c.get_text().ok())
+        } else {
+            None
+        };
+        let initial_clip_img = if shared_clipboard && initial_clip.is_none() {
+            Self::current_clipboard_image_hash()
+        } else {
+            None
+        };
+
+        Ok(Self {
+            runtime,
+            peers,
+            root,
+            db,
+            theme_mode,
+            palette,
+            theme_applied: false,
+            sidebar_collapsed: false,
+            tab: NavTab::Workspace,
+            workspace_subview: WorkspaceSubView::Chat,
+            workspace_search_open: false,
+            files_tab: FilesSubTab::PairedDevice,
+            peer,
+            peer_fingerprint,
+            peer_hint_ip,
+            manual_ip_input,
+            peer_permissions,
+            peer_features: None,
+            listening: false,
+            reachable_ip: None,
+            reachable_rtt_ms: None,
+            reachable_transport: None,
+            last_seen: None,
+            last_probe: None,
+            probe_error: String::new(),
+            listener_worker: None,
+            pairing_worker: None,
+            tray_enabled: false,
+            tray: None,
+            tray_quitting: false,
+            minimize_to_tray,
+            start_with_windows,
+            last_iface_check: Instant::now(),
+            last_iface_sig,
+            event_tx,
+            event_rx,
+            adding_device: false,
+            pairing_ip_input: default_pair_ip,
+            local_ifaces,
+            qr: None,
+            confirm_forget: false,
+            device_response: String::new(),
+            control: None,
+            control_session_req: None,
+            control_power_confirm: None,
+            remote_client_session_id: None,
+            remote_text_input: String::new(),
+            remote_screen_tex: None,
+            approval: None,
+            inbox_items,
+            inbox_search: String::new(),
+            inbox_filter: InboxFilter::All,
+            direction_filter: DirectionFilter::All,
+            saved_only: false,
+            thumbnails: HashMap::new(),
+            preview_modal: None,
+            staged_files: Vec::new(),
+            compose_text: String::new(),
+            reply_quote: None,
+            active_transfer: None,
+            in_flight_items: HashMap::new(),
+            retry_sources: HashMap::new(),
+            pending_note_inbox_id: None,
+            attachment_removed_hint: false,
+            show_timeline_filters: false,
+            scroll_to_latest_requested: false,
+            clipboard_modal: None,
+            clipboard_submitted_at: None,
+            copied_to_pc_toast: None,
+            devices_details_open: false,
+            copy_feedback: None,
+            shared_clipboard,
+            last_clipboard_seen: initial_clip,
+            last_clipboard_image_hash: initial_clip_img,
+            last_clipboard_poll: Instant::now(),
+            clipboard_entries,
+            phone_roots: Vec::new(),
+            phone_listing: None,
+            phone_breadcrumbs: Vec::new(),
+            phone_current_root: None,
+            phone_browse_loading: false,
+            phone_browse_error: String::new(),
+            local_current_dir: None,
+            local_selected_root: None,
+            file_search: String::new(),
+            file_sort: FileSort::Name,
+            file_sort_desc: false,
+            file_filter: FileBrowseFilter::All,
+            file_grid: false,
+            file_favs_only: false,
+            selected_file_ids: std::collections::HashSet::new(),
+            file_clipboard: None,
+            new_folder_name: String::new(),
+            rename_entry_modal: None,
+            delete_entry_modal: None,
+            props_entry_modal: None,
+            active_transfer_started_at: None,
+            paused_pull: None,
+            phone_summary: None,
+            ephemeral_preview: None,
+            backup: None,
+            backup_status: String::new(),
+            auto_sync,
+            sync_schedule: Default::default(),
+            sync_pairs,
+            sync_pc_folder_input: String::new(),
+            sync_phone_folder_idx: 0,
+            sync_direction_idx: 1,
+            sync_conflict_idx: 3,
+            sync_exclusions_input: "*.tmp,*.part,Thumbs.db,.DS_Store".into(),
+            sync_max_mb_input: "0".into(),
+            sync_network_idx: 0,
+            sync_safe_delete: false,
+            sync_stats_cache: HashMap::new(),
+            versions_modal: None,
+            download_handoffs,
+            dl_url_input: String::new(),
+            dl_filename_input: String::new(),
+            active_downloads: HashMap::new(),
+            error_banner: String::new(),
+        })
+    }
+
+    pub(super) fn events(&self, ctx: &egui::Context) -> Events {
+        Events(self.event_tx.clone(), ctx.clone())
+    }
+
+    pub(super) fn effective_hint_ip(&self) -> Option<Ipv4Addr> {
+        self.manual_ip_input
+            .trim()
+            .parse::<Ipv4Addr>()
+            .ok()
+            .or(self.reachable_ip)
+            .or(self.peer_hint_ip)
+    }
+
+    pub(super) fn ensure_listener(&mut self, ctx: &egui::Context) {
+        if let Some(peer) = self.peer.clone()
+            && self.listener_worker.is_none()
+            && self.error_banner.is_empty()
+        {
+            self.listener_worker = Some(net::spawn_listener(
+                &self.runtime,
+                peer,
+                self.root.clone(),
+                self.events(ctx),
+            ));
+            self.trigger_probe(ctx);
+        }
+    }
+
+    pub(super) fn stop_listener(&mut self) {
+        if let Some(h) = self.listener_worker.take() {
+            h.abort();
+        }
+        self.listening = false;
+        self.reachable_ip = None;
+        self.reachable_rtt_ms = None;
+        self.reachable_transport = None;
+        self.last_seen = None;
+    }
+
+    pub(super) fn stop_pairing(&mut self) {
+        if let Some(h) = self.pairing_worker.take() {
+            h.abort();
+        }
+        self.qr = None;
+        self.approval = None;
+    }
+
+    pub(super) fn trigger_probe(&mut self, ctx: &egui::Context) {
+        if let Some(peer) = self.peer.clone() {
+            self.last_probe = Some(Instant::now());
+            net::spawn_probe(
+                &self.runtime,
+                peer,
+                self.effective_hint_ip(),
+                self.events(ctx),
+            );
+        }
+    }
+
+    pub(super) fn maybe_fetch_phone_roots(&mut self, ctx: &egui::Context) {
+        if self.peer.is_some()
+            && self.phone_roots.is_empty()
+            && !self.phone_browse_loading
+            && let Some(peer) = self.peer.clone()
+        {
+            self.phone_browse_loading = true;
+            net::spawn_list_roots(
+                &self.runtime,
+                peer,
+                self.effective_hint_ip(),
+                self.events(ctx),
+            );
+        }
+    }
+
+    pub(super) fn is_peer_online(&self) -> bool {
+        self.peer.is_some()
+            && self
+                .last_seen
+                .is_some_and(|s| s.elapsed() < Duration::from_secs(45))
+    }
+
+    pub(super) fn status_badge(&self) -> StatusBadge {
+        let p = &self.palette;
+        if self.peer.is_none() {
+            return StatusBadge {
+                text: "No device".into(),
+                bg: p.pill,
+                border: p.border,
+                dot: p.text_muted,
+                text_color: p.text_secondary,
+                sidebar_sub: "Not paired".into(),
+            };
+        }
+        let transport = self
+            .reachable_transport
+            .as_ref()
+            .map(|t| t.label())
+            .unwrap_or("Local Wi-Fi");
+        let text = match self.reachable_rtt_ms {
+            Some(ms) => format!("{transport} · {ms} ms"),
+            None => transport.to_string(),
+        };
+        if self.is_peer_online() {
+            return StatusBadge {
+                text,
+                bg: p.success_bg,
+                border: p.success_border,
+                dot: p.success,
+                text_color: p.success,
+                sidebar_sub: format!("{transport} · Online"),
+            };
+        }
+        StatusBadge {
+            text: if self.listening { "Offline" } else { "Paused" }.into(),
+            bg: p.warning_bg,
+            border: p.warning_border,
+            dot: p.warning,
+            text_color: p.warning,
+            sidebar_sub: "Offline".into(),
+        }
+    }
+
+    pub(super) fn poll_network_switch(&mut self, ctx: &egui::Context) {
+        if self.last_iface_check.elapsed() < Duration::from_secs(4) {
+            return;
+        }
+        self.last_iface_check = Instant::now();
+        let next_ifaces = net::local_interfaces();
+        let mut next_sig: Vec<(String, Ipv4Addr)> =
+            next_ifaces.iter().map(|i| (i.name.clone(), i.ip)).collect();
+        next_sig.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        if next_sig != self.last_iface_sig {
+            self.invalidate_sync_connection();
+            self.local_ifaces = next_ifaces;
+            self.last_iface_sig = next_sig;
+            if self.peer.is_some()
+                && self.active_transfer.is_none()
+                && self.in_flight_items.is_empty()
+                && self.backup.is_none()
+            {
+                self.stop_listener();
+                self.ensure_listener(ctx);
+            }
+        }
+    }
+
+    pub(super) fn toggle_all_sync_paused(&mut self) {
+        let any_active = self.sync_pairs.iter().any(|p| !p.paused);
+        if any_active && let Some((_, cancel)) = &self.backup {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        for pair in &self.sync_pairs {
+            let _ = storage::set_sync_pair_paused(&self.db, pair.id, any_active);
+        }
+        self.sync_pairs = storage::list_sync_pairs(&self.db).unwrap_or_default();
+        self.backup_status = if any_active {
+            "Paused all sync pairs from system tray.".into()
+        } else {
+            "Resumed sync pairs from system tray.".into()
+        };
+    }
+
+    pub(super) fn phone_access(&self) -> meldhop_protocol::Features {
+        let mut f = self.peer_features.clone().unwrap_or_default();
+        f.phone_status &= self.peer_permissions.allow_phone_status;
+        f.calls &= self.peer_permissions.allow_phone_calls;
+        f.contacts &= self.peer_permissions.allow_phone_contacts;
+        f.notifications &= self.peer_permissions.allow_phone_notifications;
+        f
+    }
+
+    pub(super) fn clear_phone_data(&mut self) {
+        self.phone_summary = None;
+        self.ephemeral_preview = None;
+        self.device_response.clear();
+    }
+
+    pub(super) fn poll_events(&mut self, ctx: &egui::Context) {
+        if self
+            .ephemeral_preview
+            .as_ref()
+            .is_some_and(|(_, _, start)| start.elapsed() >= Duration::from_secs(15))
+        {
+            self.ephemeral_preview = None;
+        }
+        while let Ok(event) = self.event_rx.try_recv() {
+            match event {
+                AppEvent::Qr(qr) => {
+                    let width = qr.width();
+                    let side = width + 8;
+                    let mut pixels = vec![Color32::WHITE; side * side];
+                    for (i, color) in qr.into_colors().into_iter().enumerate() {
+                        if color == qrcode::Color::Dark {
+                            pixels[(i / width + 4) * side + i % width + 4] = Color32::BLACK;
+                        }
+                    }
+                    self.qr = Some(ctx.load_texture(
+                        "Pairing",
+                        egui::ColorImage::new([side, side], pixels),
+                        egui::TextureOptions::NEAREST,
+                    ));
+                }
+                AppEvent::Approval(name, tx) => {
+                    self.qr = None;
+                    self.approval = Some((name, tx));
+                }
+                AppEvent::Paired { peer, remote_ip } => {
+                    if let Some(ip) = remote_ip {
+                        storage::remember_ip(&peer, ip);
+                    }
+                    self.reload_workspace(ctx);
+                    return;
+                }
+                AppEvent::DeviceResponse(msg) => self.device_response = msg,
+                AppEvent::PhoneStatus(msg) => {
+                    if self.phone_access().phone_status {
+                        self.device_response = msg;
+                    }
+                }
+                AppEvent::Control(action, decision) => {
+                    if self.control.is_some() {
+                        let _ = decision.send(false);
+                    } else {
+                        self.control = Some((action, decision));
+                    }
+                }
+                AppEvent::ControlSessionRequest(peer_name, decision) => {
+                    if self.control_session_req.is_some() {
+                        let _ = decision.send(false);
+                    } else {
+                        self.control_session_req = Some((peer_name, decision));
+                    }
+                }
+                AppEvent::ControlPowerConfirm(op, decision) => {
+                    if self.control_power_confirm.is_some() {
+                        let _ = decision.send(false);
+                    } else {
+                        self.control_power_confirm = Some((op, decision));
+                    }
+                }
+                AppEvent::RemoteClientSession {
+                    session_id,
+                    message,
+                } => {
+                    self.remote_client_session_id = session_id;
+                    if self.remote_client_session_id.is_none() {
+                        self.remote_screen_tex = None;
+                    }
+                    self.device_response = message;
+                }
+                AppEvent::RemoteScreenFrame(frame) => {
+                    if let Ok(bytes) = crate::device::decode_base64(&frame.jpeg_base64)
+                        && let Ok(img) = image::load_from_memory(&bytes)
+                    {
+                        let rgba = img.to_rgba8();
+                        let size = [rgba.width() as usize, rgba.height() as usize];
+                        let color_img =
+                            egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                        self.remote_screen_tex = Some(ctx.load_texture(
+                            "remote_screen_preview",
+                            color_img,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                        self.device_response = frame.message;
+                    }
+                }
+                AppEvent::RemoteControlChanged => {}
+                AppEvent::Backup(message, finished) => {
+                    self.backup_status = message;
+                    if finished {
+                        if let Some((id, _)) = self.backup.take() {
+                            self.sync_schedule.finished(id, Instant::now());
+                        }
+                        self.sync_stats_cache.clear();
+                    }
+                }
+                AppEvent::Listening => self.listening = true,
+                AppEvent::PeerReachable {
+                    ip,
+                    rtt_ms,
+                    transport,
+                } => {
+                    self.reachable_ip = Some(ip);
+                    self.peer_hint_ip = Some(ip);
+                    if rtt_ms.is_some() {
+                        self.reachable_rtt_ms = rtt_ms;
+                    }
+                    self.reachable_transport = Some(transport);
+                    self.last_seen = Some(Instant::now());
+                    self.probe_error.clear();
+                }
+                AppEvent::PeerFeatures(features) => {
+                    if self.peer_features.as_ref() != Some(&features) {
+                        self.clear_phone_data();
+                    }
+                    if let Some((id, flag)) = &self.backup
+                        && self.sync_pairs.iter().any(|p| {
+                            p.id == *id
+                                && !crate::backup::can_sync(
+                                    p,
+                                    &features,
+                                    self.reachable_transport.as_ref(),
+                                )
+                        })
+                    {
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                    self.peer_features = Some(features);
+                }
+                AppEvent::PeerUnreachable(msg) => {
+                    self.invalidate_sync_connection();
+                    self.clear_phone_data();
+                    self.probe_error = msg;
+                    self.last_seen = None;
+                }
+                AppEvent::InboxUpdated => match storage::list_inbox(&self.db) {
+                    Ok(items) => self.inbox_items = items,
+                    Err(err) => self.error_banner = err.to_string(),
+                },
+                AppEvent::ClipboardArrived(text) => {
+                    if self.shared_clipboard {
+                        self.last_clipboard_seen = Some(text.clone());
+                        self.last_clipboard_image_hash = None;
+                        if let Ok(mut cb) = arboard::Clipboard::new() {
+                            let _ = cb.set_text(text);
+                        }
+                    }
+                }
+                AppEvent::ClipboardImageArrived { path } => {
+                    if self.shared_clipboard
+                        && let Ok(img) = image::open(&path)
+                    {
+                        let rgba = img.into_rgba8();
+                        let hash = meldhop_transfer::sha256_image_rgba(
+                            rgba.width(),
+                            rgba.height(),
+                            rgba.as_raw(),
+                        );
+                        self.last_clipboard_image_hash = Some(hash);
+                        self.last_clipboard_seen = None;
+                        if let Ok(mut cb) = arboard::Clipboard::new() {
+                            let _ = cb.set_image(arboard::ImageData {
+                                width: rgba.width() as usize,
+                                height: rgba.height() as usize,
+                                bytes: std::borrow::Cow::Borrowed(rgba.as_raw()),
+                            });
+                        }
+                    }
+                }
+                AppEvent::ClipboardUpdated => {
+                    if let Ok(entries) = storage::list_clipboard(&self.db) {
+                        self.clipboard_entries = entries;
+                    }
+                }
+                AppEvent::DownloadsUpdated => {
+                    if let Ok(entries) = storage::list_download_handoffs(&self.db) {
+                        self.download_handoffs = entries;
+                    }
+                }
+                AppEvent::ManagedDownloadFinished { id, error } => {
+                    self.active_downloads.remove(&id);
+                    if let Some(err) = error {
+                        self.error_banner = err;
+                    }
+                }
+                AppEvent::TransferProgress {
+                    id,
+                    inbox_id,
+                    label,
+                    transferred,
+                    total,
+                } => {
+                    if let Some(active) = &mut self.active_transfer
+                        && active.id == id
+                    {
+                        if active.transferred == 0 && transferred > 0 {
+                            self.active_transfer_started_at = Some(Instant::now());
+                        }
+                        active.label = label;
+                        active.transferred = transferred;
+                        active.total = total;
+                    }
+                    if let Some(iid) = inbox_id
+                        && let Some(item) = self.in_flight_items.get_mut(&iid)
+                    {
+                        item.transferred = transferred;
+                        item.total = total;
+                    }
+                }
+                AppEvent::TransferItemUpdated {
+                    inbox_id,
+                    receipt,
+                    detail,
+                } => {
+                    if !matches!(receipt.as_str(), "sending" | "awaiting_confirmation") {
+                        self.in_flight_items.remove(&inbox_id);
+                    }
+                    if receipt == "delivered" {
+                        self.retry_sources.remove(&inbox_id);
+                        if self.pending_note_inbox_id == Some(inbox_id) {
+                            self.compose_text.clear();
+                            self.reply_quote = None;
+                            self.pending_note_inbox_id = None;
+                        }
+                    } else if receipt == "failed" && self.pending_note_inbox_id == Some(inbox_id) {
+                        self.pending_note_inbox_id = None;
+                    }
+                    if let Some(item) = self.inbox_items.iter_mut().find(|i| i.id == inbox_id) {
+                        item.receipt = receipt;
+                        item.receipt_detail = detail;
+                    }
+                }
+                AppEvent::TransferFinished { id, ok, detail } => {
+                    self.in_flight_items
+                        .retain(|_, item| item.transfer_id != id);
+                    if let Some(active) = self.active_transfer.take_if(|a| a.id == id) {
+                        self.active_transfer_started_at = None;
+                        if ok && active.label.starts_with("Copying ") {
+                            self.paused_pull = None;
+                            self.copied_to_pc_toast = Some((detail.clone(), Instant::now()));
+                        }
+                    }
+                    if !ok && self.tab != NavTab::Workspace {
+                        self.error_banner = detail;
+                    }
+                }
+                AppEvent::PhoneRoots(roots) => {
+                    self.phone_roots = roots;
+                    self.phone_browse_loading = false;
+                    self.phone_browse_error.clear();
+                }
+                AppEvent::PhoneFolder(listing) => {
+                    self.selected_file_ids.clear();
+                    self.phone_listing = Some(listing);
+                    self.phone_browse_loading = false;
+                    self.phone_browse_error.clear();
+                }
+                AppEvent::PhoneBrowseError(err) => {
+                    self.phone_browse_loading = false;
+                    self.phone_browse_error = err;
+                }
+                AppEvent::FileOpStatus {
+                    ok,
+                    message,
+                    refresh_root,
+                } => {
+                    if !ok {
+                        self.phone_browse_error = message;
+                    } else {
+                        self.phone_browse_error.clear();
+                        if let Some((rid, fid)) = refresh_root
+                            && let Some(peer) = self.peer.clone()
+                        {
+                            self.phone_browse_loading = true;
+                            net::spawn_list_folder(
+                                &self.runtime,
+                                peer,
+                                self.effective_hint_ip(),
+                                rid,
+                                fid,
+                                self.events(ctx),
+                            );
+                        }
+                    }
+                }
+                AppEvent::PhoneSummary(mut summary) => {
+                    let f = self.phone_access();
+                    if f.phone_enabled() {
+                        f.filter_summary(&mut summary);
+                        self.phone_summary = Some(summary);
+                    }
+                }
+                AppEvent::SensitivePreviewResult {
+                    item_id,
+                    ok,
+                    preview,
+                } => {
+                    if !self.phone_access().notifications {
+                        continue;
+                    }
+                    if ok {
+                        self.ephemeral_preview = Some((item_id, preview, Instant::now()));
+                    } else {
+                        self.device_response = preview;
+                    }
+                }
+                AppEvent::Error(err) => {
+                    self.stop_pairing();
+                    self.stop_listener();
+                    self.error_banner = err;
+                }
+                AppEvent::ShareError(err) => self.error_banner = err,
+            }
+        }
+    }
+
+    pub(super) fn today_local_date(&self) -> String {
+        self.db
+            .query_row("SELECT date('now', 'localtime')", [], |row| row.get(0))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn peer_label(&self) -> &str {
+        self.peer
+            .as_ref()
+            .map(|p| p.name.as_str())
+            .unwrap_or("Paired device")
+    }
+
+    pub(super) fn render_error_banner(&mut self, ui: &mut egui::Ui) {
+        let p = &self.palette;
+        let msg = self.error_banner.clone();
+        egui::Frame::new()
+            .fill(p.error_bg)
+            .stroke(Stroke::new(1.0_f32, p.error_border))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(msg).size(12.5).color(p.error));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if components::secondary_button(ui, p, "Dismiss").clicked() {
+                            self.error_banner.clear();
+                        }
+                    });
+                });
+            });
+    }
+}
+
+impl eframe::App for MeldHopApp {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        if !self.theme_applied {
+            theme::configure_ui(ctx);
+            self.palette = Palette::resolve(self.theme_mode);
+            theme::apply_visuals(ctx, &self.palette);
+            self.theme_applied = true;
+        } else if self.theme_mode == ThemeMode::System {
+            let sys_dark = ThemeMode::System.is_dark();
+            if sys_dark != self.palette.is_dark {
+                self.palette = Palette::resolve(ThemeMode::System);
+                theme::apply_visuals(ctx, &self.palette);
+            }
+        }
+
+        if self.tray_enabled && self.tray.is_none() && !self.tray_quitting {
+            self.tray = crate::system::TrayController::spawn(ctx.clone());
+        }
+        while let Some(action) = self.tray.as_ref().and_then(|t| t.poll()) {
+            match action {
+                crate::system::TrayAction::ShowWindow => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                crate::system::TrayAction::TogglePauseSync => self.toggle_all_sync_paused(),
+                crate::system::TrayAction::Quit => {
+                    self.tray_quitting = true;
+                    self.tray = None;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+        if self.minimize_to_tray
+            && !self.tray_quitting
+            && ctx.input(|i| i.viewport().close_requested())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+
+        self.poll_events(ctx);
+        self.poll_network_switch(ctx);
+        self.poll_folder_sync(ctx);
+        self.ensure_listener(ctx);
+        self.poll_shared_clipboard(ctx);
+
+        // Drain offline queue in FIFO order once reachable.
+        if self.is_peer_online()
+            && self.active_transfer.is_none()
+            && self.in_flight_items.is_empty()
+            && let Some(queued) = self
+                .inbox_items
+                .iter()
+                .filter(|i| {
+                    i.receipt == "queued"
+                        && i.direction == "sent"
+                        && (i.kind == "file" || i.kind == "text")
+                })
+                .min_by_key(|i| i.id)
+                .cloned()
+        {
+            if queued.kind == "text" {
+                let wire = if self.peer_features.as_ref().is_some_and(|f| f.backfill_v1)
+                    && let Ok(Some(mid)) = storage::inbox_msg_id(&self.db, queued.id)
+                {
+                    Share::SyncText {
+                        msg_id: mid,
+                        text: queued.title.clone(),
+                    }
+                } else {
+                    Share::Text {
+                        text: queued.title.clone(),
+                    }
+                };
+                self.send_share_item(ctx, wire, Some(queued.id));
+            } else if queued.file.as_ref().is_some_and(|p| p.is_file()) {
+                self.retry_failed_item(ctx, &queued);
+            } else {
+                let _ = storage::update_inbox_receipt(
+                    &self.db,
+                    queued.id,
+                    "failed",
+                    Some("Original file unavailable"),
+                );
+                if let Ok(items) = storage::list_inbox(&self.db) {
+                    self.inbox_items = items;
+                }
+            }
+        }
+
+        if self.peer.is_some() {
+            ctx.request_repaint_after(Duration::from_secs(2));
+            if self
+                .last_probe
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(18))
+            {
+                self.trigger_probe(ctx);
+            }
+        }
+
+        // Ctrl+V pastes clipboard image directly into the composer when in Workspace.
+        if self.tab == NavTab::Workspace
+            && self.clipboard_modal.is_none()
+            && self.preview_modal.is_none()
+            && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::V))
+            && let Ok(mut clipboard) = arboard::Clipboard::new()
+            && clipboard.get_text().is_err()
+            && let Ok(image) = clipboard.get_image()
+            && let Err(e) = self.stage_image(image)
+        {
+            self.error_banner = e.to_string();
+        }
+
+        // Global OS file drop handling
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
+        if !dropped.is_empty() {
+            if self.tab == NavTab::Files
+                && self.files_tab == FilesSubTab::PairedDevice
+                && let Some(root) = self.phone_current_root.clone()
+                && let Some(peer) = self.peer.clone()
+            {
+                let writable =
+                    root.writable && self.peer_features.as_ref().is_some_and(|f| f.browse_write);
+                if writable {
+                    let folder_id = self.phone_breadcrumbs.last().map(|(id, _)| id.clone());
+                    let files: Vec<(String, PathBuf)> = dropped
+                        .iter()
+                        .filter(|p| p.is_file())
+                        .filter_map(|p| {
+                            p.file_name()
+                                .and_then(|n| n.to_str())
+                                .map(|n| (n.to_string(), p.clone()))
+                        })
+                        .collect();
+                    if !files.is_empty() {
+                        let (id, cancel) = net::spawn_upload_to_root(
+                            &self.runtime,
+                            peer,
+                            self.effective_hint_ip(),
+                            root.id,
+                            folder_id,
+                            files,
+                            self.events(ctx),
+                        );
+                        self.active_transfer = Some(ActiveTransfer {
+                            id,
+                            label: "Uploading dropped files…".into(),
+                            transferred: 0,
+                            total: 0,
+                            cancel,
+                        });
+                    }
+                } else {
+                    self.phone_browse_error =
+                        "This paired folder is read-only; dropped files staged in Workspace instead.".into();
+                    self.queue_paths(&dropped);
+                    self.tab = NavTab::Workspace;
+                }
+            } else {
+                self.queue_paths(&dropped);
+                self.tab = NavTab::Workspace;
+            }
+        }
+
+        self.render_panels(ctx);
+    }
+}
+
+impl MeldHopApp {
+    pub fn render_panels(&mut self, ctx: &egui::Context) {
+        let p = self.palette;
+        let incoming_session = crate::device::active_session_info();
+        if incoming_session.is_some() || self.remote_client_session_id.is_some() {
+            egui::TopBottomPanel::top("remote_control_active_banner")
+                .frame(
+                    egui::Frame::new()
+                        .fill(p.soft_primary_bg)
+                        .stroke(Stroke::new(1.0_f32, p.primary))
+                        .inner_margin(Margin::symmetric(16, 6)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        let summary = match (&incoming_session, &self.remote_client_session_id) {
+                            (Some((_, pname)), Some(_)) => {
+                                format!("Bidirectional remote control active with {pname}")
+                            }
+                            (Some((_, pname)), None) => {
+                                format!("Remote control active · {pname} connected to this PC")
+                            }
+                            (None, Some(_)) => format!("Controlling {}", self.peer_label()),
+                            (None, None) => unreachable!(),
+                        };
+                        ui.label(
+                            RichText::new(summary)
+                                .size(12.5)
+                                .color(p.accent_text)
+                                .family(semibold())
+                                .strong(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if components::danger_button(ui, &p, "Disconnect remote").clicked() {
+                                crate::device::revoke_session();
+                                if let Some(sid) = self.remote_client_session_id.take()
+                                    && let Some(peer) = self.peer.clone()
+                                {
+                                    crate::device::request_end_remote_session(
+                                        &self.runtime,
+                                        peer,
+                                        self.effective_hint_ip(),
+                                        sid,
+                                        self.events(ctx),
+                                    );
+                                }
+                                self.remote_screen_tex = None;
+                            }
+                        });
+                    });
+                });
+        }
+
+        self.render_sidebar(ctx);
+
+        if self.tab == NavTab::Workspace && self.workspace_subview == WorkspaceSubView::Chat {
+            self.render_workspace_composer(ctx);
+        }
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(p.bg).inner_margin(Margin::ZERO))
+            .show(ctx, |ui| match self.tab {
+                NavTab::Workspace => self.render_workspace_body(ui, ctx),
+                NavTab::Files => self.render_files(ui, ctx),
+                NavTab::Remote => self.render_remote(ui, ctx),
+                NavTab::Devices => self.render_devices(ui, ctx),
+                NavTab::Settings => self.render_settings(ui, ctx),
+            });
+
+        self.render_drag_overlay(ctx);
+        self.render_modals(ctx);
+    }
+
+    fn render_modals(&mut self, ctx: &egui::Context) {
+        let p = self.palette;
+        if self.confirm_forget
+            && let Some(peer) = self.peer.clone()
+        {
+            egui::Modal::new(egui::Id::new("forget")).show(ctx, |ui| {
+                ui.heading(format!("Forget {}?", peer.name));
+                ui.label(
+                    "Stops transfers and revokes shared folders. Local history stays on this PC.",
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if components::secondary_button(ui, &p, "Cancel").clicked() {
+                        self.confirm_forget = false;
+                    }
+                    if components::danger_button(ui, &p, "Forget device").clicked() {
+                        self.confirm_forget = false;
+                        if let Err(err) = storage::forget(&peer) {
+                            self.error_banner = err.to_string();
+                        } else {
+                            self.reload_workspace(ctx);
+                        }
+                    }
+                });
+            });
+        }
+
+        self.render_preview_modal(ctx);
+        self.render_clipboard_modal(ctx);
+
+        if self.control.as_ref().is_some_and(|(_, tx)| tx.is_closed()) {
+            self.control = None;
+        }
+        if let Some((action, _)) = &self.control {
+            let mut choice = None;
+            egui::Modal::new(egui::Id::new("control")).show(ctx, |ui| {
+                ui.heading("Remote control request");
+                ui.label(format!(
+                    "Allow {} to run {action:?} once?",
+                    self.peer_label()
+                ));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if components::secondary_button(ui, &p, "Deny").clicked()
+                        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        choice = Some(false);
+                    }
+                    if components::primary_button(ui, &p, true, "Allow once").clicked() {
+                        choice = Some(true);
+                    }
+                });
+            });
+            if let Some(allow) = choice
+                && let Some((_, tx)) = self.control.take()
+            {
+                let _ = tx.send(allow);
+            }
+        }
+
+        if self
+            .control_session_req
+            .as_ref()
+            .is_some_and(|(_, tx)| tx.is_closed())
+        {
+            self.control_session_req = None;
+        }
+        if let Some((pname, _)) = &self.control_session_req {
+            let pname = pname.clone();
+            let mut choice = None;
+            egui::Modal::new(egui::Id::new("control_session_req")).show(ctx, |ui| {
+                ui.heading("Interactive remote session");
+                ui.label(format!(
+                    "Allow {pname} to view screen previews and send touchpad, keyboard, shortcut, and app-launch inputs until you click Disconnect?"
+                ));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if components::secondary_button(ui, &p, "Deny").clicked()
+                        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        choice = Some(false);
+                    }
+                    if components::primary_button(ui, &p, true, "Approve session").clicked() {
+                        choice = Some(true);
+                    }
+                });
+            });
+            if let Some(allow) = choice
+                && let Some((_, tx)) = self.control_session_req.take()
+            {
+                let _ = tx.send(allow);
+            }
+        }
+
+        if self
+            .control_power_confirm
+            .as_ref()
+            .is_some_and(|(_, tx)| tx.is_closed())
+        {
+            self.control_power_confirm = None;
+        }
+        if let Some((op, _)) = &self.control_power_confirm {
+            let op = op.clone();
+            let mut choice = None;
+            egui::Modal::new(egui::Id::new("control_power_confirm")).show(ctx, |ui| {
+                ui.heading("Confirm power action");
+                ui.label(format!(
+                    "{} requested power action: '{op}'. Execute on this PC?",
+                    self.peer_label()
+                ));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if components::secondary_button(ui, &p, "Cancel").clicked()
+                        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        choice = Some(false);
+                    }
+                    if components::danger_button(ui, &p, &format!("Confirm {op}")).clicked() {
+                        choice = Some(true);
+                    }
+                });
+            });
+            if let Some(allow) = choice
+                && let Some((_, tx)) = self.control_power_confirm.take()
+            {
+                let _ = tx.send(allow);
+            }
+        }
+
+        if let Some((folder, entries)) = self.versions_modal.clone() {
+            let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            let mut restored_msg: Option<Result<PathBuf>> = None;
+            egui::Modal::new(egui::Id::new("sync_versions_modal")).show(ctx, |ui| {
+                ui.set_width(520.0);
+                ui.heading("Archived & safely deleted versions");
+                ui.label(
+                    RichText::new(folder.display().to_string())
+                        .size(12.0)
+                        .color(p.text_muted),
+                );
+                ui.add_space(6.0);
+                if entries.is_empty() {
+                    ui.label("No archived or safely trashed versions in .meldhop-versions yet.");
+                } else {
+                    egui::ScrollArea::vertical()
+                        .max_height(260.0)
+                        .show(ui, |ui| {
+                            for ver in &entries {
+                                egui::Frame::new()
+                                    .fill(p.bg)
+                                    .stroke(Stroke::new(1.0_f32, p.border))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::same(8))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            let kind_tag =
+                                                if ver.is_trash { "[Trash]" } else { "[Version]" };
+                                            ui.label(format!(
+                                                "{kind_tag} {} ({})",
+                                                ver.original_rel,
+                                                format_bytes(ver.size)
+                                            ));
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if components::soft_button(
+                                                        ui, &p, true, "Restore",
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        restored_msg =
+                                                            Some(crate::backup::restore_version(
+                                                                &folder,
+                                                                &ver.archived_rel,
+                                                            ));
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    });
+                                ui.add_space(4.0);
+                            }
+                        });
+                }
+                ui.add_space(6.0);
+                if components::secondary_button(ui, &p, "Close").clicked() {
+                    close = true;
+                }
+            });
+            if let Some(res) = restored_msg {
+                match res {
+                    Ok(path) => {
+                        self.backup_status = format!(
+                            "Restored {}",
+                            path.file_name().unwrap_or_default().to_string_lossy()
+                        );
+                        self.sync_stats_cache.clear();
+                    }
+                    Err(e) => self.error_banner = e.to_string(),
+                }
+                close = true;
+            }
+            if close {
+                self.versions_modal = None;
+            }
+        }
+
+        if let Some((rid, entry, mut name_buf)) = self.rename_entry_modal.clone() {
+            let mut action = None;
+            egui::Modal::new(egui::Id::new("rename_remote_entry")).show(ctx, |ui| {
+                ui.heading(format!("Rename {}", entry.name));
+                ui.add(egui::TextEdit::singleline(&mut name_buf).desired_width(280.0));
+                if let Some((_, _, orig)) = &mut self.rename_entry_modal {
+                    *orig = name_buf.clone();
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if components::secondary_button(ui, &p, "Cancel").clicked()
+                        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        action = Some(false);
+                    }
+                    if components::primary_button(ui, &p, !name_buf.trim().is_empty(), "Rename")
+                        .clicked()
+                    {
+                        action = Some(true);
+                    }
+                });
+            });
+            match action {
+                Some(false) => self.rename_entry_modal = None,
+                Some(true) => {
+                    self.rename_entry_modal = None;
+                    if let Some(peer) = self.peer.clone() {
+                        let fid = self.phone_breadcrumbs.last().map(|(id, _)| id.clone());
+                        net::spawn_remote_file_op(
+                            &self.runtime,
+                            peer,
+                            self.effective_hint_ip(),
+                            Share::RenameEntry {
+                                root_id: rid.clone(),
+                                entry_id: entry.id,
+                                new_name: name_buf.trim().to_string(),
+                            },
+                            Some((rid, fid)),
+                            self.events(ctx),
+                        );
+                    }
+                }
+                None => {}
+            }
+        }
+
+        if let Some((rid, entries)) = self.delete_entry_modal.clone() {
+            let mut choice = None;
+            egui::Modal::new(egui::Id::new("delete_remote_entry")).show(ctx, |ui| {
+                ui.heading("Confirm permanent delete");
+                ui.label(if entries.len() == 1 {
+                    format!("Delete '{}' from your paired folder?", entries[0].name)
+                } else {
+                    format!(
+                        "Delete {} selected items from your paired folder?",
+                        entries.len()
+                    )
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if components::secondary_button(ui, &p, "Cancel").clicked()
+                        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        choice = Some(false);
+                    }
+                    if components::danger_button(ui, &p, "Delete").clicked() {
+                        choice = Some(true);
+                    }
+                });
+            });
+            match choice {
+                Some(false) => self.delete_entry_modal = None,
+                Some(true) => {
+                    self.delete_entry_modal = None;
+                    if let Some(peer) = self.peer.clone() {
+                        let fid = self.phone_breadcrumbs.last().map(|(id, _)| id.clone());
+                        for e in entries {
+                            self.selected_file_ids.remove(&e.id);
+                            net::spawn_remote_file_op(
+                                &self.runtime,
+                                peer.clone(),
+                                self.effective_hint_ip(),
+                                Share::DeleteEntry {
+                                    root_id: rid.clone(),
+                                    entry_id: e.id,
+                                },
+                                Some((rid.clone(), fid.clone())),
+                                self.events(ctx),
+                            );
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+
+        if let Some(entry) = self.props_entry_modal.clone() {
+            let mut close = false;
+            egui::Modal::new(egui::Id::new("props_remote_entry")).show(ctx, |ui| {
+                ui.set_width(340.0);
+                ui.heading("Properties");
+                ui.label(format!("Name: {}", entry.name));
+                ui.label(format!(
+                    "Type: {}",
+                    if entry.is_dir {
+                        "Folder"
+                    } else {
+                        components::file_type_tag(&entry.name, "file")
+                    }
+                ));
+                if !entry.is_dir {
+                    ui.label(format!("Size: {}", format_bytes(entry.size)));
+                }
+                ui.label(
+                    RichText::new(format!("ID: {}", entry.id))
+                        .size(11.5)
+                        .color(p.text_muted),
+                );
+                ui.add_space(8.0);
+                if components::secondary_button(ui, &p, "Close").clicked()
+                    || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                {
+                    close = true;
+                }
+            });
+            if close {
+                self.props_entry_modal = None;
+            }
+        }
+    }
+}

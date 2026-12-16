@@ -28,7 +28,7 @@ android {
 }
 
 def stageRust = tasks.register('stageRust', Copy) {
-    def library = rootProject.file('../../target/aarch64-linux-android/release/libnexrelay_android.so')
+    def library = rootProject.file('../../target/aarch64-linux-android/release/libmeldhop_android.so')
     inputs.file(library)
     from library
     into layout.buildDirectory.dir('rust-libs/arm64-v8a')

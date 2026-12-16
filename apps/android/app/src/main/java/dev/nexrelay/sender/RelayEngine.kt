@@ -353,7 +353,7 @@ class RelayEngine(private val context: Context) {
         try {
             val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
             if (multicastLock == null) {
-                multicastLock = wifi?.createMulticastLock("NexRelay listener")?.apply {
+                multicastLock = wifi?.createMulticastLock("MeldHop listener")?.apply {
                     setReferenceCounted(false)
                 }
             }
@@ -857,7 +857,7 @@ class RelayEngine(private val context: Context) {
                             }
                         })
                 }
-                database.insertInbox(item.url, peerName, null, "text", "sent", prefix.length, "delivered")
+                database.insertInbox(item.url, peerName, null, "download", "sent", prefix.length, "delivered")
             } catch (_: Exception) {
                 if (store === database) errorMessage = "Checkpoint delivery unconfirmed. Check the connection and partial file."
             } finally {
@@ -885,7 +885,7 @@ class RelayEngine(private val context: Context) {
             return
         }
         val targetPeer = peerName.ifBlank { "My PC" }
-        val rowId = store.insertInbox(url, targetPeer, null, "text", "sent", url.length.toLong(), "sending")
+        val rowId = store.insertInbox(url, targetPeer, null, "download", "sent", url.length.toLong(), "sending")
         val tid = nextTransferId.getAndIncrement()
         activeTransferId = tid
         activeTransferLabel = "Sending download link…"
@@ -1034,7 +1034,7 @@ class RelayEngine(private val context: Context) {
                 if (!windowFocused || !isSharedClipboardEnabled() || !RelayBridge.safeClip(text)) return@post
                 lastSharedClipText = text
                 lastSharedImageHash = null
-                cm?.setPrimaryClip(ClipData.newPlainText("NexRelay", text))
+                cm?.setPrimaryClip(ClipData.newPlainText("MeldHop", text))
             } catch (_: Exception) {
             }
         }
@@ -1050,7 +1050,7 @@ class RelayEngine(private val context: Context) {
                 val uri = FileProvider.getUriForFile(context, "dev.nexrelay.sender.fileprovider", file)
                 lastSharedImageHash = sha256Hex
                 lastSharedClipText = null
-                cm?.setPrimaryClip(ClipData.newUri(context.contentResolver, "NexRelay", uri))
+                cm?.setPrimaryClip(ClipData.newUri(context.contentResolver, "MeldHop", uri))
             } catch (_: Exception) {
             }
         }
@@ -1149,7 +1149,7 @@ class RelayEngine(private val context: Context) {
 
     private inline fun withMulticastLock(block: () -> Unit) {
         val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
-        val lock = wifi?.createMulticastLock("NexRelay transfer")
+        val lock = wifi?.createMulticastLock("MeldHop transfer")
         lock?.acquire()
         try {
             block()
@@ -1210,7 +1210,7 @@ class RelayEngine(private val context: Context) {
             return "Battery $percent% · $source · $network · ${formatBytes(context.filesDir.usableSpace)} available"
         }
         check(isPermEnabled("perm_media_controls", true)) { "Controls disabled for this PC" }
-        check(windowFocused) { "Open NexRelay on the phone" }
+        check(windowFocused) { "Open MeldHop on the phone" }
         when (action) {
             "VolumeUp", "VolumeDown", "Mute" -> audio.adjustStreamVolume(
                 android.media.AudioManager.STREAM_MUSIC,
@@ -1319,7 +1319,7 @@ class RelayEngine(private val context: Context) {
                 if (!windowFocused || approval != null) {
                     return JSONObject().put("approved", false)
                         .put("session_id", JSONObject.NULL)
-                        .put("message", "Phone must be open in NexRelay to approve.").toString()
+                        .put("message", "Phone must be open in MeldHop to approve.").toString()
                 }
                 approval = pending
             }
@@ -1395,7 +1395,7 @@ class RelayEngine(private val context: Context) {
             return if (frame != null) {
                 JSONObject().put("ok", true).put("width", frame.first).put("height", frame.second)
                     .put("jpeg_base64", frame.third)
-                    .put("message", "Captured NexRelay window preview (OS-wide capture requires MediaProjection consent)").toString()
+                    .put("message", "Captured MeldHop window preview (OS-wide capture requires MediaProjection consent)").toString()
             } else {
                 JSONObject().put("ok", false).put("width", 0).put("height", 0)
                     .put("jpeg_base64", "").put("message", "Preview unavailable while screen is closed").toString()
@@ -1444,14 +1444,14 @@ class RelayEngine(private val context: Context) {
         override fun onIncomingText(text: String, remoteIp: String) {
             authorize()
             store.insertInbox(text, peerName.ifBlank { "My PC" }, null, "text", "received", text.length.toLong(), "delivered")
-            postIncomingNotification("Note / link received", "Open NexRelay to review")
+            postIncomingNotification("Note / link received", "Open MeldHop to review")
             notifyObservers()
         }
 
         override fun onIncomingSyncText(msgId: String, text: String, remoteIp: String) {
             authorize()
             store.insertInbox(text, peerName.ifBlank { "My PC" }, null, "text", "received", text.length.toLong(), "delivered", null, msgId)
-            postIncomingNotification("Note / link received", "Open NexRelay to review")
+            postIncomingNotification("Note / link received", "Open MeldHop to review")
             notifyObservers()
         }
 
@@ -1471,7 +1471,7 @@ class RelayEngine(private val context: Context) {
                     store.setPref("pending_clip_apply", text)
                 }
             }
-            postIncomingNotification("Clipboard received", "Open NexRelay to review")
+            postIncomingNotification("Clipboard received", "Open MeldHop to review")
             notifyObservers()
         }
 
@@ -1516,7 +1516,7 @@ class RelayEngine(private val context: Context) {
             try {
                 val id = store.insertDownloadHandoff("received",url,name,size,total,true,"Paused")
                 val dir = File(context.filesDir,"inbox/downloads${store.scope}/$id")
-                check(store.insertInbox(url,peerName,null,"text","received",size,"delivered") > 0)
+                check(store.insertInbox(url,peerName,null,"download","received",size,"delivered") > 0)
                 ManagedDownload.adopt(java.net.URL(url),dir,File(path),size,total,
                     obj.getString("validator"),obj.getString("sha256_hex"))
                 db.setTransactionSuccessful()
@@ -1537,7 +1537,7 @@ class RelayEngine(private val context: Context) {
             val resumable = obj.optBoolean("resumable", false)
             val targetPeer = peerName.ifBlank { "My PC" }
             store.insertDownloadHandoff("received", url, filename, bytesDone, totalBytes, resumable, "received_handoff")
-            store.insertInbox(url, targetPeer, null, "text", "received", url.length.toLong(), "delivered")
+            store.insertInbox(url, targetPeer, null, "download", "received", url.length.toLong(), "delivered")
             postIncomingNotification("Download handed off", filename ?: url)
             notifyObservers()
         }
@@ -1623,7 +1623,7 @@ class RelayEngine(private val context: Context) {
             synchronized(this@RelayEngine) {
                 if (!windowFocused || approval != null) {
                     return JSONObject().put("ok", false)
-                        .put("message", "Open NexRelay on phone to approve sensitive preview.").toString()
+                        .put("message", "Open MeldHop on phone to approve sensitive preview.").toString()
                 }
                 approval = pending
             }
@@ -1660,7 +1660,7 @@ class RelayEngine(private val context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
             nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_STATUS, "NexRelay Local Listener", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(CHANNEL_STATUS, "MeldHop Local Listener", NotificationManager.IMPORTANCE_LOW)
             )
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL_INCOMING, "Incoming Transfers", NotificationManager.IMPORTANCE_DEFAULT)
@@ -1677,7 +1677,7 @@ class RelayEngine(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notif = NotificationCompat.Builder(context, CHANNEL_INCOMING)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setSmallIcon(R.drawable.ic_stat_meldhop)
             .setContentTitle(title)
             .setContentText(body)
             .setAutoCancel(true)

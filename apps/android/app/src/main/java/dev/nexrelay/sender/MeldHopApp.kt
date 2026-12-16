@@ -2,7 +2,7 @@ package dev.nexrelay.sender
 
 import android.app.Application
 
-class NexRelayApp : Application() {
+class MeldHopApp : Application() {
     lateinit var engine: RelayEngine
         private set
 

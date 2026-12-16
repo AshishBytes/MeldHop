@@ -1,6 +1,6 @@
-# Contributing to NexRelay
+# Contributing to MeldHop
 
-Thank you for contributing to NexRelay. NexRelay moves files, screenshots, links, notes, and opt-in clipboard items directly between nearby devices over local Wi-Fi or hotspot without accounts, DNS, internet access, or cloud relays.
+Thank you for contributing to MeldHop. MeldHop moves files, screenshots, links, notes, and opt-in clipboard items directly between nearby devices over local Wi-Fi or hotspot without accounts, DNS, internet access, or cloud relays.
 
 Please review our [Code of Conduct](CODE_OF_CONDUCT.md) and [Security Policy](SECURITY.md) before participating.
 
@@ -25,18 +25,18 @@ Please review our [Code of Conduct](CODE_OF_CONDUCT.md) and [Security Policy](SE
 ### Workspace Layout
 
 ```text
-NexRelay/
+MeldHop/
 ├── crates/
 │   ├── protocol/      Wire constants, versioning, and invitation parsing
 │   └── transfer/      Session policy, QUIC/mTLS transport, and streaming file I/O
 ├── apps/
-│   ├── cli/           Command-line sender/receiver (nexrelay)
-│   ├── desktop/       Windows GUI adapter (nexrelay-desktop, egui/eframe + wgpu)
+│   ├── cli/           Command-line sender/receiver (meldhop)
+│   ├── desktop/       Windows GUI adapter (meldhop-desktop, egui/eframe + wgpu)
 │   └── android/
-│       ├── native/    Rust JNI bindings (nexrelay-android)
+│       ├── native/    Rust JNI bindings (meldhop-android)
 │       └── app/       Android Kotlin app, Share intents, SAF grants, QR scanner
 ├── docs/              Architecture, code signing, wire protocol, hotspot test procedure, roadmap
-├── installer/         Windows Inno Setup installer script (`nexrelay.iss`) and portable markers
+├── installer/         Windows Inno Setup installer script (`meldhop.iss`) and portable markers
 ├── site/              GitHub Pages landing website (`index.html`)
 └── scripts/           Android NDK cross-compile, link checker, and hotspot test automation
 ```
@@ -65,8 +65,8 @@ cargo test --workspace --locked
 .\scripts\check-links.ps1
 
 # Windows release binaries
-cargo build --locked --release -p nexrelay
-cargo build --locked --release -p nexrelay-desktop
+cargo build --locked --release -p meldhop
+cargo build --locked --release -p meldhop-desktop
 ```
 
 ### 2. Android NDK & APK Build (when touching protocol, transfer, JNI, or Android UI)
@@ -119,7 +119,7 @@ Maintainers ship releases via [`.github/workflows/release.yml`](.github/workflow
 
 1. Update `[workspace.package].version` in `Cargo.toml`, refresh `Cargo.lock`, set matching `versionName` and strictly incremented `versionCode` in `apps/android/app/build.gradle`, and move unreleased notes into a dated heading in `CHANGELOG.md`.
 2. Run `.github/workflows/release.yml` via `workflow_dispatch` with `dry_run=true` to test preflight checks, Windows x64/ARM64 compilation, Android APK signing, Inno Setup packaging, and the silent x64 installer/uninstaller smoke test.
-3. Create and push an annotated `v*.*.*` tag (`git tag -a vX.Y.Z -m "NexRelay X.Y.Z"`). The workflow creates a draft release, downloads and checks `SHA256SUMS.txt`, generates SLSA build provenance attestations, and publishes the release.
+3. Create and push an annotated `v*.*.*` tag (`git tag -a vX.Y.Z -m "MeldHop X.Y.Z"`). The workflow creates a draft release, downloads and checks `SHA256SUMS.txt`, generates SLSA build provenance attestations, and publishes the release.
 4. For signing keys and binary verification policy, see [docs/code-signing.md](docs/code-signing.md).
 
 ---
@@ -132,4 +132,4 @@ Maintainers ship releases via [`.github/workflows/release.yml`](.github/workflow
 
 ## License
 
-By contributing to NexRelay, you agree that your contributions are licensed under the [MIT License](LICENSE).
+By contributing to MeldHop, you agree that your contributions are licensed under the [MIT License](LICENSE).

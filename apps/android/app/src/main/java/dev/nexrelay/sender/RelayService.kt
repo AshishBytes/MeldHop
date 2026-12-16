@@ -35,13 +35,13 @@ class RelayService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            (application as NexRelayApp).engine.stopListener()
+            (application as MeldHopApp).engine.stopListener()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
 
-        val engine = (application as NexRelayApp).engine
+        val engine = (application as MeldHopApp).engine
         if (engine.peerJson == null) {
             stopSelf()
             return START_NOT_STICKY
@@ -60,8 +60,8 @@ class RelayService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notif = NotificationCompat.Builder(this, RelayEngine.CHANNEL_STATUS)
-            .setSmallIcon(android.R.drawable.stat_sys_upload_done)
-            .setContentTitle("NexRelay · ${engine.peerName.ifBlank { "My PC" }}")
+            .setSmallIcon(R.drawable.ic_stat_meldhop)
+            .setContentTitle("MeldHop · ${engine.peerName.ifBlank { "My PC" }}")
             .setContentText("Ready for offline local transfers on hotspot or Wi-Fi")
             .setOngoing(true)
             .setContentIntent(openIntent)

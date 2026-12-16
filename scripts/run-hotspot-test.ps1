@@ -1,4 +1,4 @@
-# NexRelay Physical Hotspot Test - Run this after going offline
+# MeldHop Physical Hotspot Test - Run this after going offline
 # This script will guide you through the entire test procedure
 
 param(
@@ -43,7 +43,7 @@ Remove-Item .demo\reject-test.bin -ErrorAction SilentlyContinue
 Remove-Item .demo\reject.invite -ErrorAction SilentlyContinue
 Remove-Item .demo\corrupted.invite -ErrorAction SilentlyContinue
 
-Write-Host "`n=== NexRelay Physical Hotspot Test ===" -ForegroundColor Cyan
+Write-Host "`n=== MeldHop Physical Hotspot Test ===" -ForegroundColor Cyan
 Write-Host "Device: OnePlus Nord AC2001 (Android API 31)`n" -ForegroundColor Gray
 
 # Step 1: Verify ADB connection
@@ -127,7 +127,7 @@ $receiverJob = Start-Job -ScriptBlock {
     param($localAppData, $windowsIP)
     . "$localAppData\NexRelayBuild\env.ps1"
     Set-Location $using:PWD
-    & .\target\release\nexrelay.exe receive "${windowsIP}:46271" .demo/from-phone.bin .demo/windows.invite 2>&1
+    & .\target\release\meldhop.exe receive "${windowsIP}:46271" .demo/from-phone.bin .demo/windows.invite 2>&1
 } -ArgumentList $env:LOCALAPPDATA, $windowsIP
 
 Start-Sleep -Seconds 3
@@ -140,12 +140,12 @@ if ($receiverJob.State -ne 'Running') {
 Write-Host "  [OK] Windows receiver listening on ${windowsIP}:46271" -ForegroundColor Green
 
 # Send invitation to phone
-adb push .demo\windows.invite /data/local/tmp/nexrelay-demo/windows.invite 2>&1 | Out-Null ; if ($LASTEXITCODE -eq 0) { }
+adb push .demo\windows.invite /data/local/tmp/meldhop-demo/windows.invite 2>&1 | Out-Null ; if ($LASTEXITCODE -eq 0) { }
 Write-Host "  [OK] Invitation delivered to phone" -ForegroundColor Green
 
 # Send file from phone
 Write-Host "  [->] Sending from Android..." -ForegroundColor Gray
-$cdAndSend = "cd /data/local/tmp/nexrelay-demo; ./nexrelay send windows.invite phone.bin"
+$cdAndSend = "cd /data/local/tmp/meldhop-demo; ./meldhop send windows.invite phone.bin"
 $sendResult = adb shell $cdAndSend 2>&1
 Write-Host "  $sendResult" -ForegroundColor Gray
 
@@ -164,7 +164,7 @@ if ($receiverOutput -match $bytesPattern) {
 }
 
 # Verify hashes
-$hashCmd = "cd /data/local/tmp/nexrelay-demo; sha256sum phone.bin"
+$hashCmd = "cd /data/local/tmp/meldhop-demo; sha256sum phone.bin"
 $androidHashRaw = adb shell $hashCmd
 $androidHash = $androidHashRaw.Split()[0].Trim()
 $windowsHash = (Get-FileHash .demo\from-phone.bin -Algorithm SHA256).Hash.ToLower()
@@ -202,7 +202,7 @@ if ($androidHash -eq $windowsHash) {
 # Wait for ports to clear
 Write-Host "  Waiting for ports to clear..." -ForegroundColor Gray
 Start-Sleep -Seconds 5
-adb shell "pkill nexrelay" 2>$null
+adb shell "pkill meldhop" 2>$null
 
 # Step 5: Test Windows to Android
 Write-Host "`n[5/9] Testing Windows to Android transfer..." -ForegroundColor Yellow
@@ -219,7 +219,7 @@ Write-Host "  Windows source SHA-256: $winSrcHash" -ForegroundColor Gray
 
 # Start Android receiver in background
 $androidRecv = Start-Job -ScriptBlock {
-    $recvCmd = "cd /data/local/tmp/nexrelay-demo; ./nexrelay receive ${using:phoneIP}:46271 from-windows.bin phone.invite"
+    $recvCmd = "cd /data/local/tmp/meldhop-demo; ./meldhop receive ${using:phoneIP}:46271 from-windows.bin phone.invite"
     adb shell $recvCmd 2>&1
 }
 
@@ -227,11 +227,11 @@ Start-Sleep -Seconds 3
 Write-Host "  [OK] Android receiver listening" -ForegroundColor Green
 
 # Pull invitation and send
-adb pull /data/local/tmp/nexrelay-demo/phone.invite .demo/phone.invite 2>&1 | Out-Null ; if ($LASTEXITCODE -eq 0) { }
+adb pull /data/local/tmp/meldhop-demo/phone.invite .demo/phone.invite 2>&1 | Out-Null ; if ($LASTEXITCODE -eq 0) { }
 Write-Host "  [OK] Invitation retrieved" -ForegroundColor Green
 
 Write-Host "  [->] Sending from Windows..." -ForegroundColor Gray
-$winSendOutput = & .\target\release\nexrelay.exe send .demo/phone.invite .demo/windows.bin 2>&1
+$winSendOutput = & .\target\release\meldhop.exe send .demo/phone.invite .demo/windows.bin 2>&1
 Write-Host "  $winSendOutput" -ForegroundColor Gray
 
 # Wait for Android receiver
@@ -246,7 +246,7 @@ if ($androidOutput -match 'Stored (\d+) bytes') {
 }
 
 # Verify hashes
-$hashCmd2 = "cd /data/local/tmp/nexrelay-demo; sha256sum from-windows.bin"
+$hashCmd2 = "cd /data/local/tmp/meldhop-demo; sha256sum from-windows.bin"
 $androidDestHash = (adb shell $hashCmd2).Split()[0].Trim()
 
 Write-Host "`n  Windows SHA-256:  $winSrcHash" -ForegroundColor Gray
@@ -273,7 +273,7 @@ $rejectRecv = Start-Job -ScriptBlock {
     param($localAppData, $windowsIP)
     . "$localAppData\NexRelayBuild\env.ps1"
     Set-Location $using:PWD
-    & .\target\release\nexrelay.exe receive "${windowsIP}:46272" .demo/reject-test.bin .demo/reject.invite 2>&1
+    & .\target\release\meldhop.exe receive "${windowsIP}:46272" .demo/reject-test.bin .demo/reject.invite 2>&1
 } -ArgumentList $env:LOCALAPPDATA, $windowsIP
 
 Start-Sleep -Seconds 2
@@ -287,8 +287,8 @@ $inviteData | ConvertTo-Json -Compress | Set-Content .demo\corrupted.invite
 Write-Host "  [OK] Created corrupted invitation" -ForegroundColor Gray
 
 # Try to send with wrong credentials
-adb push .demo\corrupted.invite /data/local/tmp/nexrelay-demo/corrupted.invite 2>&1 | Out-Null ; if ($LASTEXITCODE -eq 0) { }
-$badSendCmd = "cd /data/local/tmp/nexrelay-demo; ./nexrelay send corrupted.invite phone.bin"
+adb push .demo\corrupted.invite /data/local/tmp/meldhop-demo/corrupted.invite 2>&1 | Out-Null ; if ($LASTEXITCODE -eq 0) { }
+$badSendCmd = "cd /data/local/tmp/meldhop-demo; ./meldhop send corrupted.invite phone.bin"
 $badSend = adb shell $badSendCmd 2>&1
 
 # Stop receiver
@@ -317,7 +317,7 @@ Write-Host "  [OK] Results saved to .demo\hotspot-test-result.json" -ForegroundC
 
 # Step 8: Cleanup
 Write-Host "`n[8/9] Cleaning up test files..." -ForegroundColor Yellow
-adb shell "rm -rf /data/local/tmp/nexrelay-demo" 2>&1 | Out-Null
+adb shell "rm -rf /data/local/tmp/meldhop-demo" 2>&1 | Out-Null
 Write-Host "  [OK] Android files removed" -ForegroundColor Green
 
 # Step 9: Summary

@@ -1,4 +1,4 @@
-# NexRelay Documentation Assets
+# MeldHop Documentation Assets
 
 This directory contains screenshots and visual assets for the documentation.
 
@@ -12,7 +12,7 @@ Please capture and add the following screenshots to improve the README:
 - **Purpose:** Main README header image showing the pairing flow
 
 ### 2. `windows-receive.png` - Windows Receiver Screen
-- **What to show:** The NexRelay Windows desktop app in "Receive" mode with:
+- **What to show:** The MeldHop Windows desktop app showing:
   - IP address field filled
   - Save location selected
   - QR code displayed
@@ -20,7 +20,7 @@ Please capture and add the following screenshots to improve the README:
 - **Dimensions:** ~800x600px
 
 ### 3. `android-sender.png` - Android App
-- **What to show:** The NexRelay Sender app on Android showing:
+- **What to show:** The MeldHop Android app showing:
   - "Scan Windows QR" button
   - Transfer progress or success state
 - **Dimensions:** ~400x700px (phone screenshot)
@@ -45,5 +45,5 @@ Please capture and add the following screenshots to improve the README:
 
 Images are referenced in the main README like:
 ```markdown
-![NexRelay in action](docs/assets/hero.png)
+![MeldHop in action](docs/assets/hero.png)
 ```
