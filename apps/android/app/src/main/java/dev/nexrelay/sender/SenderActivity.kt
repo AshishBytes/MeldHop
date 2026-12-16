@@ -60,7 +60,7 @@ class SenderActivity : Activity() {
         private const val REQ_PICK_FILES = 102
         private const val REQ_PICK_TREE = 103
         private const val PAIR_PREFIX = "nexrelay-pair:"
-        private val TIMELINE_CATEGORIES = listOf("All", "Saved", "File", "Screenshot", "Photo", "Link", "Note", "Clipboard")
+        private val TIMELINE_CATEGORIES = listOf("All", "Saved", "File", "Screenshot", "Photo", "Video", "Document", "Link", "Note", "Clipboard")
 
         private val COL_BG = Color.parseColor("#F8FAFC")
         private val COL_SURFACE = Color.parseColor("#FFFFFF")
@@ -251,6 +251,168 @@ class SenderActivity : Activity() {
         }
     }
 
+    private fun openRemotePcDialog() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        val statusText = TextView(this).apply {
+            text = if (engine.outgoingRemoteSessionId != null) "Session active" else "Tap Start session (approve on PC first)"
+            textSize = 12.5f
+            setTextColor(COL_TEXT_SECONDARY)
+            setPadding(0, 0, 0, dp(8))
+        }
+        box.addView(statusText)
+        val previewImg = ImageView(this).apply {
+            adjustViewBounds = true
+            visibility = View.GONE
+        }
+        fun sendCmd(cmdObj: org.json.JSONObject, onMsg: ((String) -> Unit)? = null) {
+            val sid = engine.outgoingRemoteSessionId ?: run {
+                statusText.text = "Start a session first."
+                return
+            }
+            engine.requestPc(org.json.JSONObject().put("kind", "ControlInput").put("session_id", sid).put("command", cmdObj)) { res ->
+                val obj = res.getOrNull()
+                if (obj == null) {
+                    statusText.text = res.exceptionOrNull()?.message ?: "Control failed"
+                } else {
+                    val ok = obj.optBoolean("ok", false)
+                    val msg = obj.optString("message", "")
+                    statusText.text = msg
+                    if (!ok && msg.contains("Session", ignoreCase = true)) {
+                        engine.setOutgoingRemoteSession(null)
+                    }
+                    onMsg?.invoke(msg)
+                }
+            }
+        }
+        val sesRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        sesRow.addView(makePrimaryButton(if (engine.outgoingRemoteSessionId == null) "Start session" else "Stop session") {
+            if (engine.outgoingRemoteSessionId == null) {
+                statusText.text = "Waiting for approval on PC…"
+                engine.requestPc(org.json.JSONObject().put("kind", "StartControlSession")) { res ->
+                    val obj = res.getOrNull()
+                    if (obj?.optBoolean("approved", false) == true) {
+                        engine.setOutgoingRemoteSession(obj.optString("session_id"))
+                        statusText.text = "Remote session active!"
+                    } else {
+                        statusText.text = obj?.optString("message") ?: (res.exceptionOrNull()?.message ?: "Denied")
+                    }
+                }
+            } else {
+                engine.stopOutgoingRemoteControl()
+                statusText.text = "Session stopped."
+            }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
+        sesRow.addView(makeSecondaryButton("Refresh screen") {
+            val sid = engine.outgoingRemoteSessionId ?: return@makeSecondaryButton
+            engine.requestPc(org.json.JSONObject().put("kind", "ScreenPreviewRequest").put("session_id", sid)) { res ->
+                val obj = res.getOrNull()
+                val b64 = obj?.optString("jpeg_base64").orEmpty()
+                if (obj?.optBoolean("ok") == true && b64.isNotEmpty()) {
+                    val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    if (bmp != null) {
+                        previewImg.setImageBitmap(bmp)
+                        previewImg.visibility = View.VISIBLE
+                        statusText.text = obj.optString("message", "Preview updated")
+                    }
+                } else {
+                    statusText.text = obj?.optString("message") ?: "Preview failed"
+                }
+            }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        box.addView(sesRow)
+        box.addView(previewImg, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(160)).apply { topMargin = dp(8) })
+
+        var lastX = 0f; var lastY = 0f; var downX = 0f; var downY = 0f; var lastSentMs = 0L
+        var accDx = 0f; var accDy = 0f
+        val pad = TextView(this).apply {
+            text = "Touchpad · Drag to move cursor, tap to click"
+            gravity = Gravity.CENTER
+            textSize = 12.5f
+            setTextColor(COL_TEXT_SECONDARY)
+            background = cardDrawable(COL_BG, COL_BLUE_BORDER, 12)
+            setOnTouchListener { _, ev ->
+                when (ev.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        downX = ev.x; downY = ev.y; lastX = ev.x; lastY = ev.y; accDx = 0f; accDy = 0f; true
+                    }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        accDx += (ev.x - lastX) * 1.4f; accDy += (ev.y - lastY) * 1.4f
+                        lastX = ev.x; lastY = ev.y
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now - lastSentMs >= 50L && (kotlin.math.abs(accDx) >= 2f || kotlin.math.abs(accDy) >= 2f)) {
+                            val dx = accDx.toInt().coerceIn(-600, 600); val dy = accDy.toInt().coerceIn(-600, 600)
+                            accDx = 0f; accDy = 0f; lastSentMs = now
+                            sendCmd(org.json.JSONObject().put("cmd", "PointerMove").put("dx", dx).put("dy", dy))
+                        }
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_UP -> {
+                        if (kotlin.math.hypot((ev.x - downX).toDouble(), (ev.y - downY).toDouble()) < 14.0) {
+                            sendCmd(org.json.JSONObject().put("cmd", "PointerTap").put("button", 0))
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+        box.addView(pad, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(120)).apply { topMargin = dp(8) })
+
+        val btns1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf(
+            "L Click" to org.json.JSONObject().put("cmd", "PointerTap").put("button", 0),
+            "R Click" to org.json.JSONObject().put("cmd", "PointerTap").put("button", 1),
+            "Scroll ↑" to org.json.JSONObject().put("cmd", "Scroll").put("dx", 0).put("dy", 120),
+            "Scroll ↓" to org.json.JSONObject().put("cmd", "Scroll").put("dx", 0).put("dy", -120)
+        ).forEach { (label, c) ->
+            btns1.addView(makeCompactChipButton(label) { sendCmd(c) }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(4) })
+        }
+        box.addView(btns1, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+
+        val btns2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf(
+            "Alt+Tab" to org.json.JSONObject().put("cmd", "SwitchWindow").put("forward", true),
+            "F5 Slides" to org.json.JSONObject().put("cmd", "Gesture").put("name", "start_presentation"),
+            "Prev" to org.json.JSONObject().put("cmd", "Gesture").put("name", "prev_slide"),
+            "Next" to org.json.JSONObject().put("cmd", "Gesture").put("name", "next_slide"),
+            "Esc" to org.json.JSONObject().put("cmd", "Gesture").put("name", "end_presentation")
+        ).forEach { (label, c) ->
+            btns2.addView(makeCompactChipButton(label) { sendCmd(c) }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(4) })
+        }
+        box.addView(btns2, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
+
+        var typed = ""
+        val keyInput = makeStyledInput(hintText = "Type text for PC", initialText = "", minLinesCount = 1, bg = COL_SURFACE) { typed = it }
+        box.addView(keyInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        val keyRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        keyRow.addView(makeSecondaryButton("Send text") {
+            if (typed.isNotEmpty()) sendCmd(org.json.JSONObject().put("cmd", "TypeText").put("text", typed))
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(4) })
+        keyRow.addView(makeSecondaryButton("Apps…") {
+            val apps = arrayOf("browser", "files", "notepad", "calculator", "settings")
+            lightAlertBuilder().setTitle("Open allowlisted PC app").setItems(apps) { _, i ->
+                sendCmd(org.json.JSONObject().put("cmd", "LaunchApp").put("app_id", apps[i]))
+            }.show()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(4) })
+        keyRow.addView(makeSecondaryButton("Power…") {
+            val ops = arrayOf("lock", "sleep", "restart", "shutdown")
+            lightAlertBuilder().setTitle("Power action (PC confirms first)").setItems(ops) { _, i ->
+                sendCmd(org.json.JSONObject().put("cmd", "PowerAction").put("op", ops[i]))
+            }.show()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        box.addView(keyRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+
+        val scroller = ScrollView(this).apply { addView(box) }
+        lightAlertBuilder().setTitle("Remote control ${peerDisplayName()}")
+            .setView(scroller)
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
     private fun lightAlertBuilder(): AlertDialog.Builder {
         return AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
     }
@@ -296,6 +458,71 @@ class SenderActivity : Activity() {
         super.onCreate(savedInstanceState)
         engine = (application as NexRelayApp).engine
         manualIpDraft = engine.getManualPeerIp()
+        engine.remoteHostUiBridge = object : RelayEngine.RemoteHostUiBridge {
+            override fun captureWindowJpegBase64(): Triple<Int, Int, String>? {
+                var result: Triple<Int, Int, String>? = null
+                val latch = java.util.concurrent.CountDownLatch(1)
+                runOnUiThread {
+                    try {
+                        val v = window.decorView.rootView
+                        if (v.width > 0 && v.height > 0) {
+                            val bmp = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
+                            val c = android.graphics.Canvas(bmp)
+                            v.draw(c)
+                            val targetW = 360.coerceAtMost(v.width)
+                            val targetH = ((v.height.toLong() * targetW) / v.width).toInt().coerceAtLeast(1)
+                            val scaled = Bitmap.createScaledBitmap(bmp, targetW, targetH, true)
+                            if (scaled !== bmp) bmp.recycle()
+                            val baos = java.io.ByteArrayOutputStream()
+                            scaled.compress(Bitmap.CompressFormat.JPEG, 55, baos)
+                            scaled.recycle()
+                            val b64 = android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP)
+                            result = Triple(targetW, targetH, b64)
+                        }
+                    } catch (_: Exception) {
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+                latch.await(2, java.util.concurrent.TimeUnit.SECONDS)
+                return result
+            }
+
+            override fun handleRemoteInput(cmdJson: String): String {
+                val cmd = org.json.JSONObject(cmdJson)
+                return when (cmd.optString("cmd")) {
+                    "TypeText" -> {
+                        val text = cmd.optString("text")
+                        runOnUiThread {
+                            noteDraft = (noteDraft + text).take(4096)
+                            workspaceComposerEdit.setText(noteDraft)
+                            workspaceComposerEdit.setSelection(noteDraft.length)
+                        }
+                        "Typed ${text.length} chars into composer"
+                    }
+                    "Gesture" -> {
+                        val name = cmd.optString("name")
+                        runOnUiThread {
+                            when (name) {
+                                "home" -> startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME))
+                                "back" -> {
+                                    if (renderedTab != MainTab.WORKSPACE) switchTab(MainTab.WORKSPACE)
+                                    else moveTaskToBack(true)
+                                }
+                                "recents" -> Toast.makeText(this@SenderActivity, "OS Recents requires system Accessibility service permission", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        "Dispatched gesture $name"
+                    }
+                    "Scroll" -> {
+                        val dy = cmd.optInt("dy", 0)
+                        runOnUiThread { contentScroll.smoothScrollBy(0, dy) }
+                        "Scrolled NexRelay view"
+                    }
+                    else -> "Handled ${cmd.optString("cmd")} inside NexRelay (system-wide pointer requires Accessibility consent)"
+                }
+            }
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 100)
@@ -1468,23 +1695,53 @@ class SenderActivity : Activity() {
     }
 
     private var approvalBar: LinearLayout? = null
+    private var remoteActiveBar: LinearLayout? = null
     private fun render() {
         updateHeaderChrome()
+        remoteActiveBar?.let { mainColumn.removeView(it) }
+        val activeRemote = engine.incomingRemoteSessionId != null || engine.outgoingRemoteSessionId != null
+        remoteActiveBar = if (activeRemote) {
+            LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundColor(COL_BLUE_SOFT)
+                setPadding(dp(16), dp(6), dp(12), dp(6))
+                val label = when {
+                    engine.incomingRemoteSessionId != null && engine.outgoingRemoteSessionId != null -> "Bidirectional remote control active"
+                    engine.incomingRemoteSessionId != null -> "${peerDisplayName()} has an active remote session"
+                    else -> "Controlling ${peerDisplayName()}"
+                }
+                addView(TextView(context).apply {
+                    text = label
+                    textSize = 12.5f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(COL_BLUE_DARK)
+                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                addView(makeSecondaryButton("Stop") {
+                    engine.stopIncomingRemoteControl()
+                    engine.stopOutgoingRemoteControl()
+                })
+            }.also { mainColumn.addView(it, 1) }
+        } else null
         approvalBar?.let { mainColumn.removeView(it) }
         approvalBar = engine.approval?.let { pending ->
             LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setBackgroundColor(COL_AMBER_BG)
                 addView(TextView(context).apply {
-                    text = "Allow ${engine.peerName} to use ${pending.command} once?"
+                    text = if (pending.isSession) {
+                        "Allow ${engine.peerName} to view NexRelay screen previews and send navigation/keyboard inputs?"
+                    } else {
+                        "Allow ${engine.peerName} to use ${pending.command} once?"
+                    }
                     setTextColor(COL_TEXT_PRIMARY)
                     setPadding(dp(16),dp(8),dp(16),dp(8))
                 })
                 addView(LinearLayout(context).apply {
                     addView(makeSecondaryButton("Deny") { pending.result.offer(false) })
-                    addView(makePrimaryButton("Allow once") { pending.result.offer(true) })
+                    addView(makePrimaryButton(if (pending.isSession) "Approve session" else "Allow once") { pending.result.offer(true) })
                 })
-            }.also { mainColumn.addView(it,1) }
+            }.also { mainColumn.addView(it, if (remoteActiveBar != null) 2 else 1) }
         }
 
         val err = engine.errorMessage
@@ -2287,41 +2544,196 @@ class SenderActivity : Activity() {
         }
     }
 
-    private fun browsePc(root: String? = null, folder: String? = null, title: String = "PC folders") {
+    private var browseFilter = "All"
+    private var browseSort = "Name"
+    private var browseFavoritesOnly = false
+
+    private fun browsePc(root: String? = null, folder: String? = null, title: String = "PC folders", rootWritable: Boolean = false) {
         val request = org.json.JSONObject().put("kind",if(root==null) "ListRoots" else "ListFolder")
         if (root!=null) request.put("root_id",root).put("folder_id",folder ?: org.json.JSONObject.NULL)
         engine.requestPc(request) { result ->
             if (isFinishing || isDestroyed) return@requestPc
-            val data = result.getOrNull()?.optJSONArray(if(root==null) "roots" else "entries")
-            if (data == null || data.length()==0) {
-                Toast.makeText(this, if(data==null) "PC unavailable or access revoked" else "No shared items",Toast.LENGTH_SHORT).show()
+            val obj = result.getOrNull()
+            val data = obj?.optJSONArray(if(root==null) "roots" else "entries")
+            if (data == null) {
+                Toast.makeText(this, "PC unavailable or access revoked", Toast.LENGTH_SHORT).show()
                 return@requestPc
             }
-            val options = (0 until data.length()).map { data.getJSONObject(it) }
-            val labels = options.map { node ->
-                val name = node.getString("name")
-                if(root==null || node.optBoolean("is_dir")) "$name  ›" else "$name · ${engine.formatBytes(node.optLong("size"))}"
+            val rawOptions = (0 until data.length()).map { data.getJSONObject(it) }
+            val pcWriteOk = rootWritable && (engine.peerFeatures?.optBoolean("browse_write", false) == true)
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(8), dp(12), dp(8))
             }
-            lightAlertBuilder().setTitle(title).setItems(labels.toTypedArray()) { _, i ->
-                val node = options[i]
-                val name = node.getString("name")
-                val id = node.getString("id")
-                if (root==null) browsePc(id,null,name)
-                else if (node.optBoolean("is_dir")) browsePc(root,id,"$title / $name")
-                else lightAlertBuilder().setTitle(name).setMessage("Copy to this phone’s Workspace?")
-                    .setNegativeButton("Cancel",null).setPositiveButton("Copy") { _,_ ->
-                        val store = engine.store
-                        val dest = store.prepareDestination("download")
-                        val pull = org.json.JSONObject().put("kind","PullFile").put("root_id",root).put("file_id",id)
-                        engine.requestPc(pull,dest) { received ->
-                            received.onSuccess {
-                                store.insertInbox(name, engine.peerName,dest,"file","received",it.getLong("size"),"delivered")
-                                Toast.makeText(this,"Saved to Workspace",Toast.LENGTH_SHORT).show()
-                                render()
-                            }.onFailure { Toast.makeText(this,"Copy failed or permission revoked",Toast.LENGTH_SHORT).show() }
+            if (root != null) {
+                val free = obj.optLong("free_bytes", -1L)
+                val total = obj.optLong("total_bytes", -1L)
+                if (free >= 0 && total > 0) {
+                    box.addView(TextView(this).apply {
+                        text = "${engine.formatBytes(free)} free of ${engine.formatBytes(total)}"
+                        textSize = 11.5f
+                        setTextColor(COL_TEXT_MUTED)
+                        setPadding(0, 0, 0, dp(6))
+                    })
+                }
+            }
+            var searchText = ""
+            val listHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            lateinit var dlg: AlertDialog
+
+            fun populateList() {
+                listHost.removeAllViews()
+                val filtered = rawOptions.filter { node ->
+                    val name = node.getString("name")
+                    val matchesSearch = searchText.isBlank() || name.contains(searchText, ignoreCase = true)
+                    val isDir = root == null || node.optBoolean("is_dir")
+                    val matchesFilter = when {
+                        root == null -> !browseFavoritesOnly || engine.store.getPref("pc_fav_${node.getString("id")}") == "true"
+                        browseFilter == "Folders" -> isDir
+                        browseFilter == "Files" -> !isDir
+                        else -> true
+                    }
+                    matchesSearch && matchesFilter
+                }.sortedWith { a, b ->
+                    val ad = if (root == null) true else a.optBoolean("is_dir")
+                    val bd = if (root == null) true else b.optBoolean("is_dir")
+                    if (ad != bd) if (ad) -1 else 1
+                    else when (browseSort) {
+                        "Size" -> b.optLong("size").compareTo(a.optLong("size"))
+                        "Date" -> b.optLong("modified_ms").compareTo(a.optLong("modified_ms"))
+                        else -> a.getString("name").lowercase().compareTo(b.getString("name").lowercase())
+                    }
+                }
+                if (filtered.isEmpty()) {
+                    listHost.addView(TextView(this).apply {
+                        text = "No matching items."
+                        textSize = 13f
+                        setTextColor(COL_TEXT_MUTED)
+                        setPadding(dp(8), dp(12), dp(8), dp(12))
+                    })
+                    return
+                }
+                for (node in filtered) {
+                    val name = node.getString("name")
+                    val id = node.getString("id")
+                    val isDir = root == null || node.optBoolean("is_dir")
+                    val rw = if (root == null) node.optBoolean("writable", false) else rootWritable
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(6), dp(8), dp(6), dp(8))
+                    }
+                    row.addView(TextView(this).apply {
+                        text = if (root == null) {
+                            val fav = if (engine.store.getPref("pc_fav_$id") == "true") "★ " else ""
+                            "$fav$name${if (rw) " · R/W" else ""} ›"
+                        } else if (isDir) {
+                            "📁 $name ›"
+                        } else {
+                            "$name · ${engine.formatBytes(node.optLong("size"))}"
                         }
-                    }.show()
-            }.setNegativeButton("Close",null).show()
+                        textSize = 13.5f
+                        setTextColor(COL_TEXT_PRIMARY)
+                        setOnClickListener {
+                            dlg.dismiss()
+                            if (root == null) browsePc(id, null, name, rw)
+                            else if (isDir) browsePc(root, id, "$title / $name", rootWritable)
+                            else {
+                                lightAlertBuilder().setTitle(name)
+                                    .setMessage("Copy to this phone's Workspace (resumable)?")
+                                    .setNegativeButton("Cancel", null)
+                                    .setNeutralButton("Properties") { _, _ ->
+                                        lightAlertBuilder().setTitle(name)
+                                            .setMessage("Size: ${engine.formatBytes(node.optLong("size"))}\nToken ID: $id")
+                                            .setPositiveButton("OK", null).show()
+                                    }
+                                    .setPositiveButton("Copy") { _, _ ->
+                                        val store = engine.store
+                                        val dest = store.prepareDestination(name)
+                                        val pull = org.json.JSONObject().put("kind", "PullFileRange")
+                                            .put("root_id", root).put("file_id", id).put("offset", 0L)
+                                        engine.requestPc(pull, dest) { received ->
+                                            received.onSuccess {
+                                                store.insertInbox(name, engine.peerName, dest, "file", "received", it.getLong("size"), "delivered")
+                                                Toast.makeText(this@SenderActivity, "Saved to Workspace", Toast.LENGTH_SHORT).show()
+                                                render()
+                                            }.onFailure { Toast.makeText(this@SenderActivity, "Copy failed or permission revoked", Toast.LENGTH_SHORT).show() }
+                                        }
+                                    }.show()
+                            }
+                        }
+                    }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                    if (root == null) {
+                        row.addView(makeCompactChipButton(if (engine.store.getPref("pc_fav_$id") == "true") "★" else "☆") {
+                            val cur = engine.store.getPref("pc_fav_$id") == "true"
+                            engine.store.setPref("pc_fav_$id", (!cur).toString())
+                            populateList()
+                        })
+                    } else if (pcWriteOk) {
+                        row.addView(makeCompactChipButton("Rename") {
+                            var nm = name
+                            val input = makeStyledInput("New name", name, 1, COL_SURFACE) { nm = it }
+                            lightAlertBuilder().setTitle("Rename $name").setView(input)
+                                .setNegativeButton("Cancel", null)
+                                .setPositiveButton("Rename") { _, _ ->
+                                    engine.requestPc(org.json.JSONObject().put("kind", "RenameEntry").put("root_id", root).put("entry_id", id).put("new_name", nm)) {
+                                        dlg.dismiss()
+                                        browsePc(root, folder, title, rootWritable)
+                                    }
+                                }.show()
+                        })
+                        row.addView(makeCompactChipButton("Del") {
+                            lightAlertBuilder().setTitle("Delete $name?")
+                                .setMessage("Permanently remove '$name' from PC?")
+                                .setNegativeButton("Cancel", null)
+                                .setPositiveButton("Delete") { _, _ ->
+                                    engine.requestPc(org.json.JSONObject().put("kind", "DeleteEntry").put("root_id", root).put("entry_id", id)) {
+                                        dlg.dismiss()
+                                        browsePc(root, folder, title, rootWritable)
+                                    }
+                                }.show()
+                        })
+                    }
+                    listHost.addView(row)
+                }
+            }
+
+            box.addView(makeStyledInput("Search…", "", 1, COL_SURFACE) { searchText = it; populateList() })
+            val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            bar.addView(makeCompactChipButton("Sort: $browseSort") {
+                browseSort = when (browseSort) { "Name" -> "Size"; "Size" -> "Date"; else -> "Name" }
+                dlg.dismiss(); browsePc(root, folder, title, rootWritable)
+            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(4) })
+            if (root != null) {
+                bar.addView(makeCompactChipButton("Filter: $browseFilter") {
+                    browseFilter = when (browseFilter) { "All" -> "Folders"; "Folders" -> "Files"; else -> "All" }
+                    dlg.dismiss(); browsePc(root, folder, title, rootWritable)
+                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(4) })
+                if (pcWriteOk) {
+                    bar.addView(makeCompactChipButton("+ Folder") {
+                        var fn = ""
+                        val inp = makeStyledInput("Folder name", "", 1, COL_SURFACE) { fn = it }
+                        lightAlertBuilder().setTitle("New PC folder").setView(inp)
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Create") { _, _ ->
+                                engine.requestPc(org.json.JSONObject().put("kind", "CreateFolder").put("root_id", root).put("folder_id", folder ?: org.json.JSONObject.NULL).put("name", fn)) {
+                                    dlg.dismiss()
+                                    browsePc(root, folder, title, rootWritable)
+                                }
+                            }.show()
+                    }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                }
+            } else {
+                bar.addView(makeCompactChipButton(if (browseFavoritesOnly) "★ Only" else "All roots") {
+                    browseFavoritesOnly = !browseFavoritesOnly
+                    populateList()
+                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            }
+            box.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6); bottomMargin = dp(6) })
+            box.addView(ScrollView(this).apply { addView(listHost) }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(340)))
+            populateList()
+            dlg = lightAlertBuilder().setTitle(title).setView(box).setNegativeButton("Close", null).create()
+            dlg.show()
         }
     }
 
@@ -2387,12 +2799,19 @@ class SenderActivity : Activity() {
                     top.addView(makeBadge("Shared", COL_GREEN_BG, COL_GREEN_TEXT, COL_GREEN_ACCENT))
                     addView(top)
                     addView(TextView(this@SenderActivity).apply {
-                        text = "Accessible to paired PC over local mTLS"
+                        text = if (r.writable) "Writable access granted to paired PC" else "Read-only access granted to paired PC"
                         textSize = 12f
                         setTextColor(COL_TEXT_MUTED)
                         setPadding(0, dp(4), 0, dp(10))
                     })
-                    addView(makeSecondaryButton(
+                    val rowBtns = LinearLayout(this@SenderActivity).apply { orientation = LinearLayout.HORIZONTAL }
+                    rowBtns.addView(makeSecondaryButton(if (r.writable) "Writable · On" else "Writable · Off") {
+                        runCatching { engine.saf.setWritable(r.id, !r.writable) }
+                            .onFailure { Toast.makeText(this@SenderActivity, it.message, Toast.LENGTH_LONG).show(); launchTreePicker(r.uri, allowWrite = true) }
+                        forceRebuild = true
+                        render()
+                    }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
+                    rowBtns.addView(makeSecondaryButton(
                         label = "Revoke",
                         bg = COL_RED_BG,
                         stroke = Color.parseColor("#FECACA"),
@@ -2404,7 +2823,8 @@ class SenderActivity : Activity() {
                         }
                         forceRebuild = true
                         render()
-                    })
+                    }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                    addView(rowBtns)
                 }
             }
             for (r in sessionRevokedRoots) {
@@ -2765,15 +3185,25 @@ class SenderActivity : Activity() {
                                 engine.pauseDownload(d.id)
                             })
                         } else {
-                            val partial = File(file.parent,"content.part").length()
+                            val partFile = File(file.parent, "content.part")
+                            val partial = partFile.length()
                             addView(makeSecondaryButton(if(partial>0) "Resume · ${engine.formatBytes(partial)}" else "Download on phone") {
                                 engine.download(d,false)
                                 render()
                             })
-                            if (partial>0) addView(makeSecondaryButton("Restart…") {
-                                lightAlertBuilder().setTitle("Replace this partial download?")
-                                    .setNegativeButton("Cancel",null).setPositiveButton("Restart") { _,_ -> engine.download(d,true); render() }.show()
-                            })
+                            if (partial>0) {
+                                addView(makeSecondaryButton("Restart…") {
+                                    lightAlertBuilder().setTitle("Replace this partial download?")
+                                        .setNegativeButton("Cancel",null).setPositiveButton("Restart") { _,_ -> engine.download(d,true); render() }.show()
+                                })
+                                if (engine.peerJson != null) {
+                                    addView(makeSecondaryButton("Send partial to PC") {
+                                        engine.sendFiles(listOf(Uri.fromFile(partFile)), listOf("${label}.part")) { ok, _ ->
+                                            if (ok) engine.sendDownloadHandoff(d.url, label, partial, d.totalBytes, true)
+                                        }
+                                    })
+                                }
+                            }
                         }
                     }
                 }
@@ -2858,6 +3288,11 @@ class SenderActivity : Activity() {
                     if (browseEnabled) engine.setPermEnabled("perm_browse_write", false)
                     render()
                 }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+                val writeEnabled = browseEnabled && engine.isPermEnabled("perm_browse_write", false)
+                addView(makeSecondaryButton("Allow folder writes (create/rename/delete) · " + if (writeEnabled) "On" else "Off") {
+                    engine.setPermEnabled("perm_browse_write", !writeEnabled)
+                    render()
+                }.apply { isEnabled = browseEnabled }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
                 val mediaEnabled = engine.isPermEnabled("perm_media_controls", true)
                 addView(makeSecondaryButton("Allow media & ring controls · " + if (mediaEnabled) "On" else "Off") {
                     engine.setPermEnabled("perm_media_controls", !mediaEnabled)
@@ -2867,6 +3302,36 @@ class SenderActivity : Activity() {
                 addView(makeSecondaryButton("Allow interactive remote control · " + if (remoteEnabled) "On" else "Off") {
                     engine.setPermEnabled("perm_remote_control", !remoteEnabled)
                     render()
+                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+                val notifEnabled = engine.isPermEnabled("perm_notifications", false)
+                addView(makeSecondaryButton("Share masked phone notifications & DND · " + if (notifEnabled) "On" else "Off") {
+                    engine.setPermEnabled("perm_notifications", !notifEnabled)
+                    render()
+                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+                addView(makeSecondaryButton("Phone integration filters & permissions…") {
+                    val box = LinearLayout(this@SenderActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(8), dp(14), dp(8)) }
+                    var pkgs = engine.getBlockedNotifPackages()
+                    box.addView(TextView(this@SenderActivity).apply {
+                        text = "Blocked notification packages (comma-separated). OTPs and passwords are always filtered and never logged or previewed."
+                        textSize = 12f
+                        setTextColor(COL_TEXT_MUTED)
+                        setPadding(0, 0, 0, dp(6))
+                    })
+                    box.addView(makeStyledInput("e.g. com.example.auth", pkgs, 1, COL_SURFACE) { pkgs = it })
+                    box.addView(makeSecondaryButton("Open OS Notification Listener Settings") {
+                        runCatching { startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")) }
+                    }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+                    box.addView(makeSecondaryButton("Grant Contacts / Call log / Phone state") {
+                        requestPermissions(arrayOf(
+                            android.Manifest.permission.READ_CONTACTS,
+                            android.Manifest.permission.READ_CALL_LOG,
+                            android.Manifest.permission.READ_PHONE_STATE
+                        ), 202)
+                    }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+                    lightAlertBuilder().setTitle("Phone integration privacy").setView(box)
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Save filters") { _, _ -> engine.setBlockedNotifPackages(pkgs) }
+                        .show()
                 }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
                 val pcMediaOk = engine.deviceStateLabel().startsWith("Reachable") &&
                     (engine.peerFeatures?.optBoolean("media", true) ?: true)
@@ -2879,6 +3344,19 @@ class SenderActivity : Activity() {
                         }
                     }.show()
                 }.apply { isEnabled = pcMediaOk }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+                val pcRemoteOk = engine.deviceStateLabel().startsWith("Reachable") &&
+                    (engine.peerFeatures?.optBoolean("remote_control", false) == true)
+                addView(makeSecondaryButton("Remote control PC (touchpad, keys, screen)…") {
+                    openRemotePcDialog()
+                }.apply { isEnabled = pcRemoteOk }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+                if (!pcRemoteOk && engine.deviceStateLabel().startsWith("Reachable")) {
+                    addView(TextView(this@SenderActivity).apply {
+                        text = "Enable 'Allow interactive remote control sessions' under Devices on ${peerDisplayName()} to unlock full touchpad/keyboard/screen control."
+                        textSize = 11.5f
+                        setTextColor(COL_TEXT_MUTED)
+                        setPadding(0, dp(4), 0, 0)
+                    })
+                }
             }
         }
         val chats = engine.chats()
@@ -3102,6 +3580,18 @@ class SenderActivity : Activity() {
                         engine.probePeer()
                     })
                 }
+                detailsBox.addView(TextView(this@SenderActivity).apply {
+                    text = "Modular future transports (extension points — not active)"
+                    textSize = 12f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(COL_TEXT_PRIMARY)
+                    setPadding(0, dp(10), 0, dp(2))
+                })
+                detailsBox.addView(TextView(this@SenderActivity).apply {
+                    text = "• Bluetooth RFCOMM / L2CAP fallback\n• Wi-Fi Direct (P2P)\n• USB / tethered ADB forward\n• Opt-in encrypted cross-network relay (off by default)"
+                    textSize = 11.5f
+                    setTextColor(COL_TEXT_MUTED)
+                })
                 addView(detailsBox, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = dp(10) })
@@ -3169,16 +3659,41 @@ class SenderActivity : Activity() {
                             setPadding(0, dp(4), 0, dp(8))
                         })
                         val row = LinearLayout(this@SenderActivity).apply { orientation = LinearLayout.HORIZONTAL }
-                        row.addView(makeSecondaryButton("Copy") { copyText(e.text) },
-                            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        if (e.filePath != null) {
+                            row.addView(makeSecondaryButton("Open") { openLocalFile(e.filePath, e.text) },
+                                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                                    rightMargin = dp(8)
+                                })
+                            row.addView(makeSecondaryButton("Copy") {
+                                try {
+                                    val cm = getSystemService(ClipboardManager::class.java)
+                                    val uri = FileProvider.getUriForFile(this@SenderActivity, "dev.nexrelay.sender.fileprovider", File(e.filePath))
+                                    cm?.setPrimaryClip(ClipData.newUri(contentResolver, "NexRelay", uri))
+                                    lightAlertBuilder().setMessage("Copied image to clipboard.").setPositiveButton("OK", null).show()
+                                } catch (ex: Exception) {
+                                    lightAlertBuilder().setMessage(ex.message).setPositiveButton("OK", null).show()
+                                }
+                            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                                 rightMargin = dp(8)
                             })
-                        row.addView(makeSecondaryButton(
-                            label = "Send again",
-                            bg = COL_BLUE_SOFT,
-                            stroke = COL_BLUE_BORDER,
-                            fg = COL_BLUE
-                        ) { engine.sendTextItem("Clipboard", e.text) })
+                            row.addView(makeSecondaryButton(
+                                label = "Send again",
+                                bg = COL_BLUE_SOFT,
+                                stroke = COL_BLUE_BORDER,
+                                fg = COL_BLUE
+                            ) { engine.sendClipboardImageFile(File(e.filePath)) })
+                        } else {
+                            row.addView(makeSecondaryButton("Copy") { copyText(e.text) },
+                                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                                    rightMargin = dp(8)
+                                })
+                            row.addView(makeSecondaryButton(
+                                label = "Send again",
+                                bg = COL_BLUE_SOFT,
+                                stroke = COL_BLUE_BORDER,
+                                fg = COL_BLUE
+                            ) { engine.sendTextItem("Clipboard", e.text) })
+                        }
                         val pinned = engine.store.clipPinned(e.id)
                         itemCard.addView(makeCompactChipButton(if(pinned) "Unpin" else "Pin") {
                             engine.store.setPref("clip_pin_${e.id}", (!pinned).toString())
@@ -3223,9 +3738,13 @@ class SenderActivity : Activity() {
         startActivityForResult(options.createScanIntent(this), REQ_SCAN_QR)
     }
 
-    private fun launchTreePicker(initialUri: Uri?) {
+    private fun launchTreePicker(initialUri: Uri?, allowWrite: Boolean = false) {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                    if (allowWrite) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0
+            )
             if (initialUri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 putExtra(DocumentsContract.EXTRA_INITIAL_URI, initialUri)
             }
@@ -3293,7 +3812,8 @@ class SenderActivity : Activity() {
             REQ_PICK_TREE -> {
                 val uri = data.data ?: return
                 try {
-                    engine.saf.grantTree(uri)
+                    val allowWrite = (data.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0
+                    engine.saf.grantTree(uri, allowWrite = allowWrite)
                     forceRebuild = true
                     render()
                 } catch (e: Exception) {

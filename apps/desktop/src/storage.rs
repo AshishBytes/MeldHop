@@ -5,31 +5,39 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use nexrelay_protocol::{sanitize_local_filename,Peer};
+use nexrelay_protocol::{Peer, sanitize_local_filename};
 use nexrelay_transfer::trusted::peer_id;
 
-pub fn profile_dir(base:&Path,peer:&Peer)->Result<PathBuf>{
-    let id=peer_id(peer);
-    let db=open_db(base)?;
-    let root=if get_setting(&db,"legacy_peer")?.as_deref()==Some(&id){base.to_owned()}else{base.join("devices").join(id)};
+pub fn profile_dir(base: &Path, peer: &Peer) -> Result<PathBuf> {
+    let id = peer_id(peer);
+    let db = open_db(base)?;
+    let root = if get_setting(&db, "legacy_peer")?.as_deref() == Some(&id) {
+        base.to_owned()
+    } else {
+        base.join("devices").join(id)
+    };
     fs::create_dir_all(root.join("files"))?;
     Ok(root)
 }
-pub fn enroll(peer:&Peer)->Result<()> {
+pub fn enroll(peer: &Peer) -> Result<()> {
     peer.validate()?;
-    let db=open_db(&app_root()?)?;
-    let id=peer_id(peer);
-    save_credential(&format!("trusted-{id}"),peer)?;
-    db.execute("INSERT OR IGNORE INTO trusted(id) VALUES(?1)",[&id])?;
-    save_credential("phone",peer)
+    let db = open_db(&app_root()?)?;
+    let id = peer_id(peer);
+    save_credential(&format!("trusted-{id}"), peer)?;
+    db.execute("INSERT OR IGNORE INTO trusted(id) VALUES(?1)", [&id])?;
+    save_credential("phone", peer)
 }
-pub fn profiles()->Result<Vec<Peer>>{
-    let db=open_db(&app_root()?)?;
-    let mut q=db.prepare("SELECT id FROM trusted ORDER BY rowid")?;
-    let mut peers=Vec::new();
-    for id in q.query_map([],|r|r.get::<_,String>(0))? {
-        let id=id?;
-        if let Some(p)=read_credential::<Peer>(&format!("trusted-{id}"))? && peer_id(&p)==id {peers.push(p);}
+pub fn profiles() -> Result<Vec<Peer>> {
+    let db = open_db(&app_root()?)?;
+    let mut q = db.prepare("SELECT id FROM trusted ORDER BY rowid")?;
+    let mut peers = Vec::new();
+    for id in q.query_map([], |r| r.get::<_, String>(0))? {
+        let id = id?;
+        if let Some(p) = read_credential::<Peer>(&format!("trusted-{id}"))?
+            && peer_id(&p) == id
+        {
+            peers.push(p);
+        }
     }
     Ok(peers)
 }
@@ -68,7 +76,10 @@ pub fn read_peer_permissions(db: &Connection) -> Result<PeerPermissions> {
         allow_browse_write: flag("perm_browse_write", defaults.allow_browse_write)?,
         allow_media_controls: flag("perm_media_controls", defaults.allow_media_controls)?,
         allow_remote_control: flag("perm_remote_control", defaults.allow_remote_control)?,
-        allow_phone_notifications: flag("perm_phone_notifications", defaults.allow_phone_notifications)?,
+        allow_phone_notifications: flag(
+            "perm_phone_notifications",
+            defaults.allow_phone_notifications,
+        )?,
     })
 }
 
@@ -104,17 +115,17 @@ pub fn migrate_legacy_catalog_entry(catalog: &Connection, peer: &Peer) -> Result
     Ok(id)
 }
 
-pub fn forget(peer:&Peer)->Result<()> {
-    let id=peer_id(peer);
+pub fn forget(peer: &Peer) -> Result<()> {
+    let id = peer_id(peer);
     let root = app_root()?;
-    let db=open_db(&root)?;
-    let profile=open_db(&profile_dir(&root,peer)?)?;
+    let db = open_db(&root)?;
+    let profile = open_db(&profile_dir(&root, peer)?)?;
     reset_peer_scope_on_forget(&profile)?;
-    db.execute("DELETE FROM trusted WHERE id=?1",[&id])?;
+    db.execute("DELETE FROM trusted WHERE id=?1", [&id])?;
     delete_credential(&format!("trusted-{id}"))?;
     delete_credential(&format!("hint-{id}"))?;
-    let active_is_this = read_credential::<Peer>("phone")?
-        .is_some_and(|p| p.certificate == peer.certificate);
+    let active_is_this =
+        read_credential::<Peer>("phone")?.is_some_and(|p| p.certificate == peer.certificate);
     if active_is_this {
         if let Some(next_peer) = profiles()?.into_iter().next() {
             save_credential("phone", &next_peer)?;
@@ -125,8 +136,8 @@ pub fn forget(peer:&Peer)->Result<()> {
     }
     Ok(())
 }
-pub fn remember_ip(peer:&Peer,ip:std::net::Ipv4Addr){
-    let _=save_credential(&format!("hint-{}",peer_id(peer)),&ip.to_string());
+pub fn remember_ip(peer: &Peer, ip: std::net::Ipv4Addr) {
+    let _ = save_credential(&format!("hint-{}", peer_id(peer)), &ip.to_string());
 }
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -159,6 +170,8 @@ pub fn delete_credential(name: &str) -> Result<()> {
 pub enum ItemCategory {
     Screenshot,
     Photo,
+    Video,
+    Document,
     Link,
     Note,
     Clipboard,
@@ -170,6 +183,8 @@ impl ItemCategory {
         match self {
             Self::Screenshot => "Screenshot",
             Self::Photo => "Photo",
+            Self::Video => "Video",
+            Self::Document => "Document",
             Self::Link => "Link",
             Self::Note => "Note",
             Self::Clipboard => "Clipboard",
@@ -207,10 +222,19 @@ impl InboxItem {
                 ext,
                 "png" | "jpg" | "jpeg" | "webp" | "gif" | "heic" | "bmp"
             );
+            let is_video = matches!(ext, "mp4" | "mkv" | "mov" | "webm" | "avi" | "m4v");
+            let is_doc = matches!(
+                ext,
+                "pdf" | "doc" | "docx" | "txt" | "md" | "rtf" | "csv" | "xlsx" | "pptx" | "odt"
+            );
             if is_image && lower.contains("screenshot") {
                 ItemCategory::Screenshot
             } else if is_image {
                 ItemCategory::Photo
+            } else if is_video {
+                ItemCategory::Video
+            } else if is_doc {
+                ItemCategory::Document
             } else {
                 ItemCategory::File
             }
@@ -255,7 +279,7 @@ impl InboxItem {
 
     pub fn delivery_status_label(&self) -> &'static str {
         match self.receipt.as_str() {
-            "queued"=>"Queued · waiting for device",
+            "queued" => "Queued · waiting for device",
             "sending" => "Sending",
             "awaiting_confirmation" => "Waiting for receiver confirmation",
             "failed" => {
@@ -276,12 +300,13 @@ impl InboxItem {
 
 #[derive(Clone, Debug)]
 pub struct ClipboardEntry {
-    pub id:i64,
-    pub pinned:bool,
+    pub id: i64,
+    pub pinned: bool,
     pub direction: String,
     pub text: String,
     pub peer_name: String,
     pub created_at: String,
+    pub file_path: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -289,19 +314,26 @@ pub struct SyncPair {
     pub id: i64,
     pub pc_folder: String,
     pub phone_folder_name: String,
-    pub phone_root_id:String,
+    pub phone_root_id: String,
     pub direction: String,
     pub paused: bool,
     pub conflict_policy: String,
+    pub exclusions: String,
+    pub max_mb: i64,
+    pub network_pref: String,
+    pub safe_delete: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct DownloadHandoffEntry {
+    pub id: i64,
     pub direction: String,
     pub url: String,
     pub filename: Option<String>,
     pub bytes_done: i64,
     pub total_bytes: Option<i64>,
+    pub resumable: bool,
+    pub status: String,
     pub created_at: String,
 }
 
@@ -388,11 +420,47 @@ pub fn open_db(root: &Path) -> Result<Connection> {
         ("size_bytes", "INTEGER"),
         ("receipt", "TEXT NOT NULL DEFAULT 'confirmed'"),
         ("receipt_detail", "TEXT"),
+        ("msg_id", "TEXT"),
     ] {
         if !existing_cols.iter().any(|c| c == col) {
             db.execute(&format!("ALTER TABLE inbox ADD COLUMN {col} {decl}"), [])?;
         }
     }
+    let root_cols = existing_columns(&db, "shared_roots")?;
+    if !root_cols.iter().any(|c| c == "writable") {
+        db.execute(
+            "ALTER TABLE shared_roots ADD COLUMN writable INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    let clip_cols = existing_columns(&db, "clipboard_history")?;
+    if !clip_cols.iter().any(|c| c == "file_path") {
+        db.execute(
+            "ALTER TABLE clipboard_history ADD COLUMN file_path TEXT",
+            [],
+        )?;
+    }
+    let sync_cols = existing_columns(&db, "sync_pairs")?;
+    for (col, decl) in [
+        (
+            "exclusions",
+            "TEXT NOT NULL DEFAULT '*.tmp,*.part,Thumbs.db,.DS_Store'",
+        ),
+        ("max_mb", "INTEGER NOT NULL DEFAULT 0"),
+        ("network_pref", "TEXT NOT NULL DEFAULT 'any'"),
+        ("safe_delete", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !sync_cols.iter().any(|c| c == col) {
+            db.execute(
+                &format!("ALTER TABLE sync_pairs ADD COLUMN {col} {decl}"),
+                [],
+            )?;
+        }
+    }
+    db.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_inbox_msg_id ON inbox(msg_id) WHERE msg_id IS NOT NULL",
+        [],
+    )?;
     Ok(db)
 }
 
@@ -434,9 +502,35 @@ pub fn insert_inbox_item(
     size_bytes: Option<i64>,
     receipt: &str,
 ) -> Result<i64> {
+    insert_inbox_item_with_msg_id(
+        db, title, sender, file, kind, direction, size_bytes, receipt, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn insert_inbox_item_with_msg_id(
+    db: &Connection,
+    title: &str,
+    sender: &str,
+    file: Option<&Path>,
+    kind: &str,
+    direction: &str,
+    size_bytes: Option<i64>,
+    receipt: &str,
+    msg_id: Option<&str>,
+) -> Result<i64> {
+    if let Some(mid) = msg_id
+        && let Some(existing) = db
+            .query_row("SELECT id FROM inbox WHERE msg_id = ?1", [mid], |r| {
+                r.get::<_, i64>(0)
+            })
+            .optional()?
+    {
+        return Ok(existing);
+    }
     db.execute(
-        "INSERT INTO inbox(title, sender, file, kind, direction, size_bytes, receipt)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO inbox(title, sender, file, kind, direction, size_bytes, receipt, msg_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             title,
             sender,
@@ -444,10 +538,104 @@ pub fn insert_inbox_item(
             kind,
             direction,
             size_bytes,
-            receipt
+            receipt,
+            msg_id
         ],
     )?;
     Ok(db.last_insert_rowid())
+}
+
+pub fn new_message_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{ts:024x}{n:08x}")
+}
+
+pub fn inbox_msg_id(db: &Connection, id: i64) -> Result<Option<String>> {
+    Ok(db
+        .query_row("SELECT msg_id FROM inbox WHERE id = ?1", [id], |r| r.get(0))
+        .optional()?
+        .flatten())
+}
+
+pub fn list_backfill_messages(
+    db: &Connection,
+    limit: u32,
+) -> Result<Vec<nexrelay_protocol::SyncMessage>> {
+    let mut stmt = db.prepare(
+        "SELECT COALESCE(msg_id, 'row-' || id), kind, direction, title, size_bytes, CAST(strftime('%s', arrived) AS INTEGER)
+         FROM inbox
+         WHERE receipt IN ('confirmed', 'delivered') AND kind IN ('text', 'clipboard')
+         ORDER BY id DESC LIMIT ?1",
+    )?;
+    let rows = stmt.query_map([limit.clamp(1, 200)], |r| {
+        Ok(nexrelay_protocol::SyncMessage {
+            msg_id: r.get(0)?,
+            kind: r.get(1)?,
+            direction: r.get(2)?,
+            title: r.get(3)?,
+            size_bytes: r.get::<_, Option<i64>>(4)?.map(|v| v.max(0) as u64),
+            arrived_epoch_s: r.get::<_, Option<i64>>(5)?.unwrap_or(0),
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn merge_backfill_messages(
+    db: &Connection,
+    peer_name: &str,
+    msgs: &[nexrelay_protocol::SyncMessage],
+) -> Result<usize> {
+    let mut inserted = 0usize;
+    let tx = db.unchecked_transaction()?;
+    for msg in msgs {
+        let exists_msg: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM inbox WHERE msg_id = ?1)",
+            [&msg.msg_id],
+            |r| r.get(0),
+        )?;
+        if exists_msg {
+            continue;
+        }
+        let local_dir = if msg.direction == "sent" {
+            "received"
+        } else {
+            "sent"
+        };
+        let exists_text: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM inbox WHERE title = ?1 AND kind = ?2 AND direction = ?3)",
+            params![&msg.title, &msg.kind, local_dir],
+            |r| r.get(0),
+        )?;
+        if exists_text {
+            continue;
+        }
+        let sender = if local_dir == "received" {
+            peer_name
+        } else {
+            "My PC"
+        };
+        tx.execute(
+            "INSERT INTO inbox(title, sender, file, kind, direction, size_bytes, receipt, msg_id)
+             VALUES (?1, ?2, NULL, ?3, ?4, ?5, 'delivered', ?6)",
+            params![
+                &msg.title,
+                sender,
+                &msg.kind,
+                local_dir,
+                msg.size_bytes.map(|v| v as i64),
+                &msg.msg_id
+            ],
+        )?;
+        inserted += 1;
+    }
+    tx.commit()?;
+    Ok(inserted)
 }
 
 pub fn update_inbox_receipt(
@@ -502,9 +690,24 @@ pub fn insert_clipboard(
     text: &str,
     peer_name: &str,
 ) -> Result<()> {
+    insert_clipboard_with_file(db, direction, text, peer_name, None)
+}
+
+pub fn insert_clipboard_with_file(
+    db: &Connection,
+    direction: &str,
+    text: &str,
+    peer_name: &str,
+    file_path: Option<&Path>,
+) -> Result<()> {
     db.execute(
-        "INSERT INTO clipboard_history(direction, text, peer_name) VALUES (?1, ?2, ?3)",
-        params![direction, text, peer_name],
+        "INSERT INTO clipboard_history(direction, text, peer_name, file_path) VALUES (?1, ?2, ?3, ?4)",
+        params![
+            direction,
+            text,
+            peer_name,
+            file_path.map(|p| p.to_string_lossy().to_string())
+        ],
     )?;
     Ok(())
 }
@@ -512,38 +715,49 @@ pub fn insert_clipboard(
 pub fn list_clipboard(db: &Connection) -> Result<Vec<ClipboardEntry>> {
     db.execute("DELETE FROM clipboard_history WHERE created_at<datetime('now','-7 days') AND id NOT IN (SELECT clip FROM clip_pins)",[])?;
     let mut stmt = db.prepare(
-        "SELECT direction, text, peer_name, datetime(created_at, 'localtime'),id,clip IS NOT NULL AS pinned
+        "SELECT direction, text, peer_name, datetime(created_at, 'localtime'), id, clip IS NOT NULL AS pinned, file_path
          FROM clipboard_history LEFT JOIN clip_pins ON clip=id ORDER BY pinned DESC,id DESC LIMIT 100",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok(ClipboardEntry {
-            id:row.get(4)?, pinned:row.get(5)?,
+            id: row.get(4)?,
+            pinned: row.get(5)?,
             direction: row.get(0)?,
             text: row.get(1)?,
             peer_name: row.get(2)?,
             created_at: row.get(3)?,
+            file_path: row.get(6)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-pub fn insert_sync_pair(
+#[allow(clippy::too_many_arguments)]
+pub fn insert_sync_pair_with_options(
     db: &Connection,
     pc_folder: &str,
     phone_root_id: &str,
     phone_folder_name: &str,
     direction: &str,
     conflict_policy: &str,
+    exclusions: &str,
+    max_mb: i64,
+    network_pref: &str,
+    safe_delete: bool,
 ) -> Result<()> {
     db.execute(
-        "INSERT INTO sync_pairs(pc_folder, phone_root_id, phone_folder_name, direction, conflict_policy)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO sync_pairs(pc_folder, phone_root_id, phone_folder_name, direction, conflict_policy, exclusions, max_mb, network_pref, safe_delete)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             pc_folder,
             phone_root_id,
             phone_folder_name,
             direction,
-            conflict_policy
+            conflict_policy,
+            exclusions,
+            max_mb.max(0),
+            network_pref,
+            i64::from(safe_delete)
         ],
     )?;
     Ok(())
@@ -551,7 +765,8 @@ pub fn insert_sync_pair(
 
 pub fn list_sync_pairs(db: &Connection) -> Result<Vec<SyncPair>> {
     let mut stmt = db.prepare(
-        "SELECT id, pc_folder, phone_folder_name, direction, paused, conflict_policy, phone_root_id
+        "SELECT id, pc_folder, phone_folder_name, direction, paused, conflict_policy, phone_root_id,
+                exclusions, max_mb, network_pref, safe_delete
          FROM sync_pairs ORDER BY id DESC",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -562,7 +777,11 @@ pub fn list_sync_pairs(db: &Connection) -> Result<Vec<SyncPair>> {
             direction: row.get(3)?,
             paused: row.get::<_, i64>(4)? != 0,
             conflict_policy: row.get(5)?,
-            phone_root_id:row.get(6)?,
+            phone_root_id: row.get(6)?,
+            exclusions: row.get(7)?,
+            max_mb: row.get(8)?,
+            network_pref: row.get(9)?,
+            safe_delete: row.get::<_, i64>(10)? != 0,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -577,7 +796,7 @@ pub fn set_sync_pair_paused(db: &Connection, id: i64, paused: bool) -> Result<()
 }
 
 pub fn delete_sync_pair(db: &Connection, id: i64) -> Result<()> {
-    db.execute("DELETE FROM backup WHERE pair=?1",[id])?;
+    db.execute("DELETE FROM backup WHERE pair=?1", [id])?;
     db.execute("DELETE FROM sync_pairs WHERE id = ?1", params![id])?;
     Ok(())
 }
@@ -611,20 +830,38 @@ pub fn insert_download_handoff(
 
 pub fn list_download_handoffs(db: &Connection) -> Result<Vec<DownloadHandoffEntry>> {
     let mut stmt = db.prepare(
-        "SELECT direction, url, filename, bytes_done, total_bytes, datetime(created_at, 'localtime')
+        "SELECT id, direction, url, filename, bytes_done, total_bytes, resumable, status, datetime(created_at, 'localtime')
          FROM download_handoffs ORDER BY id DESC LIMIT 100",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok(DownloadHandoffEntry {
-            direction: row.get(0)?,
-            url: row.get(1)?,
-            filename: row.get(2)?,
-            bytes_done: row.get(3)?,
-            total_bytes: row.get(4)?,
-            created_at: row.get(5)?,
+            id: row.get(0)?,
+            direction: row.get(1)?,
+            url: row.get(2)?,
+            filename: row.get(3)?,
+            bytes_done: row.get(4)?,
+            total_bytes: row.get(5)?,
+            resumable: row.get::<_, i64>(6)? != 0,
+            status: row.get(7)?,
+            created_at: row.get(8)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn update_download_handoff(
+    db: &Connection,
+    id: i64,
+    bytes_done: i64,
+    total_bytes: Option<i64>,
+    resumable: bool,
+    status: &str,
+) -> Result<()> {
+    db.execute(
+        "UPDATE download_handoffs SET bytes_done = ?1, total_bytes = ?2, resumable = ?3, status = ?4 WHERE id = ?5",
+        params![bytes_done, total_bytes, i64::from(resumable), status, id],
+    )?;
+    Ok(())
 }
 
 pub fn unique_file_destination(
@@ -717,6 +954,14 @@ mod tests {
         );
         assert_eq!(
             sample_item("report.pdf", "file", Some("c.pdf"), "delivered").category(),
+            ItemCategory::Document
+        );
+        assert_eq!(
+            sample_item("clip.mp4", "file", Some("d.mp4"), "delivered").category(),
+            ItemCategory::Video
+        );
+        assert_eq!(
+            sample_item("archive.zip", "file", Some("e.zip"), "delivered").category(),
             ItemCategory::File
         );
         assert_eq!(
@@ -825,41 +1070,58 @@ mod tests {
     }
 }
 
-pub fn item_flags(db:&Connection,id:i64)->Result<(bool,bool)>{
-    Ok(db.query_row("SELECT pinned,saved FROM flags WHERE item=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?.unwrap_or_default())
+pub fn item_flags(db: &Connection, id: i64) -> Result<(bool, bool)> {
+    Ok(db
+        .query_row("SELECT pinned,saved FROM flags WHERE item=?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?
+        .unwrap_or_default())
 }
 
-pub fn mark_item(db:&Connection,id:i64,pin:bool,save:bool,hide:bool)->Result<()>{
-    db.execute("INSERT OR REPLACE INTO flags(item,pinned,saved,hidden) VALUES(?1,?2,?3,?4)",params![id,pin,save,hide])?;
+pub fn mark_item(db: &Connection, id: i64, pin: bool, save: bool, hide: bool) -> Result<()> {
+    db.execute(
+        "INSERT OR REPLACE INTO flags(item,pinned,saved,hidden) VALUES(?1,?2,?3,?4)",
+        params![id, pin, save, hide],
+    )?;
     Ok(())
 }
 #[test]
-fn histories_and_flags_are_scoped_by_certificate()->Result<()>{
-    let tmp=tempfile::tempdir()?;
-    let a=nexrelay_transfer::trusted::Identity::create("Same name".into())?.peer;
-    let b=nexrelay_transfer::trusted::Identity::create("Same name".into())?.peer;
-    let legacy=open_db(tmp.path())?;
-    let id=insert_inbox_item(&legacy,"hello","Same name",None,"text","received",None,"delivered")?;
-    set_setting(&legacy,"legacy_peer",&peer_id(&a))?;
-    mark_item(&legacy,id,true,true,false)?;
+fn histories_and_flags_are_scoped_by_certificate() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let a = nexrelay_transfer::trusted::Identity::create("Same name".into())?.peer;
+    let b = nexrelay_transfer::trusted::Identity::create("Same name".into())?.peer;
+    let legacy = open_db(tmp.path())?;
+    let id = insert_inbox_item(
+        &legacy,
+        "hello",
+        "Same name",
+        None,
+        "text",
+        "received",
+        None,
+        "delivered",
+    )?;
+    set_setting(&legacy, "legacy_peer", &peer_id(&a))?;
+    mark_item(&legacy, id, true, true, false)?;
     drop(legacy);
-    let first=open_db(&profile_dir(tmp.path(),&a)?)?;
-    let second=open_db(&profile_dir(tmp.path(),&b)?)?;
+    let first = open_db(&profile_dir(tmp.path(), &a)?)?;
+    let second = open_db(&profile_dir(tmp.path(), &b)?)?;
     assert!(list_inbox(&second)?.is_empty());
-    assert_eq!(item_flags(&first,id)?,(true,true));
-    assert_eq!(list_inbox(&first)?.len(),1);
-    mark_item(&first,id,false,false,true)?;
+    assert_eq!(item_flags(&first, id)?, (true, true));
+    assert_eq!(list_inbox(&first)?.len(), 1);
+    mark_item(&first, id, false, false, true)?;
     assert!(list_inbox(&first)?.is_empty());
     Ok(())
 }
 
-pub fn change_clipboard(db:&Connection,id:Option<i64>)->Result<Vec<ClipboardEntry>>{
-    if let Some(id)=id{
-        if db.execute("DELETE FROM clip_pins WHERE clip=?1",[id])?==0{
-            db.execute("INSERT INTO clip_pins VALUES(?1)",[id])?;
+pub fn change_clipboard(db: &Connection, id: Option<i64>) -> Result<Vec<ClipboardEntry>> {
+    if let Some(id) = id {
+        if db.execute("DELETE FROM clip_pins WHERE clip=?1", [id])? == 0 {
+            db.execute("INSERT INTO clip_pins VALUES(?1)", [id])?;
         }
-    }else{
-        let tx=db.unchecked_transaction()?;
+    } else {
+        let tx = db.unchecked_transaction()?;
         tx.execute_batch("DELETE FROM clip_pins; DELETE FROM clipboard_history;")?;
         tx.commit()?;
     }
@@ -867,17 +1129,32 @@ pub fn change_clipboard(db:&Connection,id:Option<i64>)->Result<Vec<ClipboardEntr
 }
 
 #[test]
-fn clip_expiry_and_pin()->Result<()>{
-    let tmp=tempfile::tempdir()?;
-    let db=open_db(tmp.path())?;
-    insert_clipboard(&db,"sent","keep","peer")?;
-    change_clipboard(&db,Some(db.last_insert_rowid()))?;
-    insert_clipboard(&db,"sent","expire","peer")?;
-    db.execute("UPDATE clipboard_history SET created_at=datetime('now','-8 days')",[])?;
-    let history=list_clipboard(&db)?;
-    assert_eq!(history.len(),1);
+fn clip_expiry_and_pin() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db = open_db(tmp.path())?;
+    insert_clipboard(&db, "sent", "keep", "peer")?;
+    change_clipboard(&db, Some(db.last_insert_rowid()))?;
+    let img_path = tmp.path().join("clip.png");
+    insert_clipboard_with_file(&db, "received", "Image · clip.png", "peer", Some(&img_path))?;
+    insert_clipboard(&db, "sent", "expire", "peer")?;
+    db.execute(
+        "UPDATE clipboard_history SET created_at=datetime('now','-8 days')",
+        [],
+    )?;
+    let history = list_clipboard(&db)?;
+    assert_eq!(history.len(), 1);
     assert!(history[0].pinned);
-    assert!(change_clipboard(&db,None)?.is_empty());
+    assert!(history[0].file_path.is_none());
+    insert_clipboard_with_file(&db, "received", "Image · clip.png", "peer", Some(&img_path))?;
+    let with_img = list_clipboard(&db)?;
+    assert_eq!(
+        with_img
+            .iter()
+            .filter_map(|e| e.file_path.as_deref())
+            .count(),
+        1
+    );
+    assert!(change_clipboard(&db, None)?.is_empty());
     Ok(())
 }
 
@@ -887,10 +1164,22 @@ fn two_peer_permissions_and_forget_isolation() -> Result<()> {
     let a = nexrelay_transfer::trusted::Identity::create("Pixel".into())?.peer;
     let b = nexrelay_transfer::trusted::Identity::create("Nord".into())?.peer;
     let catalog = open_db(tmp.path())?;
-    insert_inbox_item(&catalog, "legacy photo", "Pixel", None, "file", "received", Some(12), "delivered")?;
+    insert_inbox_item(
+        &catalog,
+        "legacy photo",
+        "Pixel",
+        None,
+        "file",
+        "received",
+        Some(12),
+        "delivered",
+    )?;
     let migrated_id = migrate_legacy_catalog_entry(&catalog, &a)?;
     assert_eq!(migrated_id, peer_id(&a));
-    catalog.execute("INSERT OR IGNORE INTO trusted(id) VALUES(?1)", [&peer_id(&b)])?;
+    catalog.execute(
+        "INSERT OR IGNORE INTO trusted(id) VALUES(?1)",
+        [&peer_id(&b)],
+    )?;
 
     let dir_a = profile_dir(tmp.path(), &a)?;
     let dir_b = profile_dir(tmp.path(), &b)?;
@@ -918,5 +1207,48 @@ fn two_peer_permissions_and_forget_isolation() -> Result<()> {
     reset_peer_scope_on_forget(&db_a)?;
     assert_eq!(read_peer_permissions(&db_a)?, PeerPermissions::default());
     assert_eq!(list_inbox(&db_a)?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn backfill_dedup_prevents_duplicates_on_reconnect() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let pc_dir = tmp.path().join("pc");
+    let phone_dir = tmp.path().join("phone");
+    fs::create_dir_all(&pc_dir)?;
+    fs::create_dir_all(&phone_dir)?;
+    let pc = open_db(&pc_dir)?;
+    let phone = open_db(&phone_dir)?;
+    let mid = "0123456789abcdef0123456789abcdef";
+    insert_inbox_item_with_msg_id(
+        &phone,
+        "Bring chargers",
+        "My Phone",
+        None,
+        "text",
+        "sent",
+        Some(14),
+        "delivered",
+        Some(mid),
+    )?;
+    insert_inbox_item_with_msg_id(
+        &phone,
+        "Bring chargers",
+        "My Phone",
+        None,
+        "text",
+        "sent",
+        Some(14),
+        "delivered",
+        Some(mid),
+    )?;
+    assert_eq!(list_inbox(&phone)?.len(), 1);
+
+    let batch = list_backfill_messages(&phone, 50)?;
+    assert_eq!(batch.len(), 1);
+    assert_eq!(merge_backfill_messages(&pc, "My Nord", &batch)?, 1);
+    assert_eq!(merge_backfill_messages(&pc, "My Nord", &batch)?, 0);
+    assert_eq!(list_inbox(&pc)?.len(), 1);
+    assert_eq!(list_inbox(&pc)?[0].direction, "received");
     Ok(())
 }

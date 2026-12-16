@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -16,6 +18,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
 import androidx.core.app.NotificationCompat
+import androidx.core.content.FileProvider
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.CopyOnWriteArraySet
@@ -60,6 +63,8 @@ class RelayEngine(private val context: Context) {
 
     private var listenerHandle: Long = 0L
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var probePendingRunnable: Runnable? = null
 
     @Volatile var peerJson: String? = null; private set
     @Volatile var peerName: String = ""; private set
@@ -79,6 +84,7 @@ class RelayEngine(private val context: Context) {
     @Volatile var windowFocused: Boolean = false; private set
 
     @Volatile var lastSharedClipText: String? = null
+    @Volatile var lastSharedImageHash: String? = null
     private val retryFileUris = java.util.concurrent.ConcurrentHashMap<Long, Uri>()
     private val retryDownloadPayloads = java.util.concurrent.ConcurrentHashMap<Long, RetryDownload>()
 
@@ -122,7 +128,15 @@ class RelayEngine(private val context: Context) {
             val text = safeClipboard()
             if (!text.isNullOrBlank() && text != lastSharedClipText) {
                 lastSharedClipText = text
+                lastSharedImageHash = null
                 sendTextItem("Clipboard", text)
+            } else if (text == null) {
+                val img = safeClipboardImage()
+                if (img != null && img.second != lastSharedImageHash) {
+                    lastSharedImageHash = img.second
+                    lastSharedClipText = null
+                    sendClipboardImageFile(img.first, img.second, img.third)
+                }
             }
         }
     }
@@ -133,26 +147,85 @@ class RelayEngine(private val context: Context) {
         return data.getItemAt(0).text?.toString()?.takeIf { it.length <= 65536 && RelayBridge.safeClip(it) }
     }
 
+    private fun safeClipboardImage(): Triple<File, String, Long>? {
+        val cm = context.getSystemService(ClipboardManager::class.java) ?: return null
+        val data = cm.primaryClip ?: return null
+        if (data.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE", false) == true || data.itemCount == 0) return null
+        val item = data.getItemAt(0)
+        if (!item.text.isNullOrEmpty()) return null
+        val uri = item.uri ?: return null
+        val mime = context.contentResolver.getType(uri) ?: ""
+        if (!mime.startsWith("image/")) return null
+        return try {
+            val bmp = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } ?: return null
+            val outDir = File(context.filesDir, "inbox")
+            if (!outDir.isDirectory && !outDir.mkdirs()) return null
+            val name = "Clipboard-${System.currentTimeMillis()}.png"
+            val outFile = File(outDir, name)
+            outFile.outputStream().use { fos ->
+                if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)) return null
+            }
+            val size = outFile.length()
+            if (size <= 0L || size > 16L * 1024L * 1024L) {
+                outFile.delete()
+                return null
+            }
+            val shaHex = sha256FileHex(outFile)
+            Triple(outFile, shaHex, size)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun sha256FileHex(file: File): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { ins ->
+            val buf = ByteArray(16384)
+            while (true) {
+                val n = ins.read(buf)
+                if (n <= 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
     fun setWindowFocused(focused: Boolean) {
         val cm = context.getSystemService(ClipboardManager::class.java)
         cm.removePrimaryClipChangedListener(clipboardListener)
         if (focused && isSharedClipboardEnabled()) cm.addPrimaryClipChangedListener(clipboardListener)
         windowFocused = focused
-        if (!focused) approval?.result?.offer(false)
+        if (!focused) {
+            approval?.result?.offer(false)
+            incomingRemoteSessionId = null
+        }
         if (focused && isSharedClipboardEnabled() && peerJson != null) {
             val pending = store.getPref("pending_clip_apply")
             if (!pending.isNullOrEmpty()) {
                 store.setPref("pending_clip_apply", "")
                 applyClipboardToSystem(pending)
             }
+            val pendingImg = store.getPref("pending_clip_image_apply")
+            if (!pendingImg.isNullOrEmpty()) {
+                store.setPref("pending_clip_image_apply", "")
+                try {
+                    val obj = JSONObject(pendingImg)
+                    applyClipboardImageToSystem(obj.getString("path"), obj.getString("sha256"))
+                } catch (_: Exception) {
+                }
+            }
         }
+        notifyObservers()
     }
 
     fun isSharedClipboardEnabled(): Boolean = store.getPref("shared_clipboard") == "true"
 
     fun setSharedClipboardEnabled(enabled: Boolean) {
         store.setPref("shared_clipboard", if (enabled) "true" else "false")
-        if (!enabled) store.setPref("pending_clip_apply","")
+        if (!enabled) {
+            store.setPref("pending_clip_apply","")
+            store.setPref("pending_clip_image_apply", "")
+        }
         setWindowFocused(windowFocused)
         notifyObservers()
     }
@@ -167,6 +240,25 @@ class RelayEngine(private val context: Context) {
 
     fun setPermEnabled(key: String, enabled: Boolean) {
         store.setPref(key, if (enabled) "true" else "false")
+        if (key == "perm_remote_control" && !enabled) {
+            incomingRemoteSessionId = null
+        }
+        if (key == "perm_browse" && !enabled) {
+            store.setPref("perm_browse_write", "false")
+        }
+        if (key == "perm_notifications") {
+            RelayNotificationService.captureEnabled = enabled
+            if (!enabled) RelayNotificationService.clearAll()
+        }
+        notifyObservers()
+    }
+
+    fun getBlockedNotifPackages(): String = store.getPref("notif_blocked_pkgs").orEmpty()
+
+    fun setBlockedNotifPackages(rawCsv: String) {
+        store.setPref("notif_blocked_pkgs", rawCsv)
+        RelayNotificationService.blockedPackages = rawCsv.split(',')
+            .map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         notifyObservers()
     }
 
@@ -202,6 +294,9 @@ class RelayEngine(private val context: Context) {
                 val suffix = if (key.isEmpty() || vault.read("original") == key) "" else "-$key"
                 store = InboxStore(context, suffix)
                 saf = SafVault(context, key)
+                RelayNotificationService.captureEnabled = isPermEnabled("perm_notifications", false)
+                RelayNotificationService.blockedPackages = getBlockedNotifPackages().split(',')
+                    .map { it.trim() }.filter { it.isNotEmpty() }.toSet()
                 lastSeenMs = 0L
                 reachableRttMs = null
                 peerFeatures = null
@@ -260,6 +355,7 @@ class RelayEngine(private val context: Context) {
             multicastLock?.acquire()
             val id = identityJson()
             listenerHandle = RelayBridge.startListener(id, pj, listenerHandler(pj, store, saf, peerName))
+            registerNetworkSwitchWatcher()
             RelayService.startIfPossible(context)
         } catch (e: Exception) {
             errorMessage = "Could not start receiver: ${e.message}"
@@ -267,9 +363,47 @@ class RelayEngine(private val context: Context) {
         }
     }
 
+    private fun scheduleNetworkSwitchProbe() {
+        probePendingRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            if (peerJson != null) {
+                probePeer()
+            }
+        }
+        probePendingRunnable = r
+        mainHandler.postDelayed(r, 700L)
+    }
+
+    private fun registerNetworkSwitchWatcher() {
+        if (networkCallback != null) return
+        try {
+            val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    scheduleNetworkSwitchProbe()
+                }
+                override fun onLost(network: Network) {
+                    scheduleNetworkSwitchProbe()
+                }
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        } catch (_: Exception) {
+        }
+    }
+
     @Synchronized
     fun stopListener() {
+        probePendingRunnable?.let { mainHandler.removeCallbacks(it) }
+        probePendingRunnable = null
+        networkCallback?.let { cb ->
+            runCatching {
+                context.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
+            }
+        }
+        networkCallback = null
         approval?.result?.offer(false)
+        incomingRemoteSessionId = null
         if (listenerHandle != 0L) {
             RelayBridge.stopListener(listenerHandle)
             listenerHandle = 0L
@@ -284,8 +418,10 @@ class RelayEngine(private val context: Context) {
 
     private fun drainQueue() {
         if (activeTransferId != 0L || !deviceStateLabel().startsWith("Reachable")) return
-        val item=store.listInbox().lastOrNull { it.kind=="file" && it.receipt=="queued" } ?: return
-        if (!stagedFile(item.id).exists()) {
+        val item = store.listInbox().lastOrNull {
+            (it.kind == "file" || it.kind == "text") && it.receipt == "queued"
+        } ?: return
+        if (item.kind == "file" && !stagedFile(item.id).exists()) {
             store.updateInboxReceipt(item.id,"failed","Staged file unavailable.")
             notifyObservers()
             return
@@ -315,6 +451,18 @@ class RelayEngine(private val context: Context) {
                     peerFeatures = obj.optJSONObject("features")
                     lastSeenMs = System.currentTimeMillis()
                     probeError = ""
+                    if (peerFeatures?.optBoolean("backfill_v1") == true) {
+                        runCatching {
+                            val backfillRaw = RelayBridge.request(
+                                identityJson(),
+                                pj,
+                                effectiveHintIp(),
+                                JSONObject().put("kind", "BackfillMessages").put("limit", 100).toString(),
+                                ""
+                            )
+                            store.mergeBackfillJson(peerName.ifBlank { "My PC" }, backfillRaw)
+                        }
+                    }
                     mainHandler.post { if (peerJson==pj) drainQueue() }
                 } catch (e: Exception) {
                     probeError = e.message ?: "Peer unavailable on local network."
@@ -534,11 +682,31 @@ class RelayEngine(private val context: Context) {
             return
         }
         val inboxKind = if (kind == "Clipboard") "clipboard" else "text"
+        val queueOffline = kind != "Clipboard" && existingRowId == null && !deviceStateLabel().startsWith("Reachable")
+        val msgId = if (inboxKind == "text") {
+            (existingRowId?.let { store.getMsgId(it) }) ?: java.util.UUID.randomUUID().toString().replace("-", "")
+        } else null
         val rowId = if (existingRowId != null && existingRowId > 0L) {
-            store.updateInboxReceipt(existingRowId, "sending", null)
+            store.updateInboxReceipt(existingRowId, if (queueOffline) "queued" else "sending", null)
             existingRowId
         } else {
-            store.insertInbox(text, targetPeer, null, inboxKind, "sent", text.length.toLong(), "sending")
+            store.insertInbox(
+                text,
+                targetPeer,
+                null,
+                inboxKind,
+                "sent",
+                text.length.toLong(),
+                if (queueOffline) "queued" else "sending",
+                null,
+                msgId
+            )
+        }
+        if (queueOffline) {
+            errorMessage = ""
+            notifyObservers()
+            onFinished?.invoke(true, "Queued until PC reconnects.")
+            return
         }
         val tid = nextTransferId.getAndIncrement()
         activeTransferId = tid
@@ -553,7 +721,12 @@ class RelayEngine(private val context: Context) {
                 var ok = true
                 var detail = "Delivered and receipt confirmed."
                 try {
-                    val item = JSONObject().put("kind", kind).put("text", text).toString()
+                    val useSync = inboxKind == "text" && msgId != null && peerFeatures?.optBoolean("backfill_v1") == true
+                    val item = if (useSync) {
+                        JSONObject().put("kind", "SyncText").put("msg_id", msgId).put("text", text).toString()
+                    } else {
+                        JSONObject().put("kind", kind).put("text", text).toString()
+                    }
                     val ip = RelayBridge.sendShare(
                         tid, identityJson(), pj, item, "", effectiveHintIp(),
                         object : RelayBridge.TransferCallback {
@@ -721,17 +894,94 @@ class RelayEngine(private val context: Context) {
 
     fun sendClipboardNow() {
         val text = safeClipboard()
-        if (text.isNullOrEmpty()) {
-            errorMessage = "Clipboard is empty, private or unavailable."
+        if (!text.isNullOrEmpty()) {
+            if (text.toByteArray().size > 65536) {
+                errorMessage = "Clipboard text exceeds 64 KiB limit."
+                notifyObservers()
+                return
+            }
+            sendTextItem("Clipboard", text)
+            return
+        }
+        val img = safeClipboardImage()
+        if (img != null) {
+            sendClipboardImageFile(img.first, img.second, img.third)
+            return
+        }
+        errorMessage = "Clipboard is empty, private or unavailable."
+        notifyObservers()
+    }
+
+    fun sendClipboardImageFile(file: File, sha256Hex: String? = null, sizeBytes: Long = file.length()) {
+        val pj = peerJson
+        if (pj == null) {
+            errorMessage = "Pair with your PC first under Devices."
             notifyObservers()
             return
         }
-        if (text.toByteArray().size > 65536) {
-            errorMessage = "Clipboard text exceeds 64 KiB limit."
+        if (!file.isFile || sizeBytes <= 0L || sizeBytes > 16L * 1024L * 1024L) {
+            errorMessage = "Clipboard image is missing or exceeds 16 MiB limit."
             notifyObservers()
             return
         }
-        sendTextItem("Clipboard", text)
+        val targetPeer = peerName.ifBlank { "My PC" }
+        val hash = sha256Hex ?: sha256FileHex(file)
+        val rowId = store.insertInbox(
+            file.name,
+            targetPeer,
+            file.absolutePath,
+            "clipboard",
+            "sent",
+            sizeBytes,
+            "sending"
+        )
+        val tid = nextTransferId.getAndIncrement()
+        activeTransferId = tid
+        activeTransferLabel = "Sending clipboard image…"
+        activeTransferred = 0L
+        activeTotal = sizeBytes
+        errorMessage = ""
+        notifyObservers()
+
+        Thread {
+            withMulticastLock {
+                try {
+                    val item = JSONObject()
+                        .put("kind", "ClipboardImage")
+                        .put("name", file.name)
+                        .put("sha256_hex", hash)
+                        .toString()
+                    val ip = RelayBridge.sendShare(
+                        tid, identityJson(), pj, item, file.absolutePath, effectiveHintIp(),
+                        object : RelayBridge.TransferCallback {
+                            override fun onProgress(transferred: Long, total: Long) {
+                                activeTransferred = transferred
+                                activeTotal = total
+                            }
+                        }
+                    )
+                    if (ip.isNotBlank()) {
+                        vault.save("ip-$scopeId", ip)
+                        reachableIp = ip
+                        lastSeenMs = System.currentTimeMillis()
+                    }
+                    lastSharedImageHash = hash
+                    lastSharedClipText = null
+                    store.insertClipboard("sent", "Image · ${file.name}", targetPeer, file.absolutePath)
+                    store.updateInboxReceipt(rowId, "delivered", null)
+                } catch (e: Exception) {
+                    val detail = e.message ?: "Connection lost."
+                    store.updateInboxReceipt(rowId, "failed", detail)
+                    errorMessage = detail
+                } finally {
+                    if (activeTransferId == tid) {
+                        activeTransferId = 0L
+                        activeTransferLabel = ""
+                    }
+                    notifyObservers()
+                }
+            }
+        }.start()
     }
 
     fun applyClipboardToSystem(text: String) {
@@ -740,7 +990,24 @@ class RelayEngine(private val context: Context) {
                 val cm = context.getSystemService(ClipboardManager::class.java)
                 if (!windowFocused || !isSharedClipboardEnabled() || !RelayBridge.safeClip(text)) return@post
                 lastSharedClipText = text
+                lastSharedImageHash = null
                 cm?.setPrimaryClip(ClipData.newPlainText("NexRelay", text))
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun applyClipboardImageToSystem(savedPath: String, sha256Hex: String) {
+        mainHandler.post {
+            try {
+                val cm = context.getSystemService(ClipboardManager::class.java)
+                if (!windowFocused || !isSharedClipboardEnabled()) return@post
+                val file = File(savedPath)
+                if (!file.isFile) return@post
+                val uri = FileProvider.getUriForFile(context, "dev.nexrelay.sender.fileprovider", file)
+                lastSharedImageHash = sha256Hex
+                lastSharedClipText = null
+                cm?.setPrimaryClip(ClipData.newUri(context.contentResolver, "NexRelay", uri))
             } catch (_: Exception) {
             }
         }
@@ -851,11 +1118,42 @@ class RelayEngine(private val context: Context) {
         }
     }
 
-    class Approval(val command: String) {
+    class Approval(val command: String, val isSession: Boolean = false) {
         val result = java.util.concurrent.ArrayBlockingQueue<Boolean>(1)
     }
     @Volatile var approval: Approval? = null
         private set
+    @Volatile var incomingRemoteSessionId: String? = null
+        private set
+    @Volatile var outgoingRemoteSessionId: String? = null
+        private set
+
+    interface RemoteHostUiBridge {
+        fun captureWindowJpegBase64(): Triple<Int, Int, String>?
+        fun handleRemoteInput(cmdJson: String): String
+    }
+
+    @Volatile var remoteHostUiBridge: RemoteHostUiBridge? = null
+
+    fun setOutgoingRemoteSession(sid: String?) {
+        outgoingRemoteSessionId = sid
+        notifyObservers()
+    }
+
+    fun stopIncomingRemoteControl() {
+        incomingRemoteSessionId = null
+        approval?.result?.offer(false)
+        notifyObservers()
+    }
+
+    fun stopOutgoingRemoteControl() {
+        val sid = outgoingRemoteSessionId
+        outgoingRemoteSessionId = null
+        notifyObservers()
+        if (sid != null) {
+            requestPc(JSONObject().put("kind", "EndControlSession").put("session_id", sid)) {}
+        }
+    }
 
     private fun deviceAction(action: String, owner: String): String {
         check(owner == peerJson)
@@ -949,6 +1247,92 @@ class RelayEngine(private val context: Context) {
                 finally { approval = null; notifyObservers() }
             return if (allowed && owner == peerJson && windowFocused) "yes" else "no"
         }
+
+        override fun startControlSessionJson(): String {
+            authorize()
+            if (!isPermEnabled("perm_remote_control", false)) {
+                return JSONObject().put("approved", false)
+                    .put("session_id", JSONObject.NULL)
+                    .put("message", "Enable 'Allow interactive remote control' on phone first.").toString()
+            }
+            val pending = Approval("Interactive remote session", isSession = true)
+            synchronized(this@RelayEngine) {
+                if (!windowFocused || approval != null) {
+                    return JSONObject().put("approved", false)
+                        .put("session_id", JSONObject.NULL)
+                        .put("message", "Phone must be open in NexRelay to approve.").toString()
+                }
+                approval = pending
+            }
+            notifyObservers()
+            val allowed = try { pending.result.poll(15, java.util.concurrent.TimeUnit.SECONDS) == true }
+                finally { approval = null; notifyObservers() }
+            if (allowed && owner == peerJson && windowFocused && isPermEnabled("perm_remote_control", false)) {
+                val sid = java.util.UUID.randomUUID().toString().replace("-", "")
+                incomingRemoteSessionId = sid
+                notifyObservers()
+                return JSONObject().put("approved", true)
+                    .put("session_id", sid)
+                    .put("message", "Remote session approved on phone.").toString()
+            }
+            return JSONObject().put("approved", false)
+                .put("session_id", JSONObject.NULL)
+                .put("message", "Remote session denied or timed out.").toString()
+        }
+
+        override fun endControlSessionJson(sessionId: String): String {
+            authorize()
+            if (incomingRemoteSessionId == sessionId) {
+                incomingRemoteSessionId = null
+                notifyObservers()
+            }
+            return JSONObject().put("ok", true).put("message", "Ended").toString()
+        }
+
+        override fun controlInputJson(sessionId: String, commandJson: String): String {
+            authorize()
+            if (!isPermEnabled("perm_remote_control", false) || incomingRemoteSessionId != sessionId || !windowFocused) {
+                incomingRemoteSessionId = null
+                notifyObservers()
+                return JSONObject().put("ok", false).put("message", "Session inactive or revoked").toString()
+            }
+            val cmd = JSONObject(commandJson)
+            val kind = cmd.optString("cmd")
+            if (kind == "LaunchApp") {
+                val appId = cmd.optString("app_id")
+                val intent = when (appId) {
+                    "settings" -> Intent(android.provider.Settings.ACTION_SETTINGS)
+                    "browser" -> Intent(Intent.ACTION_VIEW, Uri.parse("about:blank"))
+                    "files" -> Intent(Intent.ACTION_GET_CONTENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE)
+                    "camera" -> Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
+                    else -> return JSONObject().put("ok", false).put("message", "App '$appId' unavailable on Android").toString()
+                }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val msg = runCatching { context.startActivity(intent); "Launched $appId" }
+                    .getOrElse { "Could not launch $appId: ${it.message}" }
+                return JSONObject().put("ok", msg.startsWith("Launched")).put("message", msg).toString()
+            }
+            val bridge = remoteHostUiBridge ?: return JSONObject().put("ok", false)
+                .put("message", "Open NexRelay UI on phone for input control").toString()
+            val message = bridge.handleRemoteInput(commandJson)
+            return JSONObject().put("ok", true).put("message", message).toString()
+        }
+
+        override fun screenPreviewJson(sessionId: String): String {
+            authorize()
+            if (!isPermEnabled("perm_remote_control", false) || incomingRemoteSessionId != sessionId || !windowFocused) {
+                return JSONObject().put("ok", false).put("width", 0).put("height", 0)
+                    .put("jpeg_base64", "").put("message", "Session inactive or revoked").toString()
+            }
+            val frame = remoteHostUiBridge?.captureWindowJpegBase64()
+            return if (frame != null) {
+                JSONObject().put("ok", true).put("width", frame.first).put("height", frame.second)
+                    .put("jpeg_base64", frame.third)
+                    .put("message", "Captured NexRelay window preview (OS-wide capture requires MediaProjection consent)").toString()
+            } else {
+                JSONObject().put("ok", false).put("width", 0).put("height", 0)
+                    .put("jpeg_base64", "").put("message", "Preview unavailable while screen is closed").toString()
+            }
+        }
         override fun transferRoot(): String {
             authorize()
             return File(context.filesDir, "inbox/streams${store.scope}").absolutePath
@@ -996,6 +1380,18 @@ class RelayEngine(private val context: Context) {
             notifyObservers()
         }
 
+        override fun onIncomingSyncText(msgId: String, text: String, remoteIp: String) {
+            authorize()
+            store.insertInbox(text, peerName.ifBlank { "My PC" }, null, "text", "received", text.length.toLong(), "delivered", null, msgId)
+            postIncomingNotification("Note / link received", "Open NexRelay to review")
+            notifyObservers()
+        }
+
+        override fun backfillJson(limit: Int): String {
+            authorize()
+            return store.listBackfillJson(limit)
+        }
+
         override fun onIncomingClipboard(text: String, remoteIp: String) {
             authorize()
             store.insertClipboard("received", text, peerName.ifBlank { "My PC" })
@@ -1008,6 +1404,30 @@ class RelayEngine(private val context: Context) {
                 }
             }
             postIncomingNotification("Clipboard received", "Open NexRelay to review")
+            notifyObservers()
+        }
+
+        override fun onIncomingClipboardImage(
+            name: String,
+            savedPath: String,
+            sha256Hex: String,
+            remoteIp: String
+        ) {
+            authorize()
+            val file = File(savedPath)
+            store.insertClipboard("received", "Image · $name", peerName.ifBlank { "My PC" }, savedPath)
+            store.insertInbox(name, peerName.ifBlank { "My PC" }, savedPath, "clipboard", "received", file.length(), "delivered")
+            if (isSharedClipboardEnabled()) {
+                if (windowFocused) {
+                    applyClipboardImageToSystem(savedPath, sha256Hex)
+                } else {
+                    store.setPref(
+                        "pending_clip_image_apply",
+                        JSONObject().put("path", savedPath).put("sha256", sha256Hex).toString()
+                    )
+                }
+            }
+            postIncomingNotification("Clipboard image received", name)
             notifyObservers()
         }
 
@@ -1042,6 +1462,88 @@ class RelayEngine(private val context: Context) {
             authorize()
             check(store.getPref("perm_browse") != "false") { "Folder browsing is disabled for this device." }
             saf.stagePullFile(rootId, fileId)
+        }
+
+        private fun requireBrowseWrite() {
+            authorize()
+            check(store.getPref("perm_browse") != "false" && store.getPref("perm_browse_write") == "true") {
+                "Folder write permission is disabled for this PC."
+            }
+        }
+
+        override fun prepareUploadDestination(rootId: String, folderId: String, name: String): String = run {
+            requireBrowseWrite()
+            saf.prepareUploadTemp(rootId)
+        }
+
+        override fun commitUploadDestination(rootId: String, folderId: String, name: String, stagedPath: String): String = run {
+            requireBrowseWrite()
+            saf.commitUploadFromTemp(rootId, folderId, name, stagedPath)
+        }
+
+        override fun createFolderJson(rootId: String, folderId: String, name: String): String = run {
+            requireBrowseWrite()
+            saf.createFolderJson(rootId, folderId, name)
+        }
+
+        override fun renameEntryJson(rootId: String, entryId: String, newName: String): String = run {
+            requireBrowseWrite()
+            saf.renameEntryJson(rootId, entryId, newName)
+        }
+
+        override fun moveEntryJson(rootId: String, entryId: String, targetFolderId: String): String = run {
+            requireBrowseWrite()
+            saf.moveEntryJson(rootId, entryId, targetFolderId)
+        }
+
+        override fun deleteEntryJson(rootId: String, entryId: String): String = run {
+            requireBrowseWrite()
+            saf.deleteEntryJson(rootId, entryId)
+        }
+
+        override fun phoneSummaryJson(): String {
+            authorize()
+            val statusAllowed = store.getPref("phone_status") == "true"
+            val notifsAllowed = isPermEnabled("perm_notifications", false)
+            check(statusAllowed || notifsAllowed) { "Phone status and notifications are disabled for this PC." }
+            return PhoneIntegration.buildSummaryJson(context, notifsAllowed, reachableIp)
+        }
+
+        override fun requestSensitivePreviewJson(itemId: String): String {
+            authorize()
+            check(isPermEnabled("perm_notifications", false)) { "Notifications disabled" }
+            val pending = Approval("One-time sensitive notification preview", isSession = false)
+            synchronized(this@RelayEngine) {
+                if (!windowFocused || approval != null) {
+                    return JSONObject().put("ok", false)
+                        .put("message", "Open NexRelay on phone to approve sensitive preview.").toString()
+                }
+                approval = pending
+            }
+            notifyObservers()
+            val allowed = try { pending.result.poll(12, java.util.concurrent.TimeUnit.SECONDS) == true }
+                finally { approval = null; notifyObservers() }
+            if (!allowed || owner != peerJson || !windowFocused) {
+                return JSONObject().put("ok", false).put("message", "Preview request denied or expired.").toString()
+            }
+            val raw = RelayNotificationService.takeEphemeralPreview(itemId)
+                ?: return JSONObject().put("ok", false).put("message", "Preview unavailable or filtered (OTPs are never revealed).").toString()
+            return JSONObject().put("ok", true).put("item_id", itemId).put("preview", raw).toString()
+        }
+
+        override fun setDndJson(enabled: Boolean): String {
+            authorize()
+            check(isPermEnabled("perm_notifications", false)) { "Notifications/DND disabled for this PC." }
+            return PhoneIntegration.setDnd(context, enabled)
+        }
+
+        override fun sendSmsJson(address: String, body: String): String {
+            authorize()
+            if (context.checkSelfPermission(android.Manifest.permission.SEND_SMS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                return JSONObject().put("ok", false)
+                    .put("message", "SMS sending restricted: SEND_SMS runtime permission not granted or restricted by distribution policy.").toString()
+            }
+            return JSONObject().put("ok", false).put("message", "SMS dispatch requires explicit SMS role/consent.").toString()
         }
     }
 

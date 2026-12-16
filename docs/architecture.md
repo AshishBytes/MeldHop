@@ -25,3 +25,8 @@ Bluetooth, Wi-Fi Direct and USB remain future connection options. Keep applicati
 ## Distribution
 
 Cargo.lock records resolved packages. Review SPDX license alternatives, required notices and embedded native libraries for the shipping targets. Keep build tools and their licenses separate from dependencies included in the executable. The release process must produce third-party notices from the actual build. Product licensing and signing remain owner decisions.
+
+## Platform Restrictions (Remote Control & Phone Integration)
+
+- **Windows remote host**: Uses Win32 `SendInput`, `mouse_event`, `keybd_event`, GDI (`BitBlt`/`GetDIBits`) screen previews, and `LockWorkStation`/`SetSuspendState`/`shutdown.exe` under explicit per-session host approval and separate power-action confirmation. Cannot inject synthetic input across UAC secure desktop / lock-screen boundaries without signed elevated accessibility manifests, which NexRelay intentionally omits.
+- **Android remote host**: Uses foreground-only per-session consent, public `AudioManager`/`Intent` APIs for media and allowlisted app launches, and in-app window preview capture. Global cross-app touch injection and system-wide screen mirroring are intentionally NOT bypassed; full OS-wide screen capture requires an interactive `MediaProjection` per-session OS prompt, and global navigation/gesture injection outside NexRelay requires user-enabled Android `AccessibilityService`.

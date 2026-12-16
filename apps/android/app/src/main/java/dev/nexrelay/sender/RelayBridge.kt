@@ -12,6 +12,10 @@ object RelayBridge {
     interface ListenerHandler {
         fun capabilitiesJson(): String
         fun approveAction(action: String): String
+        fun startControlSessionJson(): String
+        fun endControlSessionJson(sessionId: String): String
+        fun controlInputJson(sessionId: String, commandJson: String): String
+        fun screenPreviewJson(sessionId: String): String
         fun deviceAction(action: String): String
         fun transferRoot(): String
         fun onListening()
@@ -20,11 +24,24 @@ object RelayBridge {
         fun prepareFileDestination(displayName: String): String
         fun onIncomingFile(displayName: String, savedPath: String, sizeBytes: Long, remoteIp: String)
         fun onIncomingText(text: String, remoteIp: String)
+        fun onIncomingSyncText(msgId: String, text: String, remoteIp: String)
+        fun backfillJson(limit: Int): String
         fun onIncomingClipboard(text: String, remoteIp: String)
+        fun onIncomingClipboardImage(name: String, savedPath: String, sha256Hex: String, remoteIp: String)
         fun onIncomingDownload(handoffJson: String, remoteIp: String)
         fun listRootsJson(): String
         fun listFolderJson(rootId: String, folderId: String): String
         fun stagePullFile(rootId: String, fileId: String): String
+        fun prepareUploadDestination(rootId: String, folderId: String, name: String): String
+        fun commitUploadDestination(rootId: String, folderId: String, name: String, stagedPath: String): String
+        fun createFolderJson(rootId: String, folderId: String, name: String): String
+        fun renameEntryJson(rootId: String, entryId: String, newName: String): String
+        fun moveEntryJson(rootId: String, entryId: String, targetFolderId: String): String
+        fun deleteEntryJson(rootId: String, entryId: String): String
+        fun phoneSummaryJson(): String
+        fun requestSensitivePreviewJson(itemId: String): String
+        fun setDndJson(enabled: Boolean): String
+        fun sendSmsJson(address: String, body: String): String
     }
 
     external fun request(identityJson: String, peerJson: String, hint: String, request: String, dest: String): String

@@ -1,5 +1,5 @@
 mod recovery;
-pub use recovery::{query,send_recoverable};
+pub use recovery::{query, send_recoverable};
 use std::time::Instant;
 
 use super::*;
@@ -41,8 +41,15 @@ fn listen(identity: &Identity, peer: Option<&[Peer]>, address: SocketAddrV4) -> 
     let (builder, alpn) = match peer {
         Some(peer) => (
             builder.with_client_cert_verifier(
-                rustls::server::WebPkiClientVerifier::builder(Arc::new({let mut pins=rustls::RootCertStore::empty(); for trusted in peer {trusted.validate()?;pins.add(CertificateDer::from(trusted.certificate.clone()))?;} pins}))
-                    .build()?,
+                rustls::server::WebPkiClientVerifier::builder(Arc::new({
+                    let mut pins = rustls::RootCertStore::empty();
+                    for trusted in peer {
+                        trusted.validate()?;
+                        pins.add(CertificateDer::from(trusted.certificate.clone()))?;
+                    }
+                    pins
+                }))
+                .build()?,
             ),
             SHARE_ALPN,
         ),
@@ -191,7 +198,9 @@ pub struct Reply {
 }
 
 impl Reply {
-    pub fn connected(&self)->bool{self._connection.close_reason().is_none()}
+    pub fn connected(&self) -> bool {
+        self._connection.close_reason().is_none()
+    }
     pub fn peer_address(&self) -> SocketAddr {
         self._connection.remote_address()
     }
@@ -237,6 +246,42 @@ impl Reply {
         .await
         .context("file pull timed out")?
     }
+
+    pub async fn send_file_range(
+        mut self,
+        source: &Path,
+        offset: u64,
+        cancel: Option<&AtomicBool>,
+        progress: Option<ProgressCallback>,
+    ) -> Result<u64> {
+        timeout(Duration::from_secs(86400), async {
+            let mut file = File::open(source).await.context("open requested file")?;
+            let metadata = file.metadata().await?;
+            ensure!(metadata.is_file(), "source must be a regular file");
+            let total_size = metadata.len();
+            ensure!(
+                total_size <= nexrelay_protocol::STREAM_LIMIT,
+                "file exceeds 64 GiB limit"
+            );
+            ensure!(offset <= total_size, "offset exceeds file size");
+            let remaining = total_size - offset;
+            self.stream.write_all(&total_size.to_be_bytes()).await?;
+            self.stream.write_all(&remaining.to_be_bytes()).await?;
+            crate::send_body_range(
+                &mut file,
+                &mut self.stream,
+                offset,
+                total_size,
+                cancel,
+                progress.as_ref(),
+            )
+            .await?;
+            self.finish().await?;
+            Ok(remaining)
+        })
+        .await
+        .context("resumable file pull timed out")?
+    }
 }
 
 pub fn trusted_listener(
@@ -244,11 +289,15 @@ pub fn trusted_listener(
     peer: &Peer,
     address: SocketAddrV4,
 ) -> Result<Endpoint> {
-    trusted_group(identity,std::slice::from_ref(peer),address)
+    trusted_group(identity, std::slice::from_ref(peer), address)
 }
-pub fn trusted_group(identity:&Identity,peers:&[Peer],address:SocketAddrV4)->Result<Endpoint>{
-    ensure!(!peers.is_empty(),"no trusted devices");
-    listen(identity,Some(peers),address)
+pub fn trusted_group(
+    identity: &Identity,
+    peers: &[Peer],
+    address: SocketAddrV4,
+) -> Result<Endpoint> {
+    ensure!(!peers.is_empty(), "no trusted devices");
+    listen(identity, Some(peers), address)
 }
 
 pub struct IncomingShare {
@@ -259,9 +308,11 @@ pub struct IncomingShare {
 
 impl IncomingShare {
     pub async fn accept(incoming: quinn::Incoming, peer: &Peer) -> Result<Self> {
-        Ok(Self::accept_group(incoming,std::slice::from_ref(peer)).await?.0)
+        Ok(Self::accept_group(incoming, std::slice::from_ref(peer))
+            .await?
+            .0)
     }
-    pub async fn accept_group(incoming:quinn::Incoming, peers:&[Peer])->Result<(Self,Peer)>{
+    pub async fn accept_group(incoming: quinn::Incoming, peers: &[Peer]) -> Result<(Self, Peer)> {
         timeout(Duration::from_secs(5), async {
             let conn = incoming.await?;
             let chain = conn
@@ -269,19 +320,26 @@ impl IncomingShare {
                 .context("missing client certificate")?
                 .downcast::<Vec<CertificateDer<'static>>>()
                 .map_err(|_| anyhow::anyhow!("invalid client identity"))?;
-            let leaf=chain.first().context("missing certificate")?;
-            let peer=peers.iter().find(|p|p.certificate==leaf.as_ref()).context("unexpected client identity")?.clone();
+            let leaf = chain.first().context("missing certificate")?;
+            let peer = peers
+                .iter()
+                .find(|p| p.certificate == leaf.as_ref())
+                .context("unexpected client identity")?
+                .clone();
             let (reply, mut stream) = conn.accept_bi().await?;
             let item: Share = read_frame(&mut stream).await?;
             item.validate()?;
-            Ok((Self {
-                item,
-                stream,
-                reply: Reply {
-                    _connection: conn,
-                    stream: reply,
+            Ok((
+                Self {
+                    item,
+                    stream,
+                    reply: Reply {
+                        _connection: conn,
+                        stream: reply,
+                    },
                 },
-            },peer))
+                peer,
+            ))
         })
         .await
         .context("share header timed out")?
@@ -312,6 +370,26 @@ impl IncomingShare {
                     )
                     .await?;
                 }
+                Share::UploadFile { .. } => {
+                    crate::store_file_bounded(
+                        &mut self.stream,
+                        destination.context("missing destination")?,
+                        nexrelay_protocol::STREAM_LIMIT,
+                        cancel,
+                        progress.as_ref(),
+                    )
+                    .await?;
+                }
+                Share::ClipboardImage { .. } => {
+                    crate::store_file_bounded(
+                        &mut self.stream,
+                        destination.context("missing destination")?,
+                        nexrelay_protocol::CLIPBOARD_IMAGE_LIMIT,
+                        cancel,
+                        progress.as_ref(),
+                    )
+                    .await?;
+                }
                 _ => {
                     self.stream.read_to_end(0).await?;
                 }
@@ -323,8 +401,12 @@ impl IncomingShare {
     }
 }
 
-pub fn peer_id(peer:&Peer)->String {
-    digest::digest(&digest::SHA256,&peer.certificate).as_ref().iter().map(|b|format!("{b:02x}")).collect()
+pub fn peer_id(peer: &Peer) -> String {
+    digest::digest(&digest::SHA256, &peer.certificate)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 pub fn peer_fingerprint(peer: &Peer) -> String {
     let hash = digest::digest(&digest::SHA256, &peer.certificate);
@@ -492,12 +574,27 @@ async fn send_share_with_options(
     timeout(SESSION_LIFETIME, async {
         let (mut request, mut reply) = conn.open_bi().await?;
         write_frame(&mut request, item).await?;
-        if matches!(item, Share::File { .. }) {
+        if matches!(
+            item,
+            Share::File { .. } | Share::UploadFile { .. } | Share::ClipboardImage { .. }
+        ) {
             let mut file = File::open(source.context("missing source")?).await?;
             let metadata = file.metadata().await?;
             ensure!(metadata.is_file(), "source must be a regular file");
             let size = metadata.len();
-            check_size(size)?;
+            if matches!(item, Share::File { .. }) {
+                check_size(size)?;
+            } else if matches!(item, Share::ClipboardImage { .. }) {
+                ensure!(
+                    size <= nexrelay_protocol::CLIPBOARD_IMAGE_LIMIT,
+                    "clipboard image exceeds 16 MiB limit"
+                );
+            } else {
+                ensure!(
+                    size <= nexrelay_protocol::STREAM_LIMIT,
+                    "upload exceeds 64 GiB limit"
+                );
+            }
             request.write_all(&size.to_be_bytes()).await?;
             send_body_with(&mut file, &mut request, size, cancel, progress.as_ref()).await?;
         }
@@ -587,6 +684,79 @@ pub async fn pull_file(
     conn.close(0u32.into(), b"done");
     endpoint.wait_idle().await;
     Ok((result?, remote))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn pull_file_resumable(
+    identity: &Identity,
+    peer: &Peer,
+    root_id: &str,
+    file_id: &str,
+    part_path: &Path,
+    destination: &Path,
+    hint_ip: Option<Ipv4Addr>,
+    cancel: Option<&AtomicBool>,
+    progress: Option<ProgressCallback>,
+) -> Result<(u64, SocketAddr)> {
+    let offset = match std::fs::metadata(part_path) {
+        Ok(m) => m.len(),
+        Err(_) => 0,
+    };
+    let item = Share::PullFileRange {
+        root_id: root_id.to_string(),
+        file_id: file_id.to_string(),
+        offset,
+    };
+    item.validate()?;
+    let (endpoint, conn, remote) = connect_peer(identity, peer, hint_ip).await?;
+    let result = timeout(Duration::from_secs(86400), async {
+        let (mut request, mut reply) = conn.open_bi().await?;
+        write_frame(&mut request, &item).await?;
+        request.finish()?;
+        crate::store_file_append(
+            &mut reply,
+            part_path,
+            destination,
+            offset,
+            cancel,
+            progress.as_ref(),
+        )
+        .await
+    })
+    .await
+    .context("resumable pull timed out")?;
+    conn.close(0u32.into(), b"done");
+    endpoint.wait_idle().await;
+    Ok((result?, remote))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn upload_file_to_root(
+    identity: &Identity,
+    peer: &Peer,
+    root_id: &str,
+    folder_id: Option<&str>,
+    name: &str,
+    source: &Path,
+    hint_ip: Option<Ipv4Addr>,
+    cancel: Option<&AtomicBool>,
+    progress: Option<ProgressCallback>,
+) -> Result<SocketAddr> {
+    let item = Share::UploadFile {
+        root_id: root_id.to_string(),
+        folder_id: folder_id.map(str::to_string),
+        name: name.to_string(),
+    };
+    share_with_options(
+        identity,
+        peer,
+        &item,
+        Some(source),
+        hint_ip,
+        cancel,
+        progress,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -710,6 +880,7 @@ mod tests {
                     .send_json(&vec![RemoteRoot {
                         id: "r1".into(),
                         name: "DCIM".into(),
+                        writable: false,
                     }])
                     .await
                     .unwrap();
@@ -788,6 +959,153 @@ mod tests {
             .await;
             assert!(res.is_err());
             assert!(!cancelled_file.exists());
+            Ok(())
+        })
+        .await?
+    }
+
+    #[tokio::test]
+    async fn pull_range_resumes_and_upload_streams_cleanly() -> Result<()> {
+        timeout(Duration::from_secs(15), async {
+            let pc = Identity::create("PC".into())?;
+            let phone = Identity::create("Phone".into())?;
+            let tmp = tempfile::tempdir()?;
+            let src_bytes: Vec<u8> = (0..180_000).map(|i| (i % 251) as u8).collect();
+            let remote_src = tmp.path().join("big.bin");
+            std::fs::write(&remote_src, &src_bytes)?;
+            let part = tmp.path().join("big.bin.part");
+            std::fs::write(&part, &src_bytes[..50_000])?;
+            let dest = tmp.path().join("big_pulled.bin");
+            let upload_src = tmp.path().join("upload.bin");
+            let upload_dest = tmp.path().join("uploaded.bin");
+            std::fs::write(&upload_src, b"hello two-way upload bytes")?;
+
+            let phone_listener =
+                trusted_listener(&phone, &pc.peer, SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
+            let addr = match phone_listener.local_addr()? {
+                SocketAddr::V4(v4) => v4,
+                _ => bail!("expected IPv4"),
+            };
+
+            let pc_peer = pc.peer.clone();
+            let remote_src_c = remote_src.clone();
+            let upload_dest_c = upload_dest.clone();
+            let server = tokio::spawn(async move {
+                let inc1 = phone_listener.accept().await.unwrap();
+                let share1 = IncomingShare::accept(inc1, &pc_peer).await.unwrap();
+                let Share::PullFileRange { offset, .. } = &share1.item else {
+                    panic!("expected PullFileRange");
+                };
+                let off = *offset;
+                let reply = share1.receive(None).await.unwrap();
+                reply
+                    .send_file_range(&remote_src_c, off, None, None)
+                    .await
+                    .unwrap();
+
+                let inc2 = phone_listener.accept().await.unwrap();
+                let share2 = IncomingShare::accept(inc2, &pc_peer).await.unwrap();
+                assert!(matches!(&share2.item, Share::UploadFile { .. }));
+                share2
+                    .receive(Some(&upload_dest_c))
+                    .await
+                    .unwrap()
+                    .confirm()
+                    .await
+                    .unwrap();
+            });
+
+            let endpoint = dial(&phone.peer.certificate, Some(&pc))?;
+            let conn = trusted_connect(&endpoint, SocketAddr::V4(addr), &phone.peer).await?;
+            let (mut req, mut rep) = conn.open_bi().await?;
+            write_frame(
+                &mut req,
+                &Share::PullFileRange {
+                    root_id: "r1".into(),
+                    file_id: "f1".into(),
+                    offset: 50_000,
+                },
+            )
+            .await?;
+            req.finish()?;
+            let total = store_file_append(&mut rep, &part, &dest, 50_000, None, None).await?;
+            assert_eq!(total as usize, src_bytes.len());
+            assert_eq!(std::fs::read(&dest)?, src_bytes);
+
+            let conn2 = trusted_connect(&endpoint, SocketAddr::V4(addr), &phone.peer).await?;
+            send_share_with_options(
+                conn2,
+                &Share::UploadFile {
+                    root_id: "r1".into(),
+                    folder_id: None,
+                    name: "upload.bin".into(),
+                },
+                Some(&upload_src),
+                None,
+                None,
+            )
+            .await?;
+            server.await?;
+            assert_eq!(std::fs::read(&upload_dest)?, b"hello two-way upload bytes");
+            Ok(())
+        })
+        .await?
+    }
+
+    #[tokio::test]
+    async fn clipboard_image_transfers_and_enforces_limit() -> Result<()> {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let pc = Identity::create("PC".into())?;
+            let phone = Identity::create("Phone".into())?;
+            let dir = tempfile::tempdir()?;
+            let src = dir.path().join("clip.png");
+            let dst = dir.path().join("received_clip.png");
+            let png_bytes = b"\x89PNG\r\n\x1a\nsample-clipboard-image-bytes";
+            std::fs::write(&src, png_bytes)?;
+            let digest_hex = crate::sha256_hex(png_bytes);
+
+            let phone_listener =
+                trusted_listener(&phone, &pc.peer, SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
+            let addr = match phone_listener.local_addr()? {
+                SocketAddr::V4(v4) => v4,
+                _ => bail!("expected IPv4"),
+            };
+
+            let pc_peer = pc.peer.clone();
+            let dst_c = dst.clone();
+            let expected_hex = digest_hex.clone();
+            let server = tokio::spawn(async move {
+                let inc = phone_listener.accept().await.unwrap();
+                let share = IncomingShare::accept(inc, &pc_peer).await.unwrap();
+                match &share.item {
+                    Share::ClipboardImage { sha256_hex, .. } => {
+                        assert_eq!(sha256_hex, &expected_hex);
+                    }
+                    other => panic!("unexpected share: {other:?}"),
+                }
+                share
+                    .receive(Some(&dst_c))
+                    .await
+                    .unwrap()
+                    .confirm()
+                    .await
+                    .unwrap();
+            });
+
+            let endpoint = dial(&phone.peer.certificate, Some(&pc))?;
+            let conn = trusted_connect(&endpoint, SocketAddr::V4(addr), &phone.peer).await?;
+            send_share(
+                conn,
+                &Share::ClipboardImage {
+                    name: "Clipboard-1.png".into(),
+                    sha256_hex: digest_hex,
+                },
+                Some(&src),
+            )
+            .await?;
+            server.await?;
+            assert_eq!(std::fs::read(&dst)?, png_bytes);
+            assert_eq!(crate::sha256_file_hex(&dst)?, crate::sha256_hex(png_bytes));
             Ok(())
         })
         .await?

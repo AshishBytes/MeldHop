@@ -11,7 +11,7 @@ import java.io.File
 import java.util.UUID
 
 class InboxStore(private val context: Context, val scope: String = "") :
-    SQLiteOpenHelper(context, "nexrelay$scope.sqlite3", null, 2) {
+    SQLiteOpenHelper(context, "nexrelay$scope.sqlite3", null, 4) {
 
     data class InboxItem(
         val id: Long,
@@ -32,9 +32,13 @@ class InboxStore(private val context: Context, val scope: String = "") :
                     val lower = title.lowercase()
                     val ext = lower.substringAfterLast('.', "")
                     val isImage = ext in setOf("png", "jpg", "jpeg", "webp", "gif", "heic", "bmp")
+                    val isVideo = ext in setOf("mp4", "mkv", "mov", "webm", "avi", "m4v")
+                    val isDoc = ext in setOf("pdf", "doc", "docx", "txt", "md", "rtf", "csv", "xlsx", "pptx", "odt")
                     return when {
                         isImage && lower.contains("screenshot") -> "Screenshot"
                         isImage -> "Photo"
+                        isVideo -> "Video"
+                        isDoc -> "Document"
                         else -> "File"
                     }
                 }
@@ -48,7 +52,8 @@ class InboxStore(private val context: Context, val scope: String = "") :
         val direction: String,
         val text: String,
         val peerName: String,
-        val createdAt: String
+        val createdAt: String,
+        val filePath: String? = null
     )
 
     data class SyncPairItem(
@@ -85,16 +90,19 @@ class InboxStore(private val context: Context, val scope: String = "") :
                 direction TEXT NOT NULL DEFAULT 'received',
                 size_bytes INTEGER,
                 receipt TEXT NOT NULL DEFAULT 'confirmed',
-                status_detail TEXT
+                status_detail TEXT,
+                msg_id TEXT
             )"""
         )
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_inbox_msg_id ON inbox(msg_id) WHERE msg_id IS NOT NULL")
         db.execSQL(
             """CREATE TABLE IF NOT EXISTS clipboard_history (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 direction TEXT NOT NULL,
                 text TEXT NOT NULL,
                 peer_name TEXT NOT NULL,
-                created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+                created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+                file_path TEXT
             )"""
         )
         db.execSQL(
@@ -133,6 +141,13 @@ class InboxStore(private val context: Context, val scope: String = "") :
         if (oldVersion < 2) {
             db.execSQL("ALTER TABLE inbox ADD COLUMN status_detail TEXT")
         }
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE inbox ADD COLUMN msg_id TEXT")
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_inbox_msg_id ON inbox(msg_id) WHERE msg_id IS NOT NULL")
+        }
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE clipboard_history ADD COLUMN file_path TEXT")
+        }
     }
 
     fun getPref(key: String): String? {
@@ -168,8 +183,14 @@ class InboxStore(private val context: Context, val scope: String = "") :
         direction: String,
         sizeBytes: Long?,
         receipt: String = "confirmed",
-        statusDetail: String? = null
+        statusDetail: String? = null,
+        msgId: String? = null
     ): Long {
+        if (msgId != null) {
+            readableDatabase.rawQuery("SELECT id FROM inbox WHERE msg_id = ?", arrayOf(msgId)).use { c ->
+                if (c.moveToFirst()) return c.getLong(0)
+            }
+        }
         val cv = ContentValues().apply {
             put("title", title)
             put("sender", sender)
@@ -179,8 +200,81 @@ class InboxStore(private val context: Context, val scope: String = "") :
             if (sizeBytes != null) put("size_bytes", sizeBytes) else putNull("size_bytes")
             put("receipt", receipt)
             if (statusDetail != null) put("status_detail", statusDetail) else putNull("status_detail")
+            if (msgId != null) put("msg_id", msgId) else putNull("msg_id")
         }
         return writableDatabase.insertOrThrow("inbox", null, cv)
+    }
+
+    fun getMsgId(id: Long): String? {
+        readableDatabase.rawQuery("SELECT msg_id FROM inbox WHERE id = ?", arrayOf(id.toString())).use { c ->
+            return if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null
+        }
+    }
+
+    fun listBackfillJson(limit: Int): String {
+        val clamped = limit.coerceIn(1, 200)
+        val arr = org.json.JSONArray()
+        readableDatabase.rawQuery(
+            """SELECT COALESCE(msg_id, 'android-' || id), kind, direction, title, size_bytes,
+                      COALESCE(CAST(strftime('%s', arrived) AS INTEGER), 0)
+               FROM inbox
+               WHERE receipt IN ('confirmed', 'delivered') AND kind IN ('text', 'clipboard')
+               ORDER BY id DESC LIMIT ?""",
+            arrayOf(clamped.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                val obj = org.json.JSONObject().apply {
+                    put("msg_id", c.getString(0))
+                    put("kind", c.getString(1))
+                    put("direction", c.getString(2))
+                    put("title", c.getString(3))
+                    if (c.isNull(4)) put("size_bytes", org.json.JSONObject.NULL) else put("size_bytes", c.getLong(4))
+                    put("arrived_epoch_s", c.getLong(5))
+                }
+                arr.put(obj)
+            }
+        }
+        return arr.toString()
+    }
+
+    fun mergeBackfillJson(peerName: String, rawJson: String): Int {
+        val arr = org.json.JSONArray(rawJson)
+        var added = 0
+        writableDatabase.beginTransaction()
+        try {
+            for (i in 0 until arr.length()) {
+                val m = arr.getJSONObject(i)
+                val mid = m.getString("msg_id")
+                val existsMid = readableDatabase.rawQuery("SELECT 1 FROM inbox WHERE msg_id = ?", arrayOf(mid)).use { it.moveToFirst() }
+                if (existsMid) continue
+                val remoteDir = m.getString("direction")
+                val localDir = if (remoteDir == "sent") "received" else "sent"
+                val kind = m.getString("kind")
+                val title = m.getString("title")
+                val existsSame = readableDatabase.rawQuery(
+                    "SELECT 1 FROM inbox WHERE title = ? AND kind = ? AND direction = ?",
+                    arrayOf(title, kind, localDir)
+                ).use { it.moveToFirst() }
+                if (existsSame) continue
+                val sizeVal = if (m.isNull("size_bytes")) null else m.getLong("size_bytes")
+                insertInbox(
+                    title = title,
+                    sender = if (localDir == "received") peerName else "My Phone",
+                    filePath = null,
+                    kind = kind,
+                    direction = localDir,
+                    sizeBytes = sizeVal,
+                    receipt = "delivered",
+                    statusDetail = null,
+                    msgId = mid
+                )
+                added += 1
+            }
+            writableDatabase.setTransactionSuccessful()
+        } finally {
+            writableDatabase.endTransaction()
+        }
+        return added
     }
 
     fun updateInboxReceipt(id: Long, receipt: String, statusDetail: String? = null) {
@@ -235,11 +329,12 @@ class InboxStore(private val context: Context, val scope: String = "") :
         return out
     }
 
-    fun insertClipboard(direction: String, text: String, peerName: String) {
+    fun insertClipboard(direction: String, text: String, peerName: String, filePath: String? = null) {
         val cv = ContentValues().apply {
             put("direction", direction)
             put("text", text)
             put("peer_name", peerName)
+            if (filePath != null) put("file_path", filePath)
         }
         writableDatabase.insertOrThrow("clipboard_history", null, cv)
     }
@@ -247,17 +342,17 @@ class InboxStore(private val context: Context, val scope: String = "") :
     fun clipPinned(id: Long) = getPref("clip_pin_$id") == "true"
     fun clearClipboard() {
         writableDatabase.delete("clipboard_history",null,null)
-        writableDatabase.delete("prefs","key GLOB 'clip_pin_*' OR key='pending_clip_apply'",null)
+        writableDatabase.delete("prefs","key GLOB 'clip_pin_*' OR key IN ('pending_clip_apply','pending_clip_image_apply')",null)
     }
     fun listClipboard(): List<ClipboardItem> {
         writableDatabase.execSQL("DELETE FROM clipboard_history WHERE created_at < datetime('now','localtime','-7 days') AND NOT EXISTS (SELECT 1 FROM prefs WHERE key='clip_pin_'||clipboard_history.id AND value='true')")
         val out = mutableListOf<ClipboardItem>()
         readableDatabase.rawQuery(
-            "SELECT id, direction, text, peer_name, created_at FROM clipboard_history ORDER BY EXISTS(SELECT 1 FROM prefs WHERE key='clip_pin_'||clipboard_history.id AND value='true') DESC, id DESC LIMIT 100",
+            "SELECT id, direction, text, peer_name, created_at, file_path FROM clipboard_history ORDER BY EXISTS(SELECT 1 FROM prefs WHERE key='clip_pin_'||clipboard_history.id AND value='true') DESC, id DESC LIMIT 100",
             null
         ).use { c ->
             while (c.moveToNext()) {
-                out.add(ClipboardItem(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getString(4)))
+                out.add(ClipboardItem(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getString(4), c.getString(5)))
             }
         }
         return out

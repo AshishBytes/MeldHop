@@ -3,15 +3,19 @@
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
-mod net;
+mod backup;
 #[cfg(windows)]
 mod device;
 #[cfg(windows)]
+mod download_manager;
+#[cfg(windows)]
+mod net;
+#[cfg(windows)]
 mod roots;
 #[cfg(windows)]
-mod backup;
-#[cfg(windows)]
 mod storage;
+#[cfg(windows)]
+mod system;
 
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {

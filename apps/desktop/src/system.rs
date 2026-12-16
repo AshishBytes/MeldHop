@@ -1,0 +1,576 @@
+//! Windows-specific desktop integration: system tray icon and HKCU Run startup preference.
+use anyhow::{Result, bail, ensure};
+use eframe::egui;
+use std::{
+    ffi::c_void,
+    path::Path,
+    ptr,
+    sync::mpsc::{self, Receiver, Sender},
+    thread::{self, JoinHandle},
+};
+
+pub const STARTUP_RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+pub const STARTUP_VALUE_NAME: &str = "NexRelay";
+
+type Handle = *mut c_void;
+type Hwnd = Handle;
+type Hkey = Handle;
+type Hicon = Handle;
+type Hmenu = Handle;
+type Dword = u32;
+type Uint = u32;
+type Bool = i32;
+type Lresult = isize;
+
+const HKEY_CURRENT_USER: Hkey = (-2_147_483_647i32) as isize as Hkey;
+const KEY_QUERY_VALUE: Dword = 0x0001;
+const KEY_SET_VALUE: Dword = 0x0002;
+const KEY_READ: Dword = 0x0002_0019;
+const KEY_WRITE: Dword = 0x0002_0006;
+const REG_SZ: Dword = 1;
+const ERROR_SUCCESS: i32 = 0;
+
+const HWND_MESSAGE: Hwnd = (-3isize) as Hwnd;
+const WM_DESTROY: Uint = 0x0002;
+const WM_COMMAND: Uint = 0x0111;
+const WM_LBUTTONDBLCLK: Uint = 0x0203;
+const WM_RBUTTONUP: Uint = 0x0205;
+const WM_USER: Uint = 0x0400;
+const WM_APP: Uint = 0x8000;
+const WM_TRAY_CALLBACK: Uint = WM_USER + 42;
+const WM_TRAY_QUIT: Uint = WM_APP + 1;
+
+const NIM_ADD: Dword = 0x0000_0000;
+const NIM_DELETE: Dword = 0x0000_0002;
+const NIF_MESSAGE: Uint = 0x0000_0001;
+const NIF_ICON: Uint = 0x0000_0002;
+const NIF_TIP: Uint = 0x0000_0004;
+const MF_STRING: Uint = 0x0000_0000;
+const TPM_RETURNCMD: Uint = 0x0100;
+const TPM_NONOTIFY: Uint = 0x0080;
+const IDI_APPLICATION: *const u16 = 32512usize as *const u16;
+
+const CMD_SHOW: usize = 1001;
+const CMD_PAUSE_SYNC: usize = 1002;
+const CMD_QUIT: usize = 1003;
+
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+struct Guid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
+#[repr(C)]
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+#[repr(C)]
+struct Msg {
+    hwnd: Hwnd,
+    message: Uint,
+    w_param: usize,
+    l_param: isize,
+    time: Dword,
+    pt: Point,
+}
+
+type WndProc = Option<unsafe extern "system" fn(Hwnd, Uint, usize, isize) -> Lresult>;
+
+#[repr(C)]
+struct WndClassW {
+    style: Uint,
+    lpfn_wnd_proc: WndProc,
+    cb_cls_extra: i32,
+    cb_wnd_extra: i32,
+    h_instance: Handle,
+    h_icon: Hicon,
+    h_cursor: Handle,
+    h_br_background: Handle,
+    lpsz_menu_name: *const u16,
+    lpsz_class_name: *const u16,
+}
+
+#[repr(C)]
+struct NotifyIconDataW {
+    cb_size: Dword,
+    h_wnd: Hwnd,
+    u_id: Uint,
+    u_flags: Uint,
+    u_callback_message: Uint,
+    h_icon: Hicon,
+    sz_tip: [u16; 128],
+    dw_state: Dword,
+    dw_state_mask: Dword,
+    sz_info: [u16; 256],
+    u_timeout_or_version: Uint,
+    sz_info_title: [u16; 64],
+    dw_info_flags: Dword,
+    guid_item: Guid,
+    h_balloon_icon: Hicon,
+}
+
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn RegCreateKeyExW(
+        h_key: Hkey,
+        lp_sub_key: *const u16,
+        reserved: Dword,
+        lp_class: *mut u16,
+        dw_options: Dword,
+        sam_desired: Dword,
+        lp_security_attributes: *const c_void,
+        phk_result: *mut Hkey,
+        lpdw_disposition: *mut Dword,
+    ) -> i32;
+    fn RegOpenKeyExW(
+        h_key: Hkey,
+        lp_sub_key: *const u16,
+        ul_options: Dword,
+        sam_desired: Dword,
+        phk_result: *mut Hkey,
+    ) -> i32;
+    fn RegSetValueExW(
+        h_key: Hkey,
+        lp_value_name: *const u16,
+        reserved: Dword,
+        dw_type: Dword,
+        lp_data: *const u8,
+        cb_data: Dword,
+    ) -> i32;
+    fn RegQueryValueExW(
+        h_key: Hkey,
+        lp_value_name: *const u16,
+        lp_reserved: *mut Dword,
+        lp_type: *mut Dword,
+        lp_data: *mut u8,
+        lpcb_data: *mut Dword,
+    ) -> i32;
+    fn RegDeleteValueW(h_key: Hkey, lp_value_name: *const u16) -> i32;
+    fn RegCloseKey(h_key: Hkey) -> i32;
+}
+
+#[cfg(test)]
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn RegDeleteKeyW(h_key: Hkey, lp_sub_key: *const u16) -> i32;
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetModuleHandleW(lp_module_name: *const u16) -> Handle;
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn RegisterClassW(lp_wnd_class: *const WndClassW) -> u16;
+    fn UnregisterClassW(lp_class_name: *const u16, h_instance: Handle) -> Bool;
+    fn CreateWindowExW(
+        dw_ex_style: Dword,
+        lp_class_name: *const u16,
+        lp_window_name: *const u16,
+        dw_style: Dword,
+        x: i32,
+        y: i32,
+        n_width: i32,
+        n_height: i32,
+        h_wnd_parent: Hwnd,
+        h_menu: Hmenu,
+        h_instance: Handle,
+        lp_param: *mut c_void,
+    ) -> Hwnd;
+    fn DestroyWindow(h_wnd: Hwnd) -> Bool;
+    fn DefWindowProcW(h_wnd: Hwnd, msg: Uint, w_param: usize, l_param: isize) -> Lresult;
+    fn PostMessageW(h_wnd: Hwnd, msg: Uint, w_param: usize, l_param: isize) -> Bool;
+    fn GetMessageW(lp_msg: *mut Msg, h_wnd: Hwnd, w_min: Uint, w_max: Uint) -> Bool;
+    fn TranslateMessage(lp_msg: *const Msg) -> Bool;
+    fn DispatchMessageW(lp_msg: *const Msg) -> Lresult;
+    fn CreatePopupMenu() -> Hmenu;
+    fn AppendMenuW(
+        h_menu: Hmenu,
+        u_flags: Uint,
+        u_id_new_item: usize,
+        lp_new_item: *const u16,
+    ) -> Bool;
+    fn TrackPopupMenuEx(
+        h_menu: Hmenu,
+        u_flags: Uint,
+        x: i32,
+        y: i32,
+        hwnd: Hwnd,
+        lptpm: *const c_void,
+    ) -> i32;
+    fn DestroyMenu(h_menu: Hmenu) -> Bool;
+    fn SetForegroundWindow(h_wnd: Hwnd) -> Bool;
+    fn GetCursorPos(lp_point: *mut Point) -> Bool;
+    fn LoadIconW(h_instance: Handle, lp_icon_name: *const u16) -> Hicon;
+}
+
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn Shell_NotifyIconW(dw_message: Dword, lp_data: *mut NotifyIconDataW) -> Bool;
+}
+
+fn to_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+struct RegKeyGuard(Hkey);
+impl Drop for RegKeyGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                let _ = RegCloseKey(self.0);
+            }
+        }
+    }
+}
+
+pub fn is_startup_enabled() -> bool {
+    is_startup_enabled_at(STARTUP_RUN_SUBKEY, STARTUP_VALUE_NAME)
+}
+
+pub fn set_startup_enabled(enabled: bool) -> Result<()> {
+    let exe = std::env::current_exe()?;
+    set_startup_enabled_at(STARTUP_RUN_SUBKEY, STARTUP_VALUE_NAME, &exe, enabled)
+}
+
+pub fn is_startup_enabled_at(subkey: &str, value_name: &str) -> bool {
+    let sub_w = to_wide(subkey);
+    let val_w = to_wide(value_name);
+    let mut key: Hkey = ptr::null_mut();
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            sub_w.as_ptr(),
+            0,
+            KEY_READ | KEY_QUERY_VALUE,
+            &raw mut key,
+        )
+    };
+    if status != ERROR_SUCCESS || key.is_null() {
+        return false;
+    }
+    let _guard = RegKeyGuard(key);
+    let mut ty: Dword = 0;
+    let mut len: Dword = 0;
+    let q = unsafe {
+        RegQueryValueExW(
+            key,
+            val_w.as_ptr(),
+            ptr::null_mut(),
+            &raw mut ty,
+            ptr::null_mut(),
+            &raw mut len,
+        )
+    };
+    q == ERROR_SUCCESS && ty == REG_SZ && len > 2
+}
+
+pub fn set_startup_enabled_at(
+    subkey: &str,
+    value_name: &str,
+    exe_path: &Path,
+    enabled: bool,
+) -> Result<()> {
+    let sub_w = to_wide(subkey);
+    let val_w = to_wide(value_name);
+    let mut key: Hkey = ptr::null_mut();
+    let status = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            sub_w.as_ptr(),
+            0,
+            ptr::null_mut(),
+            0,
+            KEY_WRITE | KEY_SET_VALUE,
+            ptr::null(),
+            &raw mut key,
+            ptr::null_mut(),
+        )
+    };
+    ensure!(
+        status == ERROR_SUCCESS && !key.is_null(),
+        "Registry key open failed ({status})"
+    );
+    let _guard = RegKeyGuard(key);
+    if enabled {
+        let cmd = format!("\"{}\"", exe_path.display());
+        let cmd_w = to_wide(&cmd);
+        let bytes_len = (cmd_w.len() * std::mem::size_of::<u16>()) as Dword;
+        let set = unsafe {
+            RegSetValueExW(
+                key,
+                val_w.as_ptr(),
+                0,
+                REG_SZ,
+                cmd_w.as_ptr().cast(),
+                bytes_len,
+            )
+        };
+        ensure!(set == ERROR_SUCCESS, "Registry write failed ({set})");
+    } else {
+        let del = unsafe { RegDeleteValueW(key, val_w.as_ptr()) };
+        if del != ERROR_SUCCESS && del != 2 {
+            bail!("Registry delete failed ({del})");
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayAction {
+    ShowWindow,
+    TogglePauseSync,
+    Quit,
+}
+
+pub struct TrayController {
+    rx: Receiver<TrayAction>,
+    hwnd_tx: Sender<TrayAction>,
+    hwnd: Hwnd,
+    thread: Option<JoinHandle<()>>,
+}
+
+unsafe impl Send for TrayController {}
+
+struct TrayState {
+    tx: Sender<TrayAction>,
+    ctx: egui::Context,
+}
+
+unsafe extern "system" fn tray_wnd_proc(
+    hwnd: Hwnd,
+    msg: Uint,
+    w_param: usize,
+    l_param: isize,
+) -> Lresult {
+    const GWLP_USERDATA: i32 = -21;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetWindowLongPtrW(h_wnd: Hwnd, n_index: i32) -> isize;
+        fn SetWindowLongPtrW(h_wnd: Hwnd, n_index: i32, dw_new_long: isize) -> isize;
+        fn PostQuitMessage(n_exit_code: i32);
+    }
+
+    if msg == WM_TRAY_QUIT {
+        unsafe {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut TrayState;
+            if !ptr.is_null() {
+                drop(Box::from_raw(ptr));
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            }
+            let _ = DestroyWindow(hwnd);
+            PostQuitMessage(0);
+        }
+        return 0;
+    }
+
+    if msg == WM_TRAY_CALLBACK {
+        let event = (l_param & 0xFFFF) as Uint;
+        let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const TrayState };
+        if !state_ptr.is_null() {
+            let state = unsafe { &*state_ptr };
+            if event == WM_LBUTTONDBLCLK {
+                let _ = state.tx.send(TrayAction::ShowWindow);
+                state.ctx.request_repaint();
+            } else if event == WM_RBUTTONUP {
+                unsafe {
+                    let menu = CreatePopupMenu();
+                    if !menu.is_null() {
+                        let show_w = to_wide("Show NexRelay");
+                        let pause_w = to_wide("Pause / Resume syncing");
+                        let quit_w = to_wide("Quit NexRelay");
+                        let _ = AppendMenuW(menu, MF_STRING, CMD_SHOW, show_w.as_ptr());
+                        let _ = AppendMenuW(menu, MF_STRING, CMD_PAUSE_SYNC, pause_w.as_ptr());
+                        let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, quit_w.as_ptr());
+                        let mut pt = Point { x: 0, y: 0 };
+                        let _ = GetCursorPos(&raw mut pt);
+                        let _ = SetForegroundWindow(hwnd);
+                        let cmd = TrackPopupMenuEx(
+                            menu,
+                            TPM_RETURNCMD | TPM_NONOTIFY,
+                            pt.x,
+                            pt.y,
+                            hwnd,
+                            ptr::null(),
+                        ) as usize;
+                        let _ = DestroyMenu(menu);
+                        match cmd {
+                            CMD_SHOW => {
+                                let _ = state.tx.send(TrayAction::ShowWindow);
+                                state.ctx.request_repaint();
+                            }
+                            CMD_PAUSE_SYNC => {
+                                let _ = state.tx.send(TrayAction::TogglePauseSync);
+                                state.ctx.request_repaint();
+                            }
+                            CMD_QUIT => {
+                                let _ = state.tx.send(TrayAction::Quit);
+                                state.ctx.request_repaint();
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        return 0;
+    }
+
+    if msg == WM_COMMAND {
+        return 0;
+    }
+
+    if msg == WM_DESTROY {
+        unsafe { PostQuitMessage(0) };
+        return 0;
+    }
+
+    unsafe { DefWindowProcW(hwnd, msg, w_param, l_param) }
+}
+
+impl TrayController {
+    pub fn spawn(ctx: egui::Context) -> Option<Self> {
+        let (tx, rx) = mpsc::channel();
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Option<isize>>(1);
+        let tx_clone = tx.clone();
+
+        let thread = thread::spawn(move || unsafe {
+            let h_instance = GetModuleHandleW(ptr::null());
+            let class_name = to_wide("NexRelayTrayWindowClass");
+            let wc = WndClassW {
+                style: 0,
+                lpfn_wnd_proc: Some(tray_wnd_proc),
+                cb_cls_extra: 0,
+                cb_wnd_extra: 0,
+                h_instance,
+                h_icon: ptr::null_mut(),
+                h_cursor: ptr::null_mut(),
+                h_br_background: ptr::null_mut(),
+                lpsz_menu_name: ptr::null(),
+                lpsz_class_name: class_name.as_ptr(),
+            };
+            let _ = RegisterClassW(&raw const wc);
+            let title_w = to_wide("NexRelayTray");
+            let hwnd = CreateWindowExW(
+                0,
+                class_name.as_ptr(),
+                title_w.as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                ptr::null_mut(),
+                h_instance,
+                ptr::null_mut(),
+            );
+            if hwnd.is_null() {
+                let _ = ready_tx.send(None);
+                return;
+            }
+
+            #[link(name = "user32")]
+            unsafe extern "system" {
+                fn SetWindowLongPtrW(h_wnd: Hwnd, n_index: i32, dw_new_long: isize) -> isize;
+            }
+            let boxed = Box::new(TrayState { tx: tx_clone, ctx });
+            SetWindowLongPtrW(hwnd, -21, Box::into_raw(boxed) as isize);
+
+            let mut nid = NotifyIconDataW {
+                cb_size: std::mem::size_of::<NotifyIconDataW>() as Dword,
+                h_wnd: hwnd,
+                u_id: 1,
+                u_flags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+                u_callback_message: WM_TRAY_CALLBACK,
+                h_icon: LoadIconW(ptr::null_mut(), IDI_APPLICATION),
+                sz_tip: [0; 128],
+                dw_state: 0,
+                dw_state_mask: 0,
+                sz_info: [0; 256],
+                u_timeout_or_version: 0,
+                sz_info_title: [0; 64],
+                dw_info_flags: 0,
+                guid_item: Guid::default(),
+                h_balloon_icon: ptr::null_mut(),
+            };
+            let tip = to_wide("NexRelay — Local Workspace");
+            let copy_len = tip.len().min(nid.sz_tip.len());
+            nid.sz_tip[..copy_len].copy_from_slice(&tip[..copy_len]);
+            let _ = Shell_NotifyIconW(NIM_ADD, &raw mut nid);
+
+            let _ = ready_tx.send(Some(hwnd as isize));
+
+            let mut msg = Msg {
+                hwnd: ptr::null_mut(),
+                message: 0,
+                w_param: 0,
+                l_param: 0,
+                time: 0,
+                pt: Point { x: 0, y: 0 },
+            };
+            while GetMessageW(&raw mut msg, ptr::null_mut(), 0, 0) > 0 {
+                TranslateMessage(&raw const msg);
+                DispatchMessageW(&raw const msg);
+            }
+            let _ = Shell_NotifyIconW(NIM_DELETE, &raw mut nid);
+            let _ = UnregisterClassW(class_name.as_ptr(), h_instance);
+        });
+
+        let hwnd_raw = ready_rx.recv().ok().flatten()?;
+        Some(Self {
+            rx,
+            hwnd_tx: tx,
+            hwnd: hwnd_raw as Hwnd,
+            thread: Some(thread),
+        })
+    }
+
+    pub fn poll(&self) -> Option<TrayAction> {
+        let _ = &self.hwnd_tx;
+        self.rx.try_recv().ok()
+    }
+}
+
+impl Drop for TrayController {
+    fn drop(&mut self) {
+        if !self.hwnd.is_null() {
+            unsafe {
+                let _ = PostMessageW(self.hwnd, WM_TRAY_QUIT, 0, 0);
+            }
+        }
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_registry_roundtrip_in_isolated_key() -> Result<()> {
+        let subkey = format!(r"Software\NexRelayTest_{}", std::process::id());
+        let val_name = "NexRelayUnit";
+        let exe = Path::new(r"C:\Program Files\NexRelay\nexrelay-desktop.exe");
+
+        assert!(!is_startup_enabled_at(&subkey, val_name));
+        set_startup_enabled_at(&subkey, val_name, exe, true)?;
+        assert!(is_startup_enabled_at(&subkey, val_name));
+        set_startup_enabled_at(&subkey, val_name, exe, false)?;
+        assert!(!is_startup_enabled_at(&subkey, val_name));
+
+        let sub_w = to_wide(&subkey);
+        unsafe {
+            let _ = RegDeleteKeyW(HKEY_CURRENT_USER, sub_w.as_ptr());
+        }
+        Ok(())
+    }
+}

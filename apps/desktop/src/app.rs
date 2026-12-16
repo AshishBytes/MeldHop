@@ -88,11 +88,29 @@ enum FilesSubTab {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum FileSort {
+    Name,
+    Size,
+    Date,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileBrowseFilter {
+    All,
+    Folders,
+    Images,
+    Docs,
+    Videos,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum InboxFilter {
     All,
     Files,
     Screenshots,
     Photos,
+    Videos,
+    Documents,
     NotesAndLinks,
     Clipboard,
 }
@@ -117,12 +135,31 @@ enum RetryPayload {
     Clipboard {
         text: String,
     },
+    ClipboardImage {
+        name: String,
+        path: PathBuf,
+        sha256_hex: String,
+    },
     DownloadHandoff {
         url: String,
         filename: Option<String>,
         bytes_done: u64,
         total_bytes: Option<u64>,
         resumable: bool,
+    },
+}
+
+#[derive(Clone)]
+enum ClipboardModalDraft {
+    Text(String),
+    Image {
+        path: PathBuf,
+        name: String,
+        width: u32,
+        height: u32,
+        size: u64,
+        sha256_hex: String,
+        rgba_hash: [u8; 32],
     },
 }
 
@@ -171,33 +208,51 @@ struct StatusBadge {
     sidebar_sub: String,
 }
 
-fn semibold()->egui::FontFamily{egui::FontFamily::Name("Semibold".into())}
+fn semibold() -> egui::FontFamily {
+    egui::FontFamily::Name("Semibold".into())
+}
 pub fn configure_ui(ctx: &egui::Context) {
-    let mut fonts=egui::FontDefinitions::default();
-    let windows=std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_default().join("Fonts");
-    let mut bold=fonts.families[&egui::FontFamily::Proportional].clone();
-    for (file,key) in [("segoeui.ttf","Segoe UI"),("seguisb.ttf","Segoe UI Semibold"),("seguisym.ttf","Segoe UI Symbol")]{
-        if let Ok(data)=std::fs::read(windows.join(file)){
-            fonts.font_data.insert(key.into(),Arc::new(egui::FontData::from_owned(data)));
+    let mut fonts = egui::FontDefinitions::default();
+    let windows = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join("Fonts");
+    let mut bold = fonts.families[&egui::FontFamily::Proportional].clone();
+    for (file, key) in [
+        ("segoeui.ttf", "Segoe UI"),
+        ("seguisb.ttf", "Segoe UI Semibold"),
+        ("seguisym.ttf", "Segoe UI Symbol"),
+    ] {
+        if let Ok(data) = std::fs::read(windows.join(file)) {
+            fonts
+                .font_data
+                .insert(key.into(), Arc::new(egui::FontData::from_owned(data)));
             match file {
                 "segoeui.ttf" => {
-                    fonts.families.get_mut(&egui::FontFamily::Proportional).unwrap().insert(0,key.into());
+                    fonts
+                        .families
+                        .get_mut(&egui::FontFamily::Proportional)
+                        .unwrap()
+                        .insert(0, key.into());
                 }
                 "seguisb.ttf" => {
-                    bold.insert(0,key.into());
+                    bold.insert(0, key.into());
                 }
                 _ => {
-                    let prop = fonts.families.get_mut(&egui::FontFamily::Proportional).unwrap();
+                    let prop = fonts
+                        .families
+                        .get_mut(&egui::FontFamily::Proportional)
+                        .unwrap();
                     prop.insert(1.min(prop.len()), key.into());
                     bold.insert(1.min(bold.len()), key.into());
                 }
             }
         }
     }
-    fonts.families.insert(semibold(),bold);
+    fonts.families.insert(semibold(), bold);
     ctx.set_fonts(fonts);
     ctx.set_visuals(build_light_visuals());
-    ctx.style_mut(|style|style.spacing.button_padding=egui::vec2(9.,4.));
+    ctx.style_mut(|style| style.spacing.button_padding = egui::vec2(9., 4.));
 }
 fn build_light_visuals() -> egui::Visuals {
     let mut v = egui::Visuals::light();
@@ -271,7 +326,13 @@ fn pill_badge(
                         ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
                     ui.painter().circle_filled(rect.center(), 3.5, dot);
                 }
-                ui.label(RichText::new(text).size(11.5).color(text_color).family(semibold()).strong());
+                ui.label(
+                    RichText::new(text)
+                        .size(11.5)
+                        .color(text_color)
+                        .family(semibold())
+                        .strong(),
+                );
             });
         });
 }
@@ -295,7 +356,8 @@ fn button_with_colors(
         RichText::new(label)
             .size(text_size)
             .color(text_color)
-            .family(semibold()).strong()
+            .family(semibold())
+            .strong()
     } else {
         RichText::new(label).size(text_size).color(text_color)
     };
@@ -316,7 +378,12 @@ fn button_with_colors(
             .min_size(min_size);
         let resp = ui.add_enabled(enabled, btn);
         if resp.has_focus() {
-            ui.painter().rect_stroke(resp.rect.expand(2.0),radius,Stroke::new(1.5_f32, BLUE_ACCENT),egui::StrokeKind::Outside);
+            ui.painter().rect_stroke(
+                resp.rect.expand(2.0),
+                radius,
+                Stroke::new(1.5_f32, BLUE_ACCENT),
+                egui::StrokeKind::Outside,
+            );
         }
         if enabled && resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -466,7 +533,11 @@ fn filter_pill(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Response
         (BG_PILL, Stroke::new(1.0_f32, BORDER_SUBTLE), TEXT_MUTED)
     };
     let text = if selected {
-        RichText::new(label).size(12.0).color(color).family(semibold()).strong()
+        RichText::new(label)
+            .size(12.0)
+            .color(color)
+            .family(semibold())
+            .strong()
     } else {
         RichText::new(label).size(12.0).color(color)
     };
@@ -495,10 +566,10 @@ fn draw_bottom_border(ui: &egui::Ui) {
 
 pub struct NexRelayApp {
     runtime: Arc<Runtime>,
-    peers:Vec<Peer>,
+    peers: Vec<Peer>,
     root: PathBuf,
     db: Connection,
-    nav_icons: HashMap<(&'static str,bool), egui::TextureHandle>,
+    nav_icons: HashMap<(&'static str, bool), egui::TextureHandle>,
     theme_applied: bool,
     tab: NavTab,
     files_tab: FilesSubTab,
@@ -518,18 +589,30 @@ pub struct NexRelayApp {
     last_probe: Option<Instant>,
     probe_error: String,
 
-    // Worker / pairing
+    // Worker / pairing / tray / network
     listener_worker: Option<JoinHandle<()>>,
     pairing_worker: Option<JoinHandle<()>>,
+    tray_enabled: bool,
+    tray: Option<crate::system::TrayController>,
+    tray_quitting: bool,
+    minimize_to_tray: bool,
+    start_with_windows: bool,
+    last_iface_check: Instant,
+    last_iface_sig: Vec<(String, Ipv4Addr)>,
     event_tx: mpsc::Sender<AppEvent>,
     event_rx: mpsc::Receiver<AppEvent>,
     adding_device: bool,
     pairing_ip_input: String,
     local_ifaces: Vec<LocalInterface>,
     qr: Option<egui::TextureHandle>,
-    confirm_forget:bool,
-    device_response:String,
-    control:Option<(nexrelay_protocol::Action,oneshot::Sender<bool>)>,
+    confirm_forget: bool,
+    device_response: String,
+    control: Option<(nexrelay_protocol::Action, oneshot::Sender<bool>)>,
+    control_session_req: Option<(String, oneshot::Sender<bool>)>,
+    control_power_confirm: Option<(String, oneshot::Sender<bool>)>,
+    remote_client_session_id: Option<String>,
+    remote_text_input: String,
+    remote_screen_tex: Option<egui::TextureHandle>,
     approval: Option<(String, oneshot::Sender<bool>)>,
 
     // Timeline & composer
@@ -537,7 +620,7 @@ pub struct NexRelayApp {
     inbox_search: String,
     inbox_filter: InboxFilter,
     direction_filter: DirectionFilter,
-    saved_only:bool,
+    saved_only: bool,
     thumbnails: HashMap<i64, Option<egui::TextureHandle>>,
     preview_modal: Option<PreviewModal>,
     staged_files: Vec<(String, PathBuf, u64)>,
@@ -549,7 +632,7 @@ pub struct NexRelayApp {
     attachment_removed_hint: bool,
     show_timeline_filters: bool,
     scroll_to_earlier_requested: bool,
-    clipboard_modal: Option<String>,
+    clipboard_modal: Option<ClipboardModalDraft>,
     clipboard_submitted_at: Option<Instant>,
     copied_to_pc_toast: Option<(String, Instant)>,
     devices_details_open: bool,
@@ -559,6 +642,7 @@ pub struct NexRelayApp {
     // Clipboard
     shared_clipboard: bool,
     last_clipboard_seen: Option<String>,
+    last_clipboard_image_hash: Option<[u8; 32]>,
     last_clipboard_poll: Instant,
     clipboard_entries: Vec<ClipboardEntry>,
 
@@ -569,41 +653,79 @@ pub struct NexRelayApp {
     phone_current_root: Option<RemoteRoot>,
     phone_browse_loading: bool,
     phone_browse_error: String,
+    file_search: String,
+    file_sort: FileSort,
+    file_sort_desc: bool,
+    file_filter: FileBrowseFilter,
+    file_grid: bool,
+    file_favs_only: bool,
+    selected_file_ids: std::collections::HashSet<String>,
+    file_clipboard: Option<(String, nexrelay_protocol::RemoteEntry)>,
+    new_folder_name: String,
+    rename_entry_modal: Option<(String, nexrelay_protocol::RemoteEntry, String)>,
+    delete_entry_modal: Option<(String, Vec<nexrelay_protocol::RemoteEntry>)>,
+    props_entry_modal: Option<nexrelay_protocol::RemoteEntry>,
+    active_transfer_started_at: Option<Instant>,
+    paused_pull: Option<(String, nexrelay_protocol::RemoteEntry, Option<PathBuf>)>,
+    phone_summary: Option<nexrelay_protocol::PhoneSummaryPayload>,
+    ephemeral_preview: Option<(String, String, Instant)>,
 
     // Folder sync
-    backup:Option<(i64,Arc<AtomicBool>)>,backup_status:String,
+    backup: Option<(i64, Arc<AtomicBool>)>,
+    backup_status: String,
     sync_pairs: Vec<SyncPair>,
     sync_pc_folder_input: String,
     sync_phone_folder_idx: usize,
     sync_phone_manual_name: String,
     sync_direction_idx: usize,
     sync_conflict_idx: usize,
+    sync_exclusions_input: String,
+    sync_max_mb_input: String,
+    sync_network_idx: usize,
+    sync_safe_delete: bool,
     sync_stats_cache: HashMap<String, SyncFolderStats>,
+    versions_modal: Option<(PathBuf, Vec<crate::backup::VersionedFile>)>,
 
     // Downloads
     download_handoffs: Vec<DownloadHandoffEntry>,
     dl_url_input: String,
     dl_filename_input: String,
+    active_downloads: HashMap<i64, Arc<AtomicBool>>,
 
     error_banner: String,
 }
 
 impl NexRelayApp {
-    pub fn new(runtime: Runtime) -> Result<Self> {Self::load(Arc::new(runtime))}
+    pub fn new(runtime: Runtime) -> Result<Self> {
+        Self::load(Arc::new(runtime))
+    }
 
     pub fn mark_theme_applied(&mut self) {
         self.theme_applied = true;
     }
 
-    fn reload_workspace(&mut self,ctx:&egui::Context){
-        if let Some((_,cancel))=self.backup.take(){cancel.store(true,Ordering::Relaxed);}
+    fn reload_workspace(&mut self, ctx: &egui::Context) {
+        crate::device::revoke_session();
+        if let Some((_, cancel)) = self.backup.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
         self.stop_listener();
         self.stop_pairing();
-        for active in self.in_flight_items.values(){active.cancel.store(true,Ordering::Relaxed);}
-        if let Some(active)=&self.active_transfer{active.cancel.store(true,Ordering::Relaxed);}
-        match Self::load(self.runtime.clone()){
-            Ok(next)=>{*self=next;ctx.request_repaint();}
-            Err(error)=>{self.peer=None;self.error_banner=error.to_string();}
+        for active in self.in_flight_items.values() {
+            active.cancel.store(true, Ordering::Relaxed);
+        }
+        if let Some(active) = &self.active_transfer {
+            active.cancel.store(true, Ordering::Relaxed);
+        }
+        match Self::load(self.runtime.clone()) {
+            Ok(next) => {
+                *self = next;
+                ctx.request_repaint();
+            }
+            Err(error) => {
+                self.peer = None;
+                self.error_banner = error.to_string();
+            }
         }
     }
 
@@ -611,29 +733,52 @@ impl NexRelayApp {
         if storage::read_credential::<Identity>("identity")?.is_none() {
             storage::save_credential("identity", &Identity::create("My PC".into())?)?;
         }
-        let base=storage::app_root()?;
-        let catalog=storage::open_db(&base)?;
-        let peer:Option<Peer>=storage::read_credential("phone")?;
-        if let Some(p)=&peer {
-            let had_legacy = storage::get_setting(&catalog,"legacy_peer")?.is_some();
+        let base = storage::app_root()?;
+        let catalog = storage::open_db(&base)?;
+        let peer: Option<Peer> = storage::read_credential("phone")?;
+        if let Some(p) = &peer {
+            let had_legacy = storage::get_setting(&catalog, "legacy_peer")?.is_some();
             storage::migrate_legacy_catalog_entry(&catalog, p)?;
             if !had_legacy
-                && let Some(ip)=storage::read_credential::<String>("peer_hint_ip")?.and_then(|ip|ip.parse().ok())
+                && let Some(ip) = storage::read_credential::<String>("peer_hint_ip")?
+                    .and_then(|ip| ip.parse().ok())
             {
-                storage::remember_ip(p,ip);
+                storage::remember_ip(p, ip);
             }
-            if !storage::profiles()?.iter().any(|other|other.certificate==p.certificate){storage::enroll(p)?;}
+            if !storage::profiles()?
+                .iter()
+                .any(|other| other.certificate == p.certificate)
+            {
+                storage::enroll(p)?;
+            }
         }
-        let peers=storage::profiles()?;
-        let peer=peer.or_else(||peers.first().cloned());
-        let root=match &peer{Some(p)=>storage::profile_dir(&base,p)?,None=>base};
-        let peer_hint_ip: Option<Ipv4Addr> =
-            peer.as_ref().and_then(|p|storage::read_credential::<String>(&format!("hint-{}",trusted::peer_id(p))).ok().flatten()).and_then(|s|s.parse().ok());
-        Self::from_profile(runtime,root,peer,peers,peer_hint_ip)
+        let peers = storage::profiles()?;
+        let peer = peer.or_else(|| peers.first().cloned());
+        let root = match &peer {
+            Some(p) => storage::profile_dir(&base, p)?,
+            None => base,
+        };
+        let peer_hint_ip: Option<Ipv4Addr> = peer
+            .as_ref()
+            .and_then(|p| {
+                storage::read_credential::<String>(&format!("hint-{}", trusted::peer_id(p)))
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|s| s.parse().ok());
+        let mut app = Self::from_profile(runtime, root, peer, peers, peer_hint_ip)?;
+        app.tray_enabled = true;
+        Ok(app)
     }
 
-    fn from_profile(runtime:Arc<Runtime>,root:PathBuf,peer:Option<Peer>,peers:Vec<Peer>,peer_hint_ip:Option<Ipv4Addr>)->Result<Self>{
-        let db=storage::open_db(&root)?;
+    fn from_profile(
+        runtime: Arc<Runtime>,
+        root: PathBuf,
+        peer: Option<Peer>,
+        peers: Vec<Peer>,
+        peer_hint_ip: Option<Ipv4Addr>,
+    ) -> Result<Self> {
+        let db = storage::open_db(&root)?;
         let peer_fingerprint = peer
             .as_ref()
             .map(trusted::peer_fingerprint)
@@ -644,6 +789,14 @@ impl NexRelayApp {
             storage::get_setting(&db, "shared_clipboard")?.as_deref() == Some("true");
 
         let local_ifaces = net::local_interfaces();
+        let mut last_iface_sig: Vec<(String, Ipv4Addr)> = local_ifaces
+            .iter()
+            .map(|i| (i.name.clone(), i.ip))
+            .collect();
+        last_iface_sig.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        let minimize_to_tray =
+            storage::get_setting(&db, "minimize_to_tray")?.as_deref() == Some("true");
+        let start_with_windows = crate::system::is_startup_enabled();
         let default_pair_ip = local_ifaces
             .iter()
             .find(|i| !i.likely_hotspot)
@@ -658,9 +811,18 @@ impl NexRelayApp {
         let download_handoffs = storage::list_download_handoffs(&db)?;
 
         let (event_tx, event_rx) = mpsc::channel();
-        let initial_clip = if shared_clipboard {arboard::Clipboard::new()
-            .ok()
-            .and_then(|mut c| c.get_text().ok())}else{None};
+        let initial_clip = if shared_clipboard {
+            arboard::Clipboard::new()
+                .ok()
+                .and_then(|mut c| c.get_text().ok())
+        } else {
+            None
+        };
+        let initial_clip_img = if shared_clipboard && initial_clip.is_none() {
+            Self::current_clipboard_image_hash()
+        } else {
+            None
+        };
 
         Ok(Self {
             runtime,
@@ -686,6 +848,13 @@ impl NexRelayApp {
             probe_error: String::new(),
             listener_worker: None,
             pairing_worker: None,
+            tray_enabled: false,
+            tray: None,
+            tray_quitting: false,
+            minimize_to_tray,
+            start_with_windows,
+            last_iface_check: Instant::now(),
+            last_iface_sig,
             event_tx,
             event_rx,
             adding_device: false,
@@ -693,13 +862,19 @@ impl NexRelayApp {
             local_ifaces,
             qr: None,
             approval: None,
-            confirm_forget:false,
-            control:None,device_response:String::new(),
+            confirm_forget: false,
+            control: None,
+            control_session_req: None,
+            control_power_confirm: None,
+            remote_client_session_id: None,
+            remote_text_input: String::new(),
+            remote_screen_tex: None,
+            device_response: String::new(),
             inbox_items,
             inbox_search: String::new(),
             inbox_filter: InboxFilter::All,
             direction_filter: DirectionFilter::All,
-            saved_only:false,
+            saved_only: false,
             thumbnails: HashMap::new(),
             preview_modal: None,
             staged_files: Vec::new(),
@@ -719,6 +894,7 @@ impl NexRelayApp {
             copy_feedback: None,
             shared_clipboard,
             last_clipboard_seen: initial_clip,
+            last_clipboard_image_hash: initial_clip_img,
             last_clipboard_poll: Instant::now(),
             clipboard_entries,
             phone_roots: Vec::new(),
@@ -727,17 +903,40 @@ impl NexRelayApp {
             phone_current_root: None,
             phone_browse_loading: false,
             phone_browse_error: String::new(),
-            backup:None,backup_status:String::new(),
+            file_search: String::new(),
+            file_sort: FileSort::Name,
+            file_sort_desc: false,
+            file_filter: FileBrowseFilter::All,
+            file_grid: false,
+            file_favs_only: false,
+            selected_file_ids: std::collections::HashSet::new(),
+            file_clipboard: None,
+            new_folder_name: String::new(),
+            rename_entry_modal: None,
+            delete_entry_modal: None,
+            props_entry_modal: None,
+            active_transfer_started_at: None,
+            paused_pull: None,
+            phone_summary: None,
+            ephemeral_preview: None,
+            backup: None,
+            backup_status: String::new(),
             sync_pairs,
             sync_pc_folder_input: String::new(),
             sync_phone_folder_idx: 0,
             sync_phone_manual_name: String::new(),
             sync_direction_idx: 1,
             sync_conflict_idx: 3,
+            sync_exclusions_input: "*.tmp,*.part,Thumbs.db,.DS_Store".into(),
+            sync_max_mb_input: "0".into(),
+            sync_network_idx: 0,
+            sync_safe_delete: false,
             sync_stats_cache: HashMap::new(),
+            versions_modal: None,
             download_handoffs,
             dl_url_input: String::new(),
             dl_filename_input: String::new(),
+            active_downloads: HashMap::new(),
             error_banner: String::new(),
         })
     }
@@ -869,6 +1068,45 @@ impl NexRelayApp {
         }
     }
 
+    fn poll_network_switch(&mut self, ctx: &egui::Context) {
+        if self.last_iface_check.elapsed() < Duration::from_secs(4) {
+            return;
+        }
+        self.last_iface_check = Instant::now();
+        let next_ifaces = net::local_interfaces();
+        let mut next_sig: Vec<(String, Ipv4Addr)> =
+            next_ifaces.iter().map(|i| (i.name.clone(), i.ip)).collect();
+        next_sig.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        if next_sig != self.last_iface_sig {
+            self.local_ifaces = next_ifaces;
+            self.last_iface_sig = next_sig;
+            if self.peer.is_some()
+                && self.active_transfer.is_none()
+                && self.in_flight_items.is_empty()
+                && self.backup.is_none()
+            {
+                self.stop_listener();
+                self.ensure_listener(ctx);
+            }
+        }
+    }
+
+    fn toggle_all_sync_paused(&mut self) {
+        let any_active = self.sync_pairs.iter().any(|p| !p.paused);
+        if any_active && let Some((_, cancel)) = self.backup.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        for pair in &self.sync_pairs {
+            let _ = storage::set_sync_pair_paused(&self.db, pair.id, any_active);
+        }
+        self.sync_pairs = storage::list_sync_pairs(&self.db).unwrap_or_default();
+        self.backup_status = if any_active {
+            "Paused all sync pairs from system tray.".into()
+        } else {
+            "Resumed sync pairs from system tray.".into()
+        };
+    }
+
     fn poll_events(&mut self, ctx: &egui::Context) {
         while let Ok(event) = self.event_rx.try_recv() {
             match event {
@@ -891,16 +1129,69 @@ impl NexRelayApp {
                     self.qr = None;
                     self.approval = Some((name, tx));
                 }
-                AppEvent::Paired {peer,remote_ip} => {
-                    if let Some(ip)=remote_ip {storage::remember_ip(&peer,ip);}
+                AppEvent::Paired { peer, remote_ip } => {
+                    if let Some(ip) = remote_ip {
+                        storage::remember_ip(&peer, ip);
+                    }
                     self.reload_workspace(ctx);
                     return;
                 }
-                AppEvent::DeviceResponse(msg)=>self.device_response=msg,
-                AppEvent::Control(action,decision)=>{
-                    if self.control.is_some(){let _=decision.send(false);}else{self.control=Some((action,decision));}
+                AppEvent::DeviceResponse(msg) => self.device_response = msg,
+                AppEvent::Control(action, decision) => {
+                    if self.control.is_some() {
+                        let _ = decision.send(false);
+                    } else {
+                        self.control = Some((action, decision));
+                    }
                 }
-                AppEvent::Backup(message,finished)=>{self.backup_status=message;if finished{self.backup=None;self.sync_stats_cache.clear();}}
+                AppEvent::ControlSessionRequest(peer_name, decision) => {
+                    if self.control_session_req.is_some() {
+                        let _ = decision.send(false);
+                    } else {
+                        self.control_session_req = Some((peer_name, decision));
+                    }
+                }
+                AppEvent::ControlPowerConfirm(op, decision) => {
+                    if self.control_power_confirm.is_some() {
+                        let _ = decision.send(false);
+                    } else {
+                        self.control_power_confirm = Some((op, decision));
+                    }
+                }
+                AppEvent::RemoteClientSession {
+                    session_id,
+                    message,
+                } => {
+                    self.remote_client_session_id = session_id;
+                    if self.remote_client_session_id.is_none() {
+                        self.remote_screen_tex = None;
+                    }
+                    self.device_response = message;
+                }
+                AppEvent::RemoteScreenFrame(frame) => {
+                    if let Ok(bytes) = crate::device::decode_base64(&frame.jpeg_base64)
+                        && let Ok(img) = image::load_from_memory(&bytes)
+                    {
+                        let rgba = img.to_rgba8();
+                        let size = [rgba.width() as usize, rgba.height() as usize];
+                        let color_img =
+                            egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                        self.remote_screen_tex = Some(ctx.load_texture(
+                            "remote_screen_preview",
+                            color_img,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                        self.device_response = frame.message;
+                    }
+                }
+                AppEvent::RemoteControlChanged => {}
+                AppEvent::Backup(message, finished) => {
+                    self.backup_status = message;
+                    if finished {
+                        self.backup = None;
+                        self.sync_stats_cache.clear();
+                    }
+                }
                 AppEvent::Listening => {
                     self.listening = true;
                 }
@@ -932,8 +1223,30 @@ impl NexRelayApp {
                 AppEvent::ClipboardArrived(text) => {
                     if self.shared_clipboard {
                         self.last_clipboard_seen = Some(text.clone());
+                        self.last_clipboard_image_hash = None;
                         if let Ok(mut cb) = arboard::Clipboard::new() {
                             let _ = cb.set_text(text);
+                        }
+                    }
+                }
+                AppEvent::ClipboardImageArrived { path } => {
+                    if self.shared_clipboard
+                        && let Ok(img) = image::open(&path)
+                    {
+                        let rgba = img.into_rgba8();
+                        let hash = nexrelay_transfer::sha256_image_rgba(
+                            rgba.width(),
+                            rgba.height(),
+                            rgba.as_raw(),
+                        );
+                        self.last_clipboard_image_hash = Some(hash);
+                        self.last_clipboard_seen = None;
+                        if let Ok(mut cb) = arboard::Clipboard::new() {
+                            let _ = cb.set_image(arboard::ImageData {
+                                width: rgba.width() as usize,
+                                height: rgba.height() as usize,
+                                bytes: std::borrow::Cow::Borrowed(rgba.as_raw()),
+                            });
                         }
                     }
                 }
@@ -947,6 +1260,12 @@ impl NexRelayApp {
                         self.download_handoffs = entries;
                     }
                 }
+                AppEvent::ManagedDownloadFinished { id, error } => {
+                    self.active_downloads.remove(&id);
+                    if let Some(err) = error {
+                        self.error_banner = err;
+                    }
+                }
                 AppEvent::TransferProgress {
                     id,
                     inbox_id,
@@ -957,6 +1276,9 @@ impl NexRelayApp {
                     if let Some(active) = &mut self.active_transfer
                         && active.id == id
                     {
+                        if active.transferred == 0 && transferred > 0 {
+                            self.active_transfer_started_at = Some(Instant::now());
+                        }
                         active.label = label;
                         active.transferred = transferred;
                         active.total = total;
@@ -979,7 +1301,13 @@ impl NexRelayApp {
                     if receipt == "delivered" {
                         self.retry_sources.remove(&inbox_id);
                         if self.pending_note_inbox_id == Some(inbox_id) {
-                            if self.inbox_items.iter().any(|i|i.id==inbox_id && i.title==self.compose_text.trim()){self.compose_text.clear();}
+                            if self
+                                .inbox_items
+                                .iter()
+                                .any(|i| i.id == inbox_id && i.title == self.compose_text.trim())
+                            {
+                                self.compose_text.clear();
+                            }
                             self.pending_note_inbox_id = None;
                         }
                     } else if receipt == "failed" && self.pending_note_inbox_id == Some(inbox_id) {
@@ -993,12 +1321,12 @@ impl NexRelayApp {
                 AppEvent::TransferFinished { id, ok, detail } => {
                     self.in_flight_items
                         .retain(|_, item| item.transfer_id != id);
-                    if let Some(active) = self.active_transfer.take_if(|a|a.id==id)
-                        && active.id == id
-                        && ok
-                        && active.label.starts_with("Copying ")
-                    {
-                        self.copied_to_pc_toast = Some((detail.clone(), Instant::now()));
+                    if let Some(active) = self.active_transfer.take_if(|a| a.id == id) {
+                        self.active_transfer_started_at = None;
+                        if active.id == id && ok && active.label.starts_with("Copying ") {
+                            self.paused_pull = None;
+                            self.copied_to_pc_toast = Some((detail.clone(), Instant::now()));
+                        }
                     }
                     if !ok && self.tab != NavTab::Workspace {
                         self.error_banner = detail;
@@ -1010,6 +1338,7 @@ impl NexRelayApp {
                     self.phone_browse_error.clear();
                 }
                 AppEvent::PhoneFolder(listing) => {
+                    self.selected_file_ids.clear();
                     self.phone_listing = Some(listing);
                     self.phone_browse_loading = false;
                     self.phone_browse_error.clear();
@@ -1017,6 +1346,44 @@ impl NexRelayApp {
                 AppEvent::PhoneBrowseError(err) => {
                     self.phone_browse_loading = false;
                     self.phone_browse_error = err;
+                }
+                AppEvent::FileOpStatus {
+                    ok,
+                    message,
+                    refresh_root,
+                } => {
+                    if !ok {
+                        self.phone_browse_error = message;
+                    } else {
+                        self.phone_browse_error.clear();
+                        if let Some((rid, fid)) = refresh_root
+                            && let Some(peer) = self.peer.clone()
+                        {
+                            self.phone_browse_loading = true;
+                            net::spawn_list_folder(
+                                &self.runtime,
+                                peer,
+                                self.effective_hint_ip(),
+                                rid,
+                                fid,
+                                self.events(ctx),
+                            );
+                        }
+                    }
+                }
+                AppEvent::PhoneSummary(summary) => {
+                    self.phone_summary = Some(summary);
+                }
+                AppEvent::SensitivePreviewResult {
+                    item_id,
+                    ok,
+                    preview,
+                } => {
+                    if ok {
+                        self.ephemeral_preview = Some((item_id, preview, Instant::now()));
+                    } else {
+                        self.device_response = preview;
+                    }
                 }
                 AppEvent::Error(err) => {
                     self.stop_pairing();
@@ -1030,6 +1397,33 @@ impl NexRelayApp {
         }
     }
 
+    fn current_clipboard_image_hash() -> Option<[u8; 32]> {
+        let mut cb = arboard::Clipboard::new().ok()?;
+        if cb.get_text().is_ok_and(|t| !t.is_empty()) {
+            return None;
+        }
+        let image = cb.get_image().ok()?;
+        let width = u32::try_from(image.width).ok()?;
+        let height = u32::try_from(image.height).ok()?;
+        Some(nexrelay_transfer::sha256_image_rgba(
+            width,
+            height,
+            &image.bytes,
+        ))
+    }
+
+    fn should_sync_clipboard_text(&self, text: &str) -> bool {
+        self.shared_clipboard
+            && !text.is_empty()
+            && text.len() <= nexrelay_protocol::CLIPBOARD_LIMIT
+            && !nexrelay_protocol::private_clip(text)
+            && self.last_clipboard_seen.as_deref() != Some(text)
+    }
+
+    fn should_sync_clipboard_image(&self, rgba_hash: [u8; 32]) -> bool {
+        self.shared_clipboard && self.last_clipboard_image_hash != Some(rgba_hash)
+    }
+
     fn poll_shared_clipboard(&mut self, ctx: &egui::Context) {
         if !self.shared_clipboard || self.peer.is_none() {
             return;
@@ -1038,41 +1432,113 @@ impl NexRelayApp {
             return;
         }
         self.last_clipboard_poll = Instant::now();
-        if let Ok(mut cb) = arboard::Clipboard::new()
-            && let Ok(text) = cb.get_text()
-            && !text.is_empty()
-            && text.len() <= nexrelay_protocol::CLIPBOARD_LIMIT
-            && !nexrelay_protocol::private_clip(&text)
-            && self.last_clipboard_seen.as_deref() != Some(text.as_str())
-        {
-            self.last_clipboard_seen = Some(text.clone());
-            self.send_share_item(ctx, Share::Clipboard { text }, None);
+        if let Ok(mut cb) = arboard::Clipboard::new() {
+            if let Ok(text) = cb.get_text()
+                && !text.is_empty()
+            {
+                if self.should_sync_clipboard_text(&text) {
+                    self.last_clipboard_seen = Some(text.clone());
+                    self.last_clipboard_image_hash = None;
+                    self.send_share_item(ctx, Share::Clipboard { text }, None);
+                }
+            } else if let Ok(image) = cb.get_image()
+                && let Ok((width, height)) =
+                    u32::try_from(image.width).and_then(|w| Ok((w, u32::try_from(image.height)?)))
+                && u64::from(width) * u64::from(height) <= 40_000_000
+            {
+                let rgba_hash = nexrelay_transfer::sha256_image_rgba(width, height, &image.bytes);
+                if self.should_sync_clipboard_image(rgba_hash)
+                    && let Ok((path, name, _w, _h, size, sha256_hex)) =
+                        self.encode_clipboard_png(&image, width, height)
+                    && size <= nexrelay_protocol::CLIPBOARD_IMAGE_LIMIT
+                {
+                    self.last_clipboard_image_hash = Some(rgba_hash);
+                    self.last_clipboard_seen = None;
+                    self.send_clipboard_image(ctx, path, name, size, sha256_hex);
+                }
+            }
         }
     }
 
     fn open_clipboard_modal(&mut self) {
         self.error_banner.clear();
-        if let Ok(mut cb)=arboard::Clipboard::new() && cb.get_text().is_err() && let Ok(image)=cb.get_image(){
-            if let Err(e)=self.stage_image(image){self.error_banner=e.to_string();}else{self.tab=NavTab::Workspace;}
-            return;
-        }
-        match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
-            Ok(text) if !text.is_empty() => {
-                if nexrelay_protocol::private_clip(&text){ self.error_banner="This clipboard may contain a private code. Sharing blocked.".into(); }else if text.len() > nexrelay_protocol::CLIPBOARD_LIMIT {
+        if let Ok(mut cb) = arboard::Clipboard::new() {
+            if let Ok(text) = cb.get_text()
+                && !text.is_empty()
+            {
+                if nexrelay_protocol::private_clip(&text) {
+                    self.error_banner =
+                        "This clipboard may contain a private code. Sharing blocked.".into();
+                } else if text.len() > nexrelay_protocol::CLIPBOARD_LIMIT {
                     self.error_banner = "Clipboard text exceeds 64 KiB limit.".into();
                 } else {
-                    self.clipboard_modal = Some(text);
+                    self.clipboard_modal = Some(ClipboardModalDraft::Text(text));
                 }
+                return;
             }
-            Ok(_) => self.error_banner = "Windows clipboard has no text to send.".into(),
-            Err(err) => self.error_banner = format!("Could not read clipboard: {err}"),
+            if let Ok(image) = cb.get_image() {
+                match u32::try_from(image.width)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|w| Ok((w, u32::try_from(image.height)?)))
+                    .and_then(|(w, h)| {
+                        anyhow::ensure!(
+                            u64::from(w) * u64::from(h) <= 40_000_000,
+                            "Clipboard image too large"
+                        );
+                        let rgba_hash = nexrelay_transfer::sha256_image_rgba(w, h, &image.bytes);
+                        let (path, name, w, h, size, sha256_hex) =
+                            self.encode_clipboard_png(&image, w, h)?;
+                        anyhow::ensure!(
+                            size <= nexrelay_protocol::CLIPBOARD_IMAGE_LIMIT,
+                            "Clipboard image exceeds 16 MiB limit"
+                        );
+                        Ok(ClipboardModalDraft::Image {
+                            path,
+                            name,
+                            width: w,
+                            height: h,
+                            size,
+                            sha256_hex,
+                            rgba_hash,
+                        })
+                    }) {
+                    Ok(draft) => self.clipboard_modal = Some(draft),
+                    Err(e) => self.error_banner = e.to_string(),
+                }
+                return;
+            }
+            self.error_banner = "Windows clipboard has no text or image to send.".into();
+            return;
         }
+        self.error_banner = "Could not open Windows clipboard.".into();
     }
 
     fn send_clipboard_text(&mut self, ctx: &egui::Context, text: String) {
         self.last_clipboard_seen = Some(text.clone());
+        self.last_clipboard_image_hash = None;
         if self
             .send_share_item(ctx, Share::Clipboard { text }, None)
+            .is_some()
+        {
+            self.clipboard_submitted_at = Some(Instant::now());
+        }
+    }
+
+    fn send_clipboard_image(
+        &mut self,
+        ctx: &egui::Context,
+        path: PathBuf,
+        name: String,
+        size: u64,
+        sha256_hex: String,
+    ) {
+        if self
+            .send_share_item_with_source(
+                ctx,
+                Share::ClipboardImage { name, sha256_hex },
+                Some((path, size)),
+                None,
+            )
             .is_some()
         {
             self.clipboard_submitted_at = Some(Instant::now());
@@ -1085,6 +1551,16 @@ impl NexRelayApp {
         item: Share,
         existing_inbox_id: Option<i64>,
     ) -> Option<i64> {
+        self.send_share_item_with_source(ctx, item, None, existing_inbox_id)
+    }
+
+    fn send_share_item_with_source(
+        &mut self,
+        ctx: &egui::Context,
+        item: Share,
+        source_file: Option<(PathBuf, u64)>,
+        existing_inbox_id: Option<i64>,
+    ) -> Option<i64> {
         self.error_banner.clear();
         let Some(peer) = self.peer.clone() else {
             self.error_banner = "Pair a device under Devices first.".into();
@@ -1094,8 +1570,32 @@ impl NexRelayApp {
             self.error_banner = err.to_string();
             return None;
         }
-        let pending_meta: Option<(String, &str, Option<i64>, RetryPayload)> = match &item {
-            Share::Text { text } => Some((
+        let offline = self
+            .last_seen
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(45));
+        let is_queueable_note =
+            matches!(item, Share::Text { .. } | Share::SyncText { .. }) && offline;
+        let msg_id = match &item {
+            Share::SyncText { msg_id, .. } => Some(msg_id.clone()),
+            Share::Text { .. } => Some(storage::new_message_id()),
+            _ => None,
+        };
+        let wire_item = if matches!(&item, Share::Text { .. })
+            && self.peer_features.as_ref().is_some_and(|f| f.backfill_v1)
+        {
+            if let (Share::Text { text }, Some(mid)) = (&item, &msg_id) {
+                Share::SyncText {
+                    msg_id: mid.clone(),
+                    text: text.clone(),
+                }
+            } else {
+                item
+            }
+        } else {
+            item
+        };
+        let pending_meta: Option<(String, &str, Option<i64>, RetryPayload)> = match &wire_item {
+            Share::Text { text } | Share::SyncText { text, .. } => Some((
                 text.clone(),
                 "text",
                 Some(text.len() as i64),
@@ -1107,6 +1607,18 @@ impl NexRelayApp {
                 Some(text.len() as i64),
                 RetryPayload::Clipboard { text: text.clone() },
             )),
+            Share::ClipboardImage { name, sha256_hex } => source_file.as_ref().map(|(p, sz)| {
+                (
+                    format!("Image · {name}"),
+                    "clipboard",
+                    Some(*sz as i64),
+                    RetryPayload::ClipboardImage {
+                        name: name.clone(),
+                        path: p.clone(),
+                        sha256_hex: sha256_hex.clone(),
+                    },
+                )
+            }),
             Share::DownloadHandoff {
                 url,
                 filename,
@@ -1134,12 +1646,25 @@ impl NexRelayApp {
             _ => None,
         };
         let inbox_id = if let Some((title, kind, size, retry_payload)) = pending_meta {
+            let initial_receipt = if is_queueable_note {
+                "queued"
+            } else {
+                "sending"
+            };
             let id = if let Some(eid) = existing_inbox_id {
-                let _ = storage::update_inbox_receipt(&self.db, eid, "sending", None);
+                let _ = storage::update_inbox_receipt(&self.db, eid, initial_receipt, None);
                 Some(eid)
             } else {
-                storage::insert_inbox_item(
-                    &self.db, &title, &peer.name, None, kind, "sent", size, "sending",
+                storage::insert_inbox_item_with_msg_id(
+                    &self.db,
+                    &title,
+                    &peer.name,
+                    source_file.as_ref().map(|(p, _)| p.as_path()),
+                    kind,
+                    "sent",
+                    size,
+                    initial_receipt,
+                    msg_id.as_deref(),
                 )
                 .ok()
             };
@@ -1153,18 +1678,23 @@ impl NexRelayApp {
         } else {
             existing_inbox_id
         };
-        let label = match &item {
-            Share::Clipboard { .. } => "Sending clipboard",
+        if is_queueable_note {
+            self.compose_text.clear();
+            return None;
+        }
+        let label = match &wire_item {
+            Share::Clipboard { .. } | Share::ClipboardImage { .. } => "Sending clipboard",
             Share::DownloadHandoff { .. } => "Sending download link",
-            Share::Text { .. } => "Sending note / link",
+            Share::Text { .. } | Share::SyncText { .. } => "Sending note / link",
             _ => "Sending item",
         }
         .to_string();
-        let (id, cancel) = net::spawn_send_item(
+        let (id, cancel) = net::spawn_send_item_with_source(
             &self.runtime,
             peer,
             self.effective_hint_ip(),
-            item,
+            wire_item,
+            source_file.map(|(p, _)| p),
             inbox_id,
             self.root.clone(),
             self.events(ctx),
@@ -1201,6 +1731,19 @@ impl NexRelayApp {
                 }
                 RetryPayload::Clipboard { text } => {
                     self.send_share_item(ctx, Share::Clipboard { text }, Some(item.id));
+                }
+                RetryPayload::ClipboardImage {
+                    name,
+                    path,
+                    sha256_hex,
+                } => {
+                    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                    self.send_share_item_with_source(
+                        ctx,
+                        Share::ClipboardImage { name, sha256_hex },
+                        Some((path, size)),
+                        Some(item.id),
+                    );
                 }
                 RetryPayload::DownloadHandoff {
                     url,
@@ -1304,15 +1847,45 @@ impl NexRelayApp {
         });
     }
 
-    fn stage_image(&mut self, image:arboard::ImageData<'_>)->Result<()>{
-        let width=u32::try_from(image.width)?;
-        let height=u32::try_from(image.height)?;
-        anyhow::ensure!(u64::from(width)*u64::from(height)<=40_000_000,"Clipboard image too large");
-        let dir=self.root.join("pasted");
+    fn encode_clipboard_png(
+        &self,
+        image: &arboard::ImageData<'_>,
+        width: u32,
+        height: u32,
+    ) -> Result<(PathBuf, String, u32, u32, u64, String)> {
+        let dir = self.root.join("pasted");
         std::fs::create_dir_all(&dir)?;
-        let mut staged=tempfile::Builder::new().prefix("Clipboard-").suffix(".png").tempfile_in(&dir)?;
-        image::write_buffer_with_format(&mut staged,&image.bytes,width,height,image::ColorType::Rgba8,image::ImageFormat::Png)?;
-        let (_,path)=staged.keep()?;
+        let mut staged = tempfile::Builder::new()
+            .prefix("Clipboard-")
+            .suffix(".png")
+            .tempfile_in(&dir)?;
+        image::write_buffer_with_format(
+            &mut staged,
+            &image.bytes,
+            width,
+            height,
+            image::ColorType::Rgba8,
+            image::ImageFormat::Png,
+        )?;
+        let (_, path) = staged.keep()?;
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Clipboard.png")
+            .to_string();
+        let size = std::fs::metadata(&path)?.len();
+        let sha256_hex = nexrelay_transfer::sha256_file_hex(&path)?;
+        Ok((path, name, width, height, size, sha256_hex))
+    }
+
+    fn stage_image(&mut self, image: arboard::ImageData<'_>) -> Result<()> {
+        let width = u32::try_from(image.width)?;
+        let height = u32::try_from(image.height)?;
+        anyhow::ensure!(
+            u64::from(width) * u64::from(height) <= 40_000_000,
+            "Clipboard image too large"
+        );
+        let (path, ..) = self.encode_clipboard_png(&image, width, height)?;
         self.queue_paths(&[path]);
         Ok(())
     }
@@ -1363,9 +1936,14 @@ impl NexRelayApp {
         if self.staged_files.is_empty() {
             return;
         }
-        let offline=self.last_seen.is_none_or(|t|t.elapsed()>=Duration::from_secs(45));
+        let offline = self
+            .last_seen
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(45));
         let staged = self.staged_files.clone();
-        let Ok(tx)=self.db.unchecked_transaction() else{self.error_banner="Could not save outbox".into();return;};
+        let Ok(tx) = self.db.unchecked_transaction() else {
+            self.error_banner = "Could not save outbox".into();
+            return;
+        };
         self.attachment_removed_hint = false;
         let mut batch: Vec<(i64, String, PathBuf)> = Vec::with_capacity(staged.len());
         let mut sizes: Vec<(i64, u64)> = Vec::with_capacity(staged.len());
@@ -1378,7 +1956,7 @@ impl NexRelayApp {
                 "file",
                 "sent",
                 Some(size as i64),
-                if offline {"queued"}else{"sending"},
+                if offline { "queued" } else { "sending" },
             ) {
                 Ok(inbox_id) => {
                     self.retry_sources.insert(
@@ -1398,12 +1976,17 @@ impl NexRelayApp {
                 }
             }
         }
-        if let Err(e)=tx.commit(){self.error_banner=e.to_string();return;}
+        if let Err(e) = tx.commit() {
+            self.error_banner = e.to_string();
+            return;
+        }
         self.staged_files.clear();
         if let Ok(items) = storage::list_inbox(&self.db) {
             self.inbox_items = items;
         }
-        if offline{return;}
+        if offline {
+            return;
+        }
         let first_label = batch
             .first()
             .map(|(_, n, _)| format!("Sending {n}"))
@@ -1527,17 +2110,80 @@ impl eframe::App for NexRelayApp {
             configure_ui(ctx);
             self.theme_applied = true;
         }
+        if self.tray_enabled && self.tray.is_none() && !self.tray_quitting {
+            self.tray = crate::system::TrayController::spawn(ctx.clone());
+        }
+        while let Some(action) = self.tray.as_ref().and_then(|t| t.poll()) {
+            match action {
+                crate::system::TrayAction::ShowWindow => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                crate::system::TrayAction::TogglePauseSync => {
+                    self.toggle_all_sync_paused();
+                }
+                crate::system::TrayAction::Quit => {
+                    self.tray_quitting = true;
+                    self.tray = None;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+        if self.minimize_to_tray
+            && !self.tray_quitting
+            && ctx.input(|i| i.viewport().close_requested())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
 
         self.poll_events(ctx);
+        self.poll_network_switch(ctx);
         self.ensure_listener(ctx);
         self.poll_shared_clipboard(ctx);
-        if self.last_seen.is_some_and(|t|t.elapsed()<Duration::from_secs(45)) && self.active_transfer.is_none() && self.in_flight_items.is_empty()
-            && let Some(queued)=self.inbox_items.iter().filter(|i|i.receipt=="queued" && i.direction=="sent" && i.kind=="file").min_by_key(|i|i.id).cloned() {
-            if queued.file.as_ref().is_some_and(|p|p.is_file()){
-                self.retry_failed_item(ctx,&queued);
-            }else {
-                let _=storage::update_inbox_receipt(&self.db,queued.id,"failed",Some("Original file unavailable"));
-                if let Ok(items)=storage::list_inbox(&self.db){self.inbox_items=items;}
+        if self
+            .last_seen
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(45))
+            && self.active_transfer.is_none()
+            && self.in_flight_items.is_empty()
+            && let Some(queued) = self
+                .inbox_items
+                .iter()
+                .filter(|i| {
+                    i.receipt == "queued"
+                        && i.direction == "sent"
+                        && (i.kind == "file" || i.kind == "text")
+                })
+                .min_by_key(|i| i.id)
+                .cloned()
+        {
+            if queued.kind == "text" {
+                let wire = if self.peer_features.as_ref().is_some_and(|f| f.backfill_v1)
+                    && let Ok(Some(mid)) = storage::inbox_msg_id(&self.db, queued.id)
+                {
+                    Share::SyncText {
+                        msg_id: mid,
+                        text: queued.title.clone(),
+                    }
+                } else {
+                    Share::Text {
+                        text: queued.title.clone(),
+                    }
+                };
+                self.send_share_item(ctx, wire, Some(queued.id));
+            } else if queued.file.as_ref().is_some_and(|p| p.is_file()) {
+                self.retry_failed_item(ctx, &queued);
+            } else {
+                let _ = storage::update_inbox_receipt(
+                    &self.db,
+                    queued.id,
+                    "failed",
+                    Some("Original file unavailable"),
+                );
+                if let Ok(items) = storage::list_inbox(&self.db) {
+                    self.inbox_items = items;
+                }
             }
         }
 
@@ -1552,11 +2198,16 @@ impl eframe::App for NexRelayApp {
             }
         }
 
-        if self.tab==NavTab::Workspace && self.clipboard_modal.is_none() && self.preview_modal.is_none() &&
-            ctx.input(|i|i.modifiers.command && i.key_pressed(egui::Key::V)) &&
-            let Ok(mut clipboard)=arboard::Clipboard::new() && clipboard.get_text().is_err() &&
-            let Ok(image)=clipboard.get_image() && let Err(e)=self.stage_image(image) {
-            self.error_banner=e.to_string();
+        if self.tab == NavTab::Workspace
+            && self.clipboard_modal.is_none()
+            && self.preview_modal.is_none()
+            && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::V))
+            && let Ok(mut clipboard) = arboard::Clipboard::new()
+            && clipboard.get_text().is_err()
+            && let Ok(image) = clipboard.get_image()
+            && let Err(e) = self.stage_image(image)
+        {
+            self.error_banner = e.to_string();
         }
         // Global file drop support
         let dropped: Vec<PathBuf> = ctx.input(|i| {
@@ -1567,15 +2218,105 @@ impl eframe::App for NexRelayApp {
                 .collect()
         });
         if !dropped.is_empty() {
-            self.queue_paths(&dropped);
-            self.tab = NavTab::Workspace;
+            if self.tab == NavTab::Files
+                && self.files_tab == FilesSubTab::SharedFromPeer
+                && let Some(root) = self.phone_current_root.clone()
+                && let Some(peer) = self.peer.clone()
+            {
+                let writable =
+                    root.writable && self.peer_features.as_ref().is_some_and(|f| f.browse_write);
+                if writable {
+                    let folder_id = self.phone_breadcrumbs.last().map(|(id, _)| id.clone());
+                    let files: Vec<(String, PathBuf)> = dropped
+                        .iter()
+                        .filter(|p| p.is_file())
+                        .filter_map(|p| {
+                            p.file_name()
+                                .and_then(|n| n.to_str())
+                                .map(|n| (n.to_string(), p.clone()))
+                        })
+                        .collect();
+                    if !files.is_empty() {
+                        let (id, cancel) = net::spawn_upload_to_root(
+                            &self.runtime,
+                            peer,
+                            self.effective_hint_ip(),
+                            root.id,
+                            folder_id,
+                            files,
+                            self.events(ctx),
+                        );
+                        self.active_transfer = Some(ActiveTransfer {
+                            id,
+                            label: "Uploading dropped files…".into(),
+                            transferred: 0,
+                            total: 0,
+                            cancel,
+                        });
+                    }
+                } else {
+                    self.phone_browse_error =
+                        "This phone folder is read-only; drop to Workspace instead.".into();
+                }
+            } else {
+                self.queue_paths(&dropped);
+                self.tab = NavTab::Workspace;
+            }
         }
 
         self.render_panels(ctx);
     }
 }
-impl NexRelayApp{
-    fn render_panels(&mut self,ctx:&egui::Context){
+impl NexRelayApp {
+    fn render_panels(&mut self, ctx: &egui::Context) {
+        let incoming_session = crate::device::active_session_info();
+        if incoming_session.is_some() || self.remote_client_session_id.is_some() {
+            egui::TopBottomPanel::top("remote_control_active_banner")
+                .frame(
+                    egui::Frame::new()
+                        .fill(BLUE_SOFT_BG)
+                        .stroke(Stroke::new(1.0_f32, BLUE_ACCENT))
+                        .inner_margin(Margin::symmetric(16, 6)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        let summary = match (&incoming_session, &self.remote_client_session_id) {
+                            (Some((_, pname)), Some(_)) => {
+                                format!("Bidirectional remote control active with {pname}")
+                            }
+                            (Some((_, pname)), None) => {
+                                format!("Remote control active: {pname} is controlling this PC")
+                            }
+                            (None, Some(_)) => format!("Controlling {}", self.peer_label()),
+                            (None, None) => unreachable!(),
+                        };
+                        ui.label(
+                            RichText::new(summary)
+                                .size(12.5)
+                                .color(BLUE_DARK)
+                                .family(semibold())
+                                .strong(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if primary_button(ui, true, "Stop remote control").clicked() {
+                                crate::device::revoke_session();
+                                if let Some(sid) = self.remote_client_session_id.take()
+                                    && let Some(peer) = self.peer.clone()
+                                {
+                                    crate::device::request_end_remote_session(
+                                        &self.runtime,
+                                        peer,
+                                        self.effective_hint_ip(),
+                                        sid,
+                                        self.events(ctx),
+                                    );
+                                }
+                                self.remote_screen_tex = None;
+                            }
+                        });
+                    });
+                });
+        }
         self.render_sidebar(ctx);
 
         if self.tab == NavTab::Workspace {
@@ -1594,7 +2335,9 @@ impl NexRelayApp{
                 NavTab::Devices => self.render_devices(ui, ctx),
             });
 
-        if self.confirm_forget && let Some(peer)=self.peer.clone(){
+        if self.confirm_forget
+            && let Some(peer) = self.peer.clone()
+        {
             egui::Modal::new(egui::Id::new("forget")).show(ctx,|ui|{
                 ui.heading(format!("Forget {}?",peer.name));
                 ui.label("This stops transfers and revokes shared folders. Local files and history stay on this PC.");
@@ -1609,18 +2352,288 @@ impl NexRelayApp{
         }
         self.render_preview_modal(ctx);
         self.render_clipboard_modal(ctx);
-        if self.control.as_ref().is_some_and(|(_,tx)|tx.is_closed()){self.control=None;}
-        if let Some((action,_))=&self.control{
-            let mut choice=None;
-            egui::Modal::new(egui::Id::new("control")).show(ctx,|ui|{
+        if self.control.as_ref().is_some_and(|(_, tx)| tx.is_closed()) {
+            self.control = None;
+        }
+        if let Some((action, _)) = &self.control {
+            let mut choice = None;
+            egui::Modal::new(egui::Id::new("control")).show(ctx, |ui| {
                 ui.heading("Remote control request");
-                ui.label(format!("Allow {} to use {action:?} once?",self.peer_label()));
-                ui.horizontal(|ui|{
-                    if secondary_button(ui,"Deny").clicked() || ctx.input(|i|i.key_pressed(egui::Key::Escape)){choice=Some(false);}
-                    if primary_button(ui,true,"Allow once").clicked(){choice=Some(true);}
+                ui.label(format!(
+                    "Allow {} to use {action:?} once?",
+                    self.peer_label()
+                ));
+                ui.horizontal(|ui| {
+                    if secondary_button(ui, "Deny").clicked()
+                        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        choice = Some(false);
+                    }
+                    if primary_button(ui, true, "Allow once").clicked() {
+                        choice = Some(true);
+                    }
                 });
             });
-            if let Some(allow)=choice && let Some((_,tx))=self.control.take(){let _=tx.send(allow);}
+            if let Some(allow) = choice
+                && let Some((_, tx)) = self.control.take()
+            {
+                let _ = tx.send(allow);
+            }
+        }
+        if self
+            .control_session_req
+            .as_ref()
+            .is_some_and(|(_, tx)| tx.is_closed())
+        {
+            self.control_session_req = None;
+        }
+        if let Some((pname, _)) = &self.control_session_req {
+            let pname = pname.clone();
+            let mut choice = None;
+            egui::Modal::new(egui::Id::new("control_session_req")).show(ctx, |ui| {
+                ui.heading("Interactive remote control request");
+                ui.label(format!(
+                    "Allow {pname} to view screen previews and send touchpad, keyboard, shortcut, and app-launch inputs until you click Stop?"
+                ));
+                ui.horizontal(|ui| {
+                    if secondary_button(ui, "Deny").clicked()
+                        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        choice = Some(false);
+                    }
+                    if primary_button(ui, true, "Approve session").clicked() {
+                        choice = Some(true);
+                    }
+                });
+            });
+            if let Some(allow) = choice
+                && let Some((_, tx)) = self.control_session_req.take()
+            {
+                let _ = tx.send(allow);
+            }
+        }
+        if self
+            .control_power_confirm
+            .as_ref()
+            .is_some_and(|(_, tx)| tx.is_closed())
+        {
+            self.control_power_confirm = None;
+        }
+        if let Some((op, _)) = &self.control_power_confirm {
+            let op = op.clone();
+            let mut choice = None;
+            egui::Modal::new(egui::Id::new("control_power_confirm")).show(ctx, |ui| {
+                ui.heading("Confirm power action");
+                ui.label(format!(
+                    "{} requested power action: '{op}'. Confirm execution on this PC?",
+                    self.peer_label()
+                ));
+                ui.horizontal(|ui| {
+                    if secondary_button(ui, "Cancel").clicked()
+                        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        choice = Some(false);
+                    }
+                    if primary_button(ui, true, &format!("Confirm {op}")).clicked() {
+                        choice = Some(true);
+                    }
+                });
+            });
+            if let Some(allow) = choice
+                && let Some((_, tx)) = self.control_power_confirm.take()
+            {
+                let _ = tx.send(allow);
+            }
+        }
+        if let Some((folder, entries)) = self.versions_modal.clone() {
+            let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            let mut restored_msg: Option<Result<PathBuf>> = None;
+            egui::Modal::new(egui::Id::new("sync_versions_modal")).show(ctx, |ui| {
+                ui.set_width(520.0);
+                ui.heading("Archived & safely deleted versions");
+                ui.label(
+                    RichText::new(folder.display().to_string())
+                        .size(12.0)
+                        .color(TEXT_MUTED),
+                );
+                ui.add_space(6.0);
+                if entries.is_empty() {
+                    ui.label("No archived or safely trashed versions in .nexrelay-versions yet.");
+                } else {
+                    egui::ScrollArea::vertical()
+                        .max_height(260.0)
+                        .show(ui, |ui| {
+                            for ver in &entries {
+                                egui::Frame::new()
+                                    .fill(BG_WORKSPACE)
+                                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::same(8))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            let kind_tag =
+                                                if ver.is_trash { "[Trash]" } else { "[Version]" };
+                                            ui.label(format!(
+                                                "{kind_tag} {} ({})",
+                                                ver.original_rel,
+                                                format_bytes(ver.size)
+                                            ));
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if soft_blue_button(ui, "Restore").clicked() {
+                                                        restored_msg =
+                                                            Some(crate::backup::restore_version(
+                                                                &folder,
+                                                                &ver.archived_rel,
+                                                            ));
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    });
+                                ui.add_space(4.0);
+                            }
+                        });
+                }
+                ui.add_space(6.0);
+                if secondary_button(ui, "Close").clicked() {
+                    close = true;
+                }
+            });
+            if let Some(res) = restored_msg {
+                match res {
+                    Ok(p) => {
+                        self.backup_status = format!(
+                            "Restored {}",
+                            p.file_name().unwrap_or_default().to_string_lossy()
+                        );
+                        self.sync_stats_cache.clear();
+                    }
+                    Err(e) => self.error_banner = e.to_string(),
+                }
+                close = true;
+            }
+            if close {
+                self.versions_modal = None;
+            }
+        }
+        if let Some((rid, entry, mut name_buf)) = self.rename_entry_modal.clone() {
+            let mut action = None;
+            egui::Modal::new(egui::Id::new("rename_remote_entry")).show(ctx, |ui| {
+                ui.heading(format!("Rename {}", entry.name));
+                ui.add(egui::TextEdit::singleline(&mut name_buf).desired_width(280.0));
+                if let Some((_, _, orig)) = &mut self.rename_entry_modal {
+                    *orig = name_buf.clone();
+                }
+                ui.horizontal(|ui| {
+                    if secondary_button(ui, "Cancel").clicked()
+                        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        action = Some(false);
+                    }
+                    if primary_button(ui, !name_buf.trim().is_empty(), "Rename").clicked() {
+                        action = Some(true);
+                    }
+                });
+            });
+            match action {
+                Some(false) => self.rename_entry_modal = None,
+                Some(true) => {
+                    self.rename_entry_modal = None;
+                    if let Some(peer) = self.peer.clone() {
+                        let fid = self.phone_breadcrumbs.last().map(|(id, _)| id.clone());
+                        net::spawn_remote_file_op(
+                            &self.runtime,
+                            peer,
+                            self.effective_hint_ip(),
+                            Share::RenameEntry {
+                                root_id: rid.clone(),
+                                entry_id: entry.id,
+                                new_name: name_buf.trim().to_string(),
+                            },
+                            Some((rid, fid)),
+                            self.events(ctx),
+                        );
+                    }
+                }
+                None => {}
+            }
+        }
+        if let Some((rid, entries)) = self.delete_entry_modal.clone() {
+            let mut choice = None;
+            egui::Modal::new(egui::Id::new("delete_remote_entry")).show(ctx, |ui| {
+                ui.heading("Confirm permanent delete");
+                ui.label(if entries.len() == 1 {
+                    format!("Delete '{}' from your phone folder?", entries[0].name)
+                } else {
+                    format!(
+                        "Delete {} selected items from your phone folder?",
+                        entries.len()
+                    )
+                });
+                ui.horizontal(|ui| {
+                    if secondary_button(ui, "Cancel").clicked()
+                        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        choice = Some(false);
+                    }
+                    if primary_button(ui, true, "Delete").clicked() {
+                        choice = Some(true);
+                    }
+                });
+            });
+            match choice {
+                Some(false) => self.delete_entry_modal = None,
+                Some(true) => {
+                    self.delete_entry_modal = None;
+                    if let Some(peer) = self.peer.clone() {
+                        let fid = self.phone_breadcrumbs.last().map(|(id, _)| id.clone());
+                        for e in entries {
+                            self.selected_file_ids.remove(&e.id);
+                            net::spawn_remote_file_op(
+                                &self.runtime,
+                                peer.clone(),
+                                self.effective_hint_ip(),
+                                Share::DeleteEntry {
+                                    root_id: rid.clone(),
+                                    entry_id: e.id,
+                                },
+                                Some((rid.clone(), fid.clone())),
+                                self.events(ctx),
+                            );
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        if let Some(entry) = self.props_entry_modal.clone() {
+            let mut close = false;
+            egui::Modal::new(egui::Id::new("props_remote_entry")).show(ctx, |ui| {
+                ui.heading("File properties");
+                ui.label(format!("Name: {}", entry.name));
+                ui.label(format!(
+                    "Type: {}",
+                    if entry.is_dir {
+                        "Folder"
+                    } else {
+                        file_type_tag(&entry.name, "file")
+                    }
+                ));
+                if !entry.is_dir {
+                    ui.label(format!("Size: {}", format_bytes(entry.size)));
+                }
+                ui.label(format!("Token ID: {}", entry.id));
+                if secondary_button(ui, "Close").clicked()
+                    || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                {
+                    close = true;
+                }
+            });
+            if close {
+                self.props_entry_modal = None;
+            }
         }
     }
 }
@@ -1652,7 +2665,11 @@ impl NexRelayApp {
         let badge = self.status_badge();
         egui::SidePanel::left("sidebar")
             .resizable(false)
-            .exact_width(if ctx.content_rect().width()<950.0 {174.0} else {224.0})
+            .exact_width(if ctx.content_rect().width() < 950.0 {
+                174.0
+            } else {
+                224.0
+            })
             .frame(
                 egui::Frame::new()
                     .fill(BG_WORKSPACE)
@@ -1680,7 +2697,8 @@ impl NexRelayApp {
                             RichText::new("NexRelay")
                                 .size(14.0)
                                 .color(TEXT_PRIMARY)
-                                .family(semibold()).strong(),
+                                .family(semibold())
+                                .strong(),
                         );
                         ui.label(RichText::new("Local Workspace").size(11.0).color(TEXT_TAG));
                     });
@@ -1701,25 +2719,85 @@ impl NexRelayApp {
                     } else {
                         (Color32::TRANSPARENT, BG_PILL, Stroke::NONE, TEXT_PRIMARY)
                     };
-                    let data: &[u8] = match (nav,selected) {
-(NavTab::Workspace,true) => include_bytes!("../../../assets/nav/workspace_active.png"),
-(NavTab::Workspace,false) => include_bytes!("../../../assets/nav/workspace.png"),
-(NavTab::Files,true) => include_bytes!("../../../assets/nav/files_active.png"),
-(NavTab::Files,false) => include_bytes!("../../../assets/nav/files.png"),
-(NavTab::Devices,true) => include_bytes!("../../../assets/nav/devices_active.png"),
-(NavTab::Devices,false) => include_bytes!("../../../assets/nav/devices.png"),
+                    let data: &[u8] = match (nav, selected) {
+                        (NavTab::Workspace, true) => {
+                            include_bytes!("../../../assets/nav/workspace_active.png")
+                        }
+                        (NavTab::Workspace, false) => {
+                            include_bytes!("../../../assets/nav/workspace.png")
+                        }
+                        (NavTab::Files, true) => {
+                            include_bytes!("../../../assets/nav/files_active.png")
+                        }
+                        (NavTab::Files, false) => include_bytes!("../../../assets/nav/files.png"),
+                        (NavTab::Devices, true) => {
+                            include_bytes!("../../../assets/nav/devices_active.png")
+                        }
+                        (NavTab::Devices, false) => {
+                            include_bytes!("../../../assets/nav/devices.png")
+                        }
                     };
-                    let texture: egui::TextureHandle = self.nav_icons.entry((nav.label(),selected)).or_insert_with(||{
-                        let image=image::load_from_memory(data).expect("embedded navigation PNG").to_rgba8();
-                        ctx.load_texture(nav.label(),egui::ColorImage::from_rgba_unmultiplied([image.width() as usize,image.height() as usize],image.as_raw()),egui::TextureOptions::LINEAR)
-                    }).clone();
-                    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), if selected {40.0} else {38.0}),egui::Sense::click());
-                    response.widget_info(||egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel,true,selected,nav.label()));
-                    let hovered=response.hovered();
-                    ui.painter().rect(rect,12,if hovered {hover_fill} else {fill},if response.has_focus(){Stroke::new(1.5_f32,BLUE_ACCENT)}else{stroke},egui::StrokeKind::Inside);
-                    ui.painter().image(texture.id(),egui::Rect::from_center_size(rect.left_center()+egui::vec2(21.,0.),egui::vec2(18.,18.)),egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.,1.)),Color32::WHITE);
-                    ui.painter().text(rect.left_center()+egui::vec2(41.,0.),egui::Align2::LEFT_CENTER,nav.label(),egui::FontId::proportional(13.),text_color);
-                    if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    let texture: egui::TextureHandle = self
+                        .nav_icons
+                        .entry((nav.label(), selected))
+                        .or_insert_with(|| {
+                            let image = image::load_from_memory(data)
+                                .expect("embedded navigation PNG")
+                                .to_rgba8();
+                            ctx.load_texture(
+                                nav.label(),
+                                egui::ColorImage::from_rgba_unmultiplied(
+                                    [image.width() as usize, image.height() as usize],
+                                    image.as_raw(),
+                                ),
+                                egui::TextureOptions::LINEAR,
+                            )
+                        })
+                        .clone();
+                    let (rect, response) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), if selected { 40.0 } else { 38.0 }),
+                        egui::Sense::click(),
+                    );
+                    response.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::WidgetType::SelectableLabel,
+                            true,
+                            selected,
+                            nav.label(),
+                        )
+                    });
+                    let hovered = response.hovered();
+                    ui.painter().rect(
+                        rect,
+                        12,
+                        if hovered { hover_fill } else { fill },
+                        if response.has_focus() {
+                            Stroke::new(1.5_f32, BLUE_ACCENT)
+                        } else {
+                            stroke
+                        },
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter().image(
+                        texture.id(),
+                        egui::Rect::from_center_size(
+                            rect.left_center() + egui::vec2(21., 0.),
+                            egui::vec2(18., 18.),
+                        ),
+                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                        Color32::WHITE,
+                    );
+                    ui.painter().text(
+                        rect.left_center() + egui::vec2(41., 0.),
+                        egui::Align2::LEFT_CENTER,
+                        nav.label(),
+                        egui::FontId::proportional(13.),
+                        text_color,
+                    );
+                    if response
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
                         self.tab = nav;
                         if nav == NavTab::Files && self.files_tab == FilesSubTab::SharedFromPeer {
                             self.maybe_fetch_phone_roots(ctx);
@@ -1728,19 +2806,63 @@ impl NexRelayApp {
                     ui.add_space(4.0);
                 }
 
-                if self.peer.is_some(){
-                    let mut switch=None;
-                    ui.menu_button(if self.saved_only{"Saved messages"}else{"+ New chat"},|ui|{
-                        if ui.button(if self.saved_only{"All messages"}else{"Saved messages"}).clicked(){self.tab=NavTab::Workspace;self.saved_only= !self.saved_only;ui.close();}
-                        for peer in &self.peers{
-                            if ui.button(format!("{} · {}",peer.name, &trusted::peer_fingerprint(peer)[..4])).clicked(){switch=Some(peer.clone());ui.close();}
+                if self.peer.is_some() {
+                    let mut switch = None;
+                    ui.menu_button(
+                        if self.saved_only {
+                            "Saved messages"
+                        } else {
+                            "+ New chat"
+                        },
+                        |ui| {
+                            if ui
+                                .button(if self.saved_only {
+                                    "All messages"
+                                } else {
+                                    "Saved messages"
+                                })
+                                .clicked()
+                            {
+                                self.tab = NavTab::Workspace;
+                                self.saved_only = !self.saved_only;
+                                ui.close();
+                            }
+                            for peer in &self.peers {
+                                if ui
+                                    .button(format!(
+                                        "{} · {}",
+                                        peer.name,
+                                        &trusted::peer_fingerprint(peer)[..4]
+                                    ))
+                                    .clicked()
+                                {
+                                    switch = Some(peer.clone());
+                                    ui.close();
+                                }
+                            }
+                            if ui.button("Add device…").clicked() {
+                                self.tab = NavTab::Devices;
+                                self.adding_device = true;
+                                self.local_ifaces = net::local_interfaces();
+                                ui.close();
+                            }
+                        },
+                    );
+                    if let Some(peer) = switch
+                        && self
+                            .peer
+                            .as_ref()
+                            .is_none_or(|p| p.certificate != peer.certificate)
+                    {
+                        if self.active_transfer.is_some() || !self.in_flight_items.is_empty() {
+                            self.error_banner =
+                                "Finish or cancel the current transfer before switching chats."
+                                    .into();
+                        } else if let Err(e) = storage::save_credential("phone", &peer) {
+                            self.error_banner = e.to_string();
+                        } else {
+                            self.reload_workspace(ctx);
                         }
-                        if ui.button("Add device…").clicked(){self.tab=NavTab::Devices;self.adding_device=true;self.local_ifaces=net::local_interfaces();ui.close();}
-                    });
-                    if let Some(peer)=switch && self.peer.as_ref().is_none_or(|p|p.certificate!=peer.certificate){
-                        if self.active_transfer.is_some()||!self.in_flight_items.is_empty(){self.error_banner="Finish or cancel the current transfer before switching chats.".into();}
-                        else if let Err(e)=storage::save_credential("phone",&peer){self.error_banner=e.to_string();}
-                        else{self.reload_workspace(ctx);}
                     }
                 }
                 // Bottom paired-device card (Figma PairedPeerCard #FFFFFF, 1px #D8E0EA, r=12)
@@ -1765,7 +2887,8 @@ impl NexRelayApp {
                                     RichText::new(&active.label)
                                         .size(12.0)
                                         .color(TEXT_PRIMARY)
-                                        .family(semibold()).strong(),
+                                        .family(semibold())
+                                        .strong(),
                                 )
                                 .truncate(),
                             );
@@ -1792,7 +2915,11 @@ impl NexRelayApp {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            ui.painter().circle_filled(egui::pos2(ui.max_rect().right()-4.,ui.cursor().top()+8.),4.,badge.dot);
+                            ui.painter().circle_filled(
+                                egui::pos2(ui.max_rect().right() - 4., ui.cursor().top() + 8.),
+                                4.,
+                                badge.dot,
+                            );
                             let name = self
                                 .peer
                                 .as_ref()
@@ -1800,7 +2927,11 @@ impl NexRelayApp {
                                 .unwrap_or("No device paired");
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(name).size(13.0).color(TEXT_PRIMARY).family(semibold()).strong(),
+                                    RichText::new(name)
+                                        .size(13.0)
+                                        .color(TEXT_PRIMARY)
+                                        .family(semibold())
+                                        .strong(),
                                 )
                                 .truncate(),
                             );
@@ -1837,22 +2968,30 @@ impl NexRelayApp {
                 ui.set_min_height(38.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    let wide=ui.available_width()>760.0;
-                            ui.label(
-                                RichText::new(peer_title.chars().take(if wide{26}else{12}).collect::<String>())
-                                    .size(16.0)
-                                    .color(TEXT_PRIMARY)
-                                    .family(semibold()).strong(),
-                            );
-if wide && self.peer.is_some(){ui.label(RichText::new("Android Phone").size(11.0).color(TEXT_TAG));}
-                            pill_badge(
-                                ui,
-                                &badge.text,
-                                badge.bg,
-                                badge.border,
-                                badge.text_color,
-                                Some(badge.dot),
-                            );
+                    let wide = ui.available_width() > 760.0;
+                    ui.label(
+                        RichText::new(
+                            peer_title
+                                .chars()
+                                .take(if wide { 26 } else { 12 })
+                                .collect::<String>(),
+                        )
+                        .size(16.0)
+                        .color(TEXT_PRIMARY)
+                        .family(semibold())
+                        .strong(),
+                    );
+                    if wide && self.peer.is_some() {
+                        ui.label(RichText::new("Android Phone").size(11.0).color(TEXT_TAG));
+                    }
+                    pill_badge(
+                        ui,
+                        &badge.text,
+                        badge.bg,
+                        badge.border,
+                        badge.text_color,
+                        Some(badge.dot),
+                    );
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
@@ -1873,7 +3012,7 @@ if wide && self.peer.is_some(){ui.label(RichText::new("Android Phone").size(11.0
                             .inner_margin(Margin::symmetric(10, 6));
                         search_frame.show(ui, |ui| {
                             ui.add_sized(
-                                [(ui.available_width()-26.0).clamp(68.0,245.0), 20.0],
+                                [(ui.available_width() - 26.0).clamp(68.0, 245.0), 20.0],
                                 egui::TextEdit::singleline(&mut self.inbox_search)
                                     .frame(false)
                                     .hint_text("Search files, screenshots, notes, and links"),
@@ -1906,6 +3045,8 @@ if wide && self.peer.is_some(){ui.label(RichText::new("Android Phone").size(11.0
                             (InboxFilter::Files, "Files"),
                             (InboxFilter::Screenshots, "Screenshots"),
                             (InboxFilter::Photos, "Photos"),
+                            (InboxFilter::Videos, "Videos"),
+                            (InboxFilter::Documents, "Docs"),
                             (InboxFilter::NotesAndLinks, "Notes & Links"),
                             (InboxFilter::Clipboard, "Clipboard"),
                         ] {
@@ -1958,7 +3099,10 @@ if wide && self.peer.is_some(){ui.label(RichText::new("Android Phone").size(11.0
             .inbox_items
             .iter()
             .filter(|item| {
-                if self.saved_only && !storage::item_flags(&self.db,item.id).unwrap_or_default().1{return false;}
+                if self.saved_only && !storage::item_flags(&self.db, item.id).unwrap_or_default().1
+                {
+                    return false;
+                }
                 if !query.is_empty()
                     && !item.title.to_ascii_lowercase().contains(&query)
                     && !item.sender.to_ascii_lowercase().contains(&query)
@@ -1979,9 +3123,14 @@ if wide && self.peer.is_some(){ui.label(RichText::new("Android Phone").size(11.0
                 let cat = item.category();
                 match self.inbox_filter {
                     InboxFilter::All => true,
-                    InboxFilter::Files => matches!(cat, ItemCategory::File),
+                    InboxFilter::Files => matches!(
+                        cat,
+                        ItemCategory::File | ItemCategory::Document | ItemCategory::Video
+                    ),
                     InboxFilter::Screenshots => matches!(cat, ItemCategory::Screenshot),
                     InboxFilter::Photos => matches!(cat, ItemCategory::Photo),
+                    InboxFilter::Videos => matches!(cat, ItemCategory::Video),
+                    InboxFilter::Documents => matches!(cat, ItemCategory::Document),
                     InboxFilter::NotesAndLinks => {
                         matches!(cat, ItemCategory::Link | ItemCategory::Note)
                     }
@@ -2103,7 +3252,8 @@ if wide && self.peer.is_some(){ui.label(RichText::new("Android Phone").size(11.0
                                     RichText::new("Jump to older items ↓")
                                         .size(11.0)
                                         .color(BLUE_DARK)
-                                        .family(semibold()).strong(),
+                                        .family(semibold())
+                                        .strong(),
                                 )
                                 .frame(false),
                             );
@@ -2171,7 +3321,8 @@ if wide && self.peer.is_some(){ui.label(RichText::new("Android Phone").size(11.0
                             RichText::new(&item.title)
                                 .size(13.0)
                                 .color(TEXT_PRIMARY)
-                                .family(semibold()).strong(),
+                                .family(semibold())
+                                .strong(),
                         )
                         .wrap(),
                     );
@@ -2277,9 +3428,8 @@ if wide && self.peer.is_some(){ui.label(RichText::new("Android Phone").size(11.0
                 // Content block: image preview container (#E5F0FC on left, meta + actions on right) OR type badge + title
                 let mut rendered_thumb_actions = false;
                 if let Some(tex) = thumb {
-                    let compact_actions = !item.is_awaiting_confirmation()
-                        && !item.is_sending()
-                        && !item.is_failed();
+                    let compact_actions =
+                        !item.is_awaiting_confirmation() && !item.is_sending() && !item.is_failed();
                     rendered_thumb_actions = compact_actions;
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 14.0;
@@ -2289,7 +3439,8 @@ if wide && self.peer.is_some(){ui.label(RichText::new("Android Phone").size(11.0
                             .corner_radius(CornerRadius::same(12))
                             .inner_margin(Margin::same(6))
                             .show(ui, |ui| {
-                                let sized = egui::load::SizedTexture::new(tex.id(), tex.size_vec2());
+                                let sized =
+                                    egui::load::SizedTexture::new(tex.id(), tex.size_vec2());
                                 let img = egui::Image::new(sized)
                                     .max_size(egui::vec2(212.0, 84.0))
                                     .maintain_aspect_ratio(true)
@@ -2320,7 +3471,8 @@ if wide && self.peer.is_some(){ui.label(RichText::new("Android Phone").size(11.0
                                     RichText::new(&item.title)
                                         .size(13.5)
                                         .color(TEXT_PRIMARY)
-                                        .family(semibold()).strong(),
+                                        .family(semibold())
+                                        .strong(),
                                 )
                                 .wrap(),
                             );
@@ -2377,7 +3529,8 @@ if wide && self.peer.is_some(){ui.label(RichText::new("Android Phone").size(11.0
                                     RichText::new(&item.title)
                                         .size(13.5)
                                         .color(TEXT_PRIMARY)
-                                        .family(semibold()).strong(),
+                                        .family(semibold())
+                                        .strong(),
                                 )
                                 .wrap(),
                             );
@@ -2491,42 +3644,91 @@ if wide && self.peer.is_some(){ui.label(RichText::new("Android Phone").size(11.0
     ) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            if item.receipt=="queued" && secondary_button(ui,"Cancel queued send").clicked(){
-                let _=storage::update_inbox_receipt(&self.db,item.id,"failed",Some("Cancelled before sending"));
-                if let Ok(items)=storage::list_inbox(&self.db){self.inbox_items=items;}
+            if item.receipt == "queued" && secondary_button(ui, "Cancel queued send").clicked() {
+                let _ = storage::update_inbox_receipt(
+                    &self.db,
+                    item.id,
+                    "failed",
+                    Some("Cancelled before sending"),
+                );
+                if let Ok(items) = storage::list_inbox(&self.db) {
+                    self.inbox_items = items;
+                }
             }
-            if !item.is_sending(){
-                let (pinned,saved)=storage::item_flags(&self.db,item.id).unwrap_or_default();
-                ui.push_id(item.id,|ui|ui.menu_button(if pinned {"Pinned · More"} else {"More"},|ui|{
-                    let mut flags=None;
-                    if ui.button(if pinned {"Unpin"}else{"Pin"}).clicked(){flags=Some((!pinned,saved,false));}
-                    if ui.button(if saved {"Remove from saved"}else{"Save message"}).clicked(){flags=Some((pinned,!saved,false));}
-                    if ui.button("Reply in composer").clicked(){
-                        self.compose_text=format!("> {}\n{}",item.title.chars().take(180).collect::<String>(),self.compose_text);
-                        ui.close();
-                    }
-                    if !self.in_flight_items.is_empty()||self.active_transfer.is_some(){ui.label("Forwarding available after transfer.");}
-                    else{ui.menu_button("Forward to…",|ui|{
-                        for peer in self.peers.clone(){
-                            if ui.button(format!("{} · {}",peer.name,&trusted::peer_fingerprint(&peer)[..4])).clicked(){
-                                if let Err(e)=storage::save_credential("phone",&peer){self.error_banner=e.to_string();return;}
-                                self.reload_workspace(ctx);
-                                if self.peer.as_ref().is_some_and(|p|p.certificate==peer.certificate){
-                                    if let Some(path)=&item.file{self.queue_paths(std::slice::from_ref(path));}
-                                    else {self.compose_text=item.title.clone();}
+            if !item.is_sending() {
+                let (pinned, saved) = storage::item_flags(&self.db, item.id).unwrap_or_default();
+                ui.push_id(item.id, |ui| {
+                    ui.menu_button(if pinned { "Pinned · More" } else { "More" }, |ui| {
+                        let mut flags = None;
+                        if ui.button(if pinned { "Unpin" } else { "Pin" }).clicked() {
+                            flags = Some((!pinned, saved, false));
+                        }
+                        if ui
+                            .button(if saved {
+                                "Remove from saved"
+                            } else {
+                                "Save message"
+                            })
+                            .clicked()
+                        {
+                            flags = Some((pinned, !saved, false));
+                        }
+                        if ui.button("Reply in composer").clicked() {
+                            self.compose_text = format!(
+                                "> {}\n{}",
+                                item.title.chars().take(180).collect::<String>(),
+                                self.compose_text
+                            );
+                            ui.close();
+                        }
+                        if !self.in_flight_items.is_empty() || self.active_transfer.is_some() {
+                            ui.label("Forwarding available after transfer.");
+                        } else {
+                            ui.menu_button("Forward to…", |ui| {
+                                for peer in self.peers.clone() {
+                                    if ui
+                                        .button(format!(
+                                            "{} · {}",
+                                            peer.name,
+                                            &trusted::peer_fingerprint(&peer)[..4]
+                                        ))
+                                        .clicked()
+                                    {
+                                        if let Err(e) = storage::save_credential("phone", &peer) {
+                                            self.error_banner = e.to_string();
+                                            return;
+                                        }
+                                        self.reload_workspace(ctx);
+                                        if self
+                                            .peer
+                                            .as_ref()
+                                            .is_some_and(|p| p.certificate == peer.certificate)
+                                        {
+                                            if let Some(path) = &item.file {
+                                                self.queue_paths(std::slice::from_ref(path));
+                                            } else {
+                                                self.compose_text = item.title.clone();
+                                            }
+                                        }
+                                        ui.close();
+                                    }
                                 }
-                                ui.close();
+                            });
+                        }
+                        if ui.button("Remove from this timeline only").clicked() {
+                            flags = Some((false, false, true));
+                        }
+                        if let Some((pin, save, hide)) = flags {
+                            match storage::mark_item(&self.db, item.id, pin, save, hide)
+                                .and_then(|_| storage::list_inbox(&self.db))
+                            {
+                                Ok(items) => self.inbox_items = items,
+                                Err(err) => self.error_banner = err.to_string(),
                             }
+                            ui.close();
                         }
-                    });}
-                    if ui.button("Remove from this timeline only").clicked(){flags=Some((false,false,true));}
-                    if let Some((pin,save,hide))=flags{
-                        match storage::mark_item(&self.db,item.id,pin,save,hide).and_then(|_| storage::list_inbox(&self.db)){
-                            Ok(items)=>self.inbox_items=items,Err(err)=>self.error_banner=err.to_string()
-                        }
-                        ui.close();
-                    }
-                }));
+                    })
+                });
             }
             if let Some(path) = &item.file {
                 if path.exists() {
@@ -2575,7 +3777,8 @@ if wide && self.peer.is_some(){ui.label(RichText::new("Android Phone").size(11.0
                         RichText::new("Copied")
                             .size(12.0)
                             .color(EMERALD_TEXT)
-                            .family(semibold()).strong(),
+                            .family(semibold())
+                            .strong(),
                     );
                 }
             }
@@ -2644,7 +3847,8 @@ if wide && self.peer.is_some(){ui.label(RichText::new("Android Phone").size(11.0
                                                         RichText::new(name)
                                                             .size(12.5)
                                                             .color(TEXT_PRIMARY)
-                                                            .family(semibold()).strong(),
+                                                            .family(semibold())
+                                                            .strong(),
                                                     );
                                                     ui.label(
                                                         RichText::new(format!(
@@ -2683,7 +3887,8 @@ if wide && self.peer.is_some(){ui.label(RichText::new("Android Phone").size(11.0
                                                     ))
                                                     .size(12.5)
                                                     .color(BLUE_DARK)
-                                                    .family(semibold()).strong(),
+                                                    .family(semibold())
+                                                    .strong(),
                                                 );
                                                 ui.with_layout(
                                                     egui::Layout::right_to_left(
@@ -2745,7 +3950,8 @@ if wide && self.peer.is_some(){ui.label(RichText::new("Android Phone").size(11.0
                                     RichText::new("Draft kept until receiver confirmation")
                                         .size(11.5)
                                         .color(BLUE_DARK)
-                                        .family(semibold()).strong(),
+                                        .family(semibold())
+                                        .strong(),
                                 );
                                 ui.add_space(4.0);
                             } else if self.attachment_removed_hint
@@ -2785,11 +3991,34 @@ if wide && self.peer.is_some(){ui.label(RichText::new("Android Phone").size(11.0
                             if drop_resp.hovered() {
                                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
-ui.painter().rect_filled(drop_rect,8,drop_bg);
-let mut edge=vec![drop_rect.left_top(),drop_rect.right_top(),drop_rect.right_bottom(),drop_rect.left_bottom()];
-edge.push(edge[0]);
-ui.painter().extend(egui::Shape::dashed_line(&edge, Stroke::new(if drop_resp.has_focus(){2.0_f32}else{1.0_f32},BLUE_ACCENT),5.,4.));
-ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files here   Photos, documents, and other files",egui::FontId::proportional(12.),TEXT_SECONDARY);
+                            ui.painter().rect_filled(drop_rect, 8, drop_bg);
+                            let mut edge = vec![
+                                drop_rect.left_top(),
+                                drop_rect.right_top(),
+                                drop_rect.right_bottom(),
+                                drop_rect.left_bottom(),
+                            ];
+                            edge.push(edge[0]);
+                            ui.painter().extend(egui::Shape::dashed_line(
+                                &edge,
+                                Stroke::new(
+                                    if drop_resp.has_focus() {
+                                        2.0_f32
+                                    } else {
+                                        1.0_f32
+                                    },
+                                    BLUE_ACCENT,
+                                ),
+                                5.,
+                                4.,
+                            ));
+                            ui.painter().text(
+                                drop_rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "Drop files here   Photos, documents, and other files",
+                                egui::FontId::proportional(12.),
+                                TEXT_SECONDARY,
+                            );
                             if drop_resp.clicked()
                                 && let Some(files) = rfd::FileDialog::new().pick_files()
                             {
@@ -2851,7 +4080,7 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                                     ui.add_sized(
                                         [input_w - 22.0, 22.0],
                                         egui::TextEdit::multiline(&mut self.compose_text)
-                                            .desired_width(input_w-22.0)
+                                            .desired_width(input_w - 22.0)
                                             .frame(false)
                                             .hint_text("Write a note or paste a link · Ctrl+V")
                                             .desired_rows(1),
@@ -2859,7 +4088,9 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                                 });
                                 let has_text = !self.compose_text.trim().is_empty();
                                 let has_files = !self.staged_files.is_empty();
-                                let send_enabled = self.peer.is_some() && (has_files || (has_text && self.pending_note_inbox_id.is_none()));
+                                let send_enabled = self.peer.is_some()
+                                    && (has_files
+                                        || (has_text && self.pending_note_inbox_id.is_none()));
                                 let enter_submit = send_enabled
                                     && ctx.input(|i| {
                                         i.modifiers.ctrl && i.key_pressed(egui::Key::Enter)
@@ -2897,7 +4128,7 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
     }
 
     fn render_clipboard_modal(&mut self, ctx: &egui::Context) {
-        let Some(preview_text) = self.clipboard_modal.clone() else {
+        let Some(draft) = self.clipboard_modal.clone() else {
             return;
         };
         let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
@@ -2936,17 +4167,21 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                     RichText::new("Send clipboard")
                         .size(16.0)
                         .color(TEXT_PRIMARY)
-                        .family(semibold()).strong(),
+                        .family(semibold())
+                        .strong(),
                 );
                 ui.add_space(4.0);
-                ui.label(
-                    RichText::new(format!(
+                let subtitle = match &draft {
+                    ClipboardModalDraft::Text(_) => format!(
                         "Review the current Windows clipboard text before sending to {}.",
                         self.peer_label()
-                    ))
-                    .size(12.0)
-                    .color(TEXT_MUTED),
-                );
+                    ),
+                    ClipboardModalDraft::Image { .. } => format!(
+                        "Review the current Windows clipboard image before sending to {}.",
+                        self.peer_label()
+                    ),
+                };
+                ui.label(RichText::new(subtitle).size(12.0).color(TEXT_MUTED));
                 ui.add_space(10.0);
                 egui::Frame::new()
                     .fill(BG_WORKSPACE)
@@ -2955,17 +4190,39 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                     .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        egui::ScrollArea::vertical()
-                            .id_salt("clip_modal_scroll")
-                            .max_height(160.0)
-                            .show(ui, |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&preview_text).size(12.5).color(TEXT_PRIMARY),
-                                    )
-                                    .wrap(),
+                        match &draft {
+                            ClipboardModalDraft::Text(preview_text) => {
+                                egui::ScrollArea::vertical()
+                                    .id_salt("clip_modal_scroll")
+                                    .max_height(160.0)
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(preview_text)
+                                                    .size(12.5)
+                                                    .color(TEXT_PRIMARY),
+                                            )
+                                            .wrap(),
+                                        );
+                                    });
+                            }
+                            ClipboardModalDraft::Image {
+                                name,
+                                width,
+                                height,
+                                size,
+                                ..
+                            } => {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{name} ({width}x{height} PNG · {})",
+                                        format_bytes(*size)
+                                    ))
+                                    .size(12.5)
+                                    .color(TEXT_PRIMARY),
                                 );
-                            });
+                            }
+                        }
                     });
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
@@ -2982,7 +4239,23 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
 
         if submit {
             self.clipboard_modal = None;
-            self.send_clipboard_text(ctx, preview_text);
+            match draft {
+                ClipboardModalDraft::Text(preview_text) => {
+                    self.send_clipboard_text(ctx, preview_text)
+                }
+                ClipboardModalDraft::Image {
+                    path,
+                    name,
+                    size,
+                    sha256_hex,
+                    rgba_hash,
+                    ..
+                } => {
+                    self.last_clipboard_image_hash = Some(rgba_hash);
+                    self.last_clipboard_seen = None;
+                    self.send_clipboard_image(ctx, path, name, size, sha256_hex);
+                }
+            }
         } else if close {
             self.clipboard_modal = None;
         }
@@ -3042,7 +4315,8 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                             RichText::new(&title)
                                 .size(15.0)
                                 .color(TEXT_PRIMARY)
-                                .family(semibold()).strong(),
+                                .family(semibold())
+                                .strong(),
                         );
                         ui.label(RichText::new(&meta).size(11.5).color(TEXT_MUTED));
                     });
@@ -3122,9 +4396,10 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                         RichText::new("Files")
                             .size(17.0)
                             .color(TEXT_PRIMARY)
-                            .family(semibold()).strong(),
+                            .family(semibold())
+                            .strong(),
                     );
-                    ui.add_space(((ui.available_width()-350.)*0.46).max(8.));
+                    ui.add_space(((ui.available_width() - 350.) * 0.46).max(8.));
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         for (sub, label) in [
@@ -3299,6 +4574,9 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                                         );
                                     } else {
                                         for root in self.phone_roots.clone() {
+                                            if self.file_favs_only && !crate::roots::is_favorite_root(&self.db, &root.id) {
+                                                continue;
+                                            }
                                             let selected = self
                                                 .phone_current_root
                                                 .as_ref()
@@ -3312,35 +4590,43 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                                             } else {
                                                 (BG_SURFACE, Stroke::new(1.0_f32, BORDER_SUBTLE), TEXT_PRIMARY)
                                             };
+                                            let is_fav = crate::roots::is_favorite_root(&self.db, &root.id);
+                                            let badge_txt = if root.writable { " · R/W" } else { "" };
+                                            let title_str = format!("{}{}{}", if is_fav { "★ " } else { "" }, root.name, badge_txt);
                                             let text = if selected {
-                                                RichText::new(&root.name)
+                                                RichText::new(title_str)
                                                     .size(13.0)
                                                     .color(color)
                                                     .family(semibold()).strong()
                                             } else {
-                                                RichText::new(&root.name).size(13.0).color(color)
+                                                RichText::new(title_str).size(13.0).color(color)
                                             };
-                                            let btn = egui::Button::new(text)
-                                                .min_size(egui::vec2(ui.available_width(), 34.0))
-                                                .fill(fill)
-                                                .stroke(stroke)
-                                                .corner_radius(CornerRadius::same(8));
-                                            if ui.add(btn).clicked()
-                                                && let Some(peer) = self.peer.clone()
-                                            {
-                                                self.phone_current_root = Some(root.clone());
-                                                self.phone_breadcrumbs.clear();
-                                                self.phone_browse_loading = true;
-                                                self.phone_browse_error.clear();
-                                                net::spawn_list_folder(
-                                                    &self.runtime,
-                                                    peer,
-                                                    self.effective_hint_ip(),
-                                                    root.id.clone(),
-                                                    None,
-                                                    self.events(ctx),
-                                                );
-                                            }
+                                            ui.horizontal(|ui| {
+                                                let btn = egui::Button::new(text)
+                                                    .min_size(egui::vec2((ui.available_width() - 32.0).max(80.0), 34.0))
+                                                    .fill(fill)
+                                                    .stroke(stroke)
+                                                    .corner_radius(CornerRadius::same(8));
+                                                if ui.add(btn).clicked()
+                                                    && let Some(peer) = self.peer.clone()
+                                                {
+                                                    self.phone_current_root = Some(root.clone());
+                                                    self.phone_breadcrumbs.clear();
+                                                    self.phone_browse_loading = true;
+                                                    self.phone_browse_error.clear();
+                                                    net::spawn_list_folder(
+                                                        &self.runtime,
+                                                        peer,
+                                                        self.effective_hint_ip(),
+                                                        root.id.clone(),
+                                                        None,
+                                                        self.events(ctx),
+                                                    );
+                                                }
+                                                if secondary_button(ui, if is_fav { "★" } else { "☆" }).clicked() {
+                                                    let _ = crate::roots::toggle_favorite_root(&self.db, &root.id);
+                                                }
+                                            });
                                             ui.add_space(4.0);
                                         }
                                     }
@@ -3348,14 +4634,23 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                                     ui.separator();
                                     ui.add_space(8.0);
                                     ui.collapsing(format!("PC folders shared with {peer_name}"),|ui|{
-                                        if secondary_button(ui,"Choose a folder · read only").clicked()
+                                        if secondary_button(ui,"+ Share PC folder…").clicked()
                                             && let Some(path)=rfd::FileDialog::new().pick_folder()
                                             && let Err(e)=crate::roots::grant(&self.db,&path){self.error_banner=e.to_string();}
                                         match crate::roots::roots(&self.db){
-                                            Ok(roots)=>for root in roots{
-                                                ui.horizontal(|ui|{
-                                                    ui.label(crate::roots::resolve(&self.db,&root.id,None).map(|p|p.display().to_string()).unwrap_or(root.name));
-                                                    if secondary_button(ui,"Revoke").clicked() && let Err(e)=crate::roots::revoke(&self.db,&root.id){self.error_banner=e.to_string();}
+                                            Ok(roots)=>for mut root in roots{
+                                                ui.vertical(|ui|{
+                                                    ui.label(
+                                                        RichText::new(crate::roots::resolve(&self.db,&root.id,None).map(|p|p.display().to_string()).unwrap_or(root.name.clone()))
+                                                            .size(11.5)
+                                                            .color(TEXT_PRIMARY),
+                                                    );
+                                                    ui.horizontal(|ui|{
+                                                        if ui.checkbox(&mut root.writable, "Writable").changed() {
+                                                            let _ = crate::roots::set_writable(&self.db, &root.id, root.writable);
+                                                        }
+                                                        if secondary_button(ui,"Revoke").clicked() && let Err(e)=crate::roots::revoke(&self.db,&root.id){self.error_banner=e.to_string();}
+                                                    });
                                                 });
                                             }
                                             Err(e)=>self.error_banner=e.to_string()
@@ -3447,24 +4742,278 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                                     }
                                 });
 
-                                ui.add_space(10.0);
+                                if let Some(active) = &self.active_transfer {
+                                    ui.add_space(6.0);
+                                    egui::Frame::new()
+                                        .fill(BLUE_SOFT_BG)
+                                        .stroke(Stroke::new(1.0_f32, BLUE_SOFT_BORDER))
+                                        .corner_radius(CornerRadius::same(8))
+                                        .inner_margin(Margin::symmetric(10, 6))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                let frac = if active.total > 0 {
+                                                    (active.transferred as f32 / active.total as f32).clamp(0.0, 1.0)
+                                                } else {
+                                                    0.0
+                                                };
+                                                let speed = self
+                                                    .active_transfer_started_at
+                                                    .map(|t| t.elapsed().as_secs_f64().max(0.1))
+                                                    .map(|secs| format!("{}/s", format_bytes((active.transferred as f64 / secs) as u64)))
+                                                    .unwrap_or_default();
+                                                ui.label(RichText::new(format!("{} · {} {}", active.label, format_bytes(active.transferred), speed)).size(12.0).color(BLUE_DARK));
+                                                ui.add(egui::ProgressBar::new(frac).desired_width(140.0).show_percentage());
+                                                if secondary_button(ui, "Pause").clicked() || secondary_button(ui, "Cancel").clicked() {
+                                                    active.cancel.store(true, Ordering::Relaxed);
+                                                }
+                                            });
+                                        });
+                                } else if let Some((prid, pentry, pfolder)) = self.paused_pull.clone() {
+                                    ui.add_space(6.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(format!("Paused: {}", pentry.name)).size(12.0).color(AMBER_TEXT));
+                                        if soft_blue_button(ui, "Resume").clicked() && let Some(peer) = self.peer.clone() {
+                                            let (id, cancel) = net::spawn_pull_file(
+                                                &self.runtime,
+                                                peer,
+                                                self.effective_hint_ip(),
+                                                prid,
+                                                pentry.id.clone(),
+                                                pentry.name.clone(),
+                                                pfolder,
+                                                self.root.clone(),
+                                                self.events(ctx),
+                                            );
+                                            self.active_transfer_started_at = Some(Instant::now());
+                                            self.active_transfer = Some(ActiveTransfer {
+                                                id,
+                                                label: format!("Copying {}", pentry.name),
+                                                transferred: 0,
+                                                total: pentry.size,
+                                                cancel,
+                                            });
+                                        }
+                                        if secondary_button(ui, "Discard").clicked() {
+                                            self.paused_pull = None;
+                                        }
+                                    });
+                                }
+
+                                ui.add_space(8.0);
                                 ui.separator();
                                 ui.add_space(6.0);
 
                                 if let Some(listing) = self.phone_listing.clone() {
+                                    let root_writable = root.writable && self.peer_features.as_ref().is_some_and(|f| f.browse_write);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.file_search)
+                                                .hint_text("Search folder…")
+                                                .desired_width(140.0),
+                                        );
+                                        for (flt, lbl) in [
+                                            (FileBrowseFilter::All, "All"),
+                                            (FileBrowseFilter::Folders, "Folders"),
+                                            (FileBrowseFilter::Images, "Images"),
+                                            (FileBrowseFilter::Docs, "Docs"),
+                                            (FileBrowseFilter::Videos, "Videos"),
+                                        ] {
+                                            if filter_pill(ui, self.file_filter == flt, lbl).clicked() {
+                                                self.file_filter = flt;
+                                            }
+                                        }
+                                        for (srt, lbl) in [(FileSort::Name, "Name"), (FileSort::Size, "Size"), (FileSort::Date, "Date")] {
+                                            if filter_pill(ui, self.file_sort == srt, lbl).clicked() {
+                                                if self.file_sort == srt {
+                                                    self.file_sort_desc = !self.file_sort_desc;
+                                                } else {
+                                                    self.file_sort = srt;
+                                                    self.file_sort_desc = false;
+                                                }
+                                            }
+                                        }
+                                        if secondary_button(ui, if self.file_grid { "List" } else { "Grid" }).clicked() {
+                                            self.file_grid = !self.file_grid;
+                                        }
+                                        if filter_pill(ui, self.file_favs_only, "★").clicked() {
+                                            self.file_favs_only = !self.file_favs_only;
+                                        }
+                                        if let (Some(free), Some(total)) = (listing.free_bytes, listing.total_bytes) {
+                                            ui.label(
+                                                RichText::new(format!("{} free / {}", format_bytes(free), format_bytes(total)))
+                                                    .size(11.5)
+                                                    .color(TEXT_MUTED),
+                                            );
+                                        }
+                                    });
+                                    ui.add_space(6.0);
+
+                                    if root_writable {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut self.new_folder_name)
+                                                    .hint_text("New folder name")
+                                                    .desired_width(140.0),
+                                            );
+                                            if secondary_button(ui, "Create folder").clicked()
+                                                && !self.new_folder_name.trim().is_empty()
+                                                && let Some(peer) = self.peer.clone()
+                                            {
+                                                let name = self.new_folder_name.trim().to_string();
+                                                self.new_folder_name.clear();
+                                                let fid = self.phone_breadcrumbs.last().map(|(id, _)| id.clone());
+                                                net::spawn_remote_file_op(
+                                                    &self.runtime,
+                                                    peer,
+                                                    self.effective_hint_ip(),
+                                                    Share::CreateFolder {
+                                                        root_id: root.id.clone(),
+                                                        folder_id: fid.clone(),
+                                                        name,
+                                                    },
+                                                    Some((root.id.clone(), fid)),
+                                                    self.events(ctx),
+                                                );
+                                            }
+                                            if soft_blue_button(ui, "Upload files…").clicked()
+                                                && let Some(picked) = rfd::FileDialog::new().pick_files()
+                                                && let Some(peer) = self.peer.clone()
+                                            {
+                                                let fid = self.phone_breadcrumbs.last().map(|(id, _)| id.clone());
+                                                let files: Vec<(String, PathBuf)> = picked
+                                                    .iter()
+                                                    .filter(|p| p.is_file())
+                                                    .filter_map(|p| {
+                                                        p.file_name().and_then(|n| n.to_str()).map(|n| (n.to_string(), p.clone()))
+                                                    })
+                                                    .collect();
+                                                if !files.is_empty() {
+                                                    let (id, cancel) = net::spawn_upload_to_root(
+                                                        &self.runtime,
+                                                        peer,
+                                                        self.effective_hint_ip(),
+                                                        root.id.clone(),
+                                                        fid,
+                                                        files,
+                                                        self.events(ctx),
+                                                    );
+                                                    self.active_transfer_started_at = Some(Instant::now());
+                                                    self.active_transfer = Some(ActiveTransfer {
+                                                        id,
+                                                        label: "Uploading to phone…".into(),
+                                                        transferred: 0,
+                                                        total: 0,
+                                                        cancel,
+                                                    });
+                                                }
+                                            }
+                                            if let Some((clip_rid, clip_entry)) = self.file_clipboard.clone()
+                                                && clip_rid == root.id
+                                                && soft_blue_button(ui, &format!("Move '{}' here", clip_entry.name)).clicked()
+                                                && let Some(peer) = self.peer.clone()
+                                            {
+                                                let fid = self.phone_breadcrumbs.last().map(|(id, _)| id.clone());
+                                                self.file_clipboard = None;
+                                                net::spawn_remote_file_op(
+                                                    &self.runtime,
+                                                    peer,
+                                                    self.effective_hint_ip(),
+                                                    Share::MoveEntry {
+                                                        root_id: root.id.clone(),
+                                                        entry_id: clip_entry.id,
+                                                        target_folder_id: fid.clone(),
+                                                    },
+                                                    Some((root.id.clone(), fid)),
+                                                    self.events(ctx),
+                                                );
+                                            }
+                                        });
+                                        ui.add_space(6.0);
+                                    }
+
+                                    let mut entries: Vec<_> = listing
+                                        .entries
+                                        .into_iter()
+                                        .filter(|e| {
+                                            if !self.file_search.trim().is_empty()
+                                                && !e.name.to_ascii_lowercase().contains(&self.file_search.trim().to_ascii_lowercase())
+                                            {
+                                                return false;
+                                            }
+                                            let ext = Path::new(&e.name).extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+                                            match self.file_filter {
+                                                FileBrowseFilter::All => true,
+                                                FileBrowseFilter::Folders => e.is_dir,
+                                                FileBrowseFilter::Images => !e.is_dir && matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "heic" | "bmp"),
+                                                FileBrowseFilter::Docs => !e.is_dir && matches!(ext.as_str(), "pdf" | "doc" | "docx" | "txt" | "md" | "xlsx" | "pptx" | "csv"),
+                                                FileBrowseFilter::Videos => !e.is_dir && matches!(ext.as_str(), "mp4" | "mkv" | "mov" | "webm" | "avi"),
+                                            }
+                                        })
+                                        .collect();
+
+                                    entries.sort_by(|a, b| {
+                                        let cmp = b.is_dir.cmp(&a.is_dir).then_with(|| match self.file_sort {
+                                            FileSort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                                            FileSort::Size => a.size.cmp(&b.size),
+                                            FileSort::Date => a.modified_ms.unwrap_or(0).cmp(&b.modified_ms.unwrap_or(0)),
+                                        });
+                                        if self.file_sort_desc { cmp.reverse() } else { cmp }
+                                    });
+
+                                    if !self.selected_file_ids.is_empty() {
+                                        let sel_entries: Vec<_> = entries.iter().filter(|e| self.selected_file_ids.contains(&e.id)).cloned().collect();
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(RichText::new(format!("{} selected", sel_entries.len())).size(12.0).color(BLUE_DARK));
+                                            if secondary_button(ui, "Clear").clicked() {
+                                                self.selected_file_ids.clear();
+                                            }
+                                            if root_writable && secondary_button(ui, "Delete selected…").clicked() && !sel_entries.is_empty() {
+                                                self.delete_entry_modal = Some((root.id.clone(), sel_entries.clone()));
+                                            }
+                                            if let Some(first_file) = sel_entries.iter().find(|e| !e.is_dir)
+                                                && soft_blue_button(ui, "Copy selected to PC").clicked()
+                                                && let Some(peer) = self.peer.clone()
+                                            {
+                                                let (id, cancel) = net::spawn_pull_file(
+                                                    &self.runtime,
+                                                    peer,
+                                                    self.effective_hint_ip(),
+                                                    root.id.clone(),
+                                                    first_file.id.clone(),
+                                                    first_file.name.clone(),
+                                                    None,
+                                                    self.root.clone(),
+                                                    self.events(ctx),
+                                                );
+                                                self.paused_pull = Some((root.id.clone(), first_file.clone(), None));
+                                                self.active_transfer_started_at = Some(Instant::now());
+                                                self.active_transfer = Some(ActiveTransfer {
+                                                    id,
+                                                    label: format!("Copying {}", first_file.name),
+                                                    transferred: 0,
+                                                    total: first_file.size,
+                                                    cancel,
+                                                });
+                                            }
+                                        });
+                                        ui.add_space(6.0);
+                                    }
+
                                     egui::ScrollArea::vertical()
                                         .id_salt("phone_listing_scroll")
                                         .auto_shrink([false, false])
                                         .show(ui, |ui| {
-                                            if listing.entries.is_empty() {
+                                            if entries.is_empty() {
                                                 ui.label(
-                                                    RichText::new("This folder is empty.")
+                                                    RichText::new("No matching files in this folder.")
                                                         .size(13.0)
                                                         .color(TEXT_MUTED),
                                                 );
                                                 return;
                                             }
-                                            for entry in listing.entries {
+                                            for entry in entries {
                                                 egui::Frame::new()
                                                     .fill(BG_WORKSPACE)
                                                     .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
@@ -3474,6 +5023,14 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                                                         ui.set_width(ui.available_width());
                                                         ui.horizontal(|ui| {
                                                             ui.spacing_mut().item_spacing.x = 8.0;
+                                                            let mut checked = self.selected_file_ids.contains(&entry.id);
+                                                            if ui.checkbox(&mut checked, "").changed() {
+                                                                if checked {
+                                                                    self.selected_file_ids.insert(entry.id.clone());
+                                                                } else {
+                                                                    self.selected_file_ids.remove(&entry.id);
+                                                                }
+                                                            }
                                                             if entry.is_dir {
                                                                 pill_badge(
                                                                     ui,
@@ -3486,7 +5043,7 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                                                             } else {
                                                                 pill_badge(
                                                                     ui,
-                                                                    "File",
+                                                                    file_type_tag(&entry.name, "file"),
                                                                     BG_PILL,
                                                                     BORDER_SUBTLE,
                                                                     TEXT_MUTED,
@@ -3514,6 +5071,20 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                                                                     egui::Align::Center,
                                                                 ),
                                                                 |ui| {
+                                                                    if root_writable {
+                                                                        if secondary_button(ui, "Delete").clicked() {
+                                                                            self.delete_entry_modal = Some((root.id.clone(), vec![entry.clone()]));
+                                                                        }
+                                                                        if secondary_button(ui, "Rename").clicked() {
+                                                                            self.rename_entry_modal = Some((root.id.clone(), entry.clone(), entry.name.clone()));
+                                                                        }
+                                                                        if secondary_button(ui, "Move").clicked() {
+                                                                            self.file_clipboard = Some((root.id.clone(), entry.clone()));
+                                                                        }
+                                                                    }
+                                                                    if secondary_button(ui, "Info").clicked() {
+                                                                        self.props_entry_modal = Some(entry.clone());
+                                                                    }
                                                                     if entry.is_dir {
                                                                         if secondary_button(
                                                                             ui, "Open",
@@ -3570,13 +5141,15 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                                                                                     entry
                                                                                         .name
                                                                                         .clone(),
-                                                                                    Some(folder),
+                                                                                    Some(folder.clone()),
                                                                                     self.root
                                                                                         .clone(),
                                                                                     self.events(
                                                                                         ctx,
                                                                                     ),
                                                                                 );
+                                                                            self.paused_pull = Some((root.id.clone(), entry.clone(), Some(folder)));
+                                                                            self.active_transfer_started_at = Some(Instant::now());
                                                                             self.active_transfer =
                                                                                 Some(ActiveTransfer {
                                                                                     id,
@@ -3617,6 +5190,8 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                                                                                         ctx,
                                                                                     ),
                                                                                 );
+                                                                            self.paused_pull = Some((root.id.clone(), entry.clone(), None));
+                                                                            self.active_transfer_started_at = Some(Instant::now());
                                                                             self.active_transfer =
                                                                                 Some(ActiveTransfer {
                                                                                     id,
@@ -3693,14 +5268,14 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.label(
-                                    RichText::new("Back up a granted phone folder")
+                                    RichText::new("Incremental folder & camera sync")
                                         .size(13.5)
                                         .color(BLUE_DARK)
                                         .family(semibold()).strong(),
                                 );
                                 ui.add_space(2.0);
                                 ui.label(
-                                    RichText::new("Use Phone -> PC and Keep both to run an incremental backup. Other modes save preferences only. Existing copies are kept.")
+                                    RichText::new("Run Phone -> PC, PC -> Phone, or Two-way sync. Keep both preserves conflicting files by default and archives replaced copies into .nexrelay-versions/.")
                                         .size(12.0)
                                         .color(TEXT_PRIMARY),
                                 );
@@ -3709,12 +5284,31 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                         ui.add_space(12.0);
                         card_frame().show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(
-                                RichText::new("Pair a PC folder with a phone folder")
-                                    .size(14.5)
-                                    .color(TEXT_PRIMARY)
-                                    .family(semibold()).strong(),
-                            );
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Pair a PC folder with a phone folder")
+                                        .size(14.5)
+                                        .color(TEXT_PRIMARY)
+                                        .family(semibold()).strong(),
+                                );
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if soft_blue_button(ui, "Camera & Screenshots preset").clicked() {
+                                        let dest = crate::backup::default_backup_folder();
+                                        let _ = std::fs::create_dir_all(&dest);
+                                        self.sync_pc_folder_input = dest.to_string_lossy().into_owned();
+                                        if let Some(pos) = self.phone_roots.iter().position(|r| {
+                                            let l = r.name.to_ascii_lowercase();
+                                            l.contains("camera") || l.contains("dcim") || l.contains("screenshot")
+                                        }) {
+                                            self.sync_phone_folder_idx = pos;
+                                        } else {
+                                            self.sync_phone_manual_name = "DCIM/Camera".into();
+                                        }
+                                        self.sync_direction_idx = 1; // Phone -> PC
+                                        self.sync_conflict_idx = 3; // Keep both
+                                    }
+                                });
+                            });
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new("PC folder:").size(12.5).color(TEXT_MUTED));
@@ -3791,6 +5385,34 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                                         }
                                     });
                             });
+                            ui.add_space(6.0);
+                            let nets = ["Any local network", "Direct Hotspot / Ethernet only"];
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("Exclude:").size(12.5).color(TEXT_MUTED));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.sync_exclusions_input)
+                                        .hint_text("*.tmp,*.part,Thumbs.db")
+                                        .desired_width(210.0),
+                                );
+                                ui.label(RichText::new("Limit MB (0=unlim):").size(12.5).color(TEXT_MUTED));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.sync_max_mb_input)
+                                        .desired_width(60.0),
+                                );
+                                ui.label(RichText::new("Network:").size(12.5).color(TEXT_MUTED));
+                                egui::ComboBox::from_id_salt("sync_net_pref")
+                                    .selected_text(nets[self.sync_network_idx])
+                                    .show_ui(ui, |ui| {
+                                        for (i, n) in nets.iter().enumerate() {
+                                            ui.selectable_value(&mut self.sync_network_idx, i, *n);
+                                        }
+                                    });
+                            });
+                            ui.add_space(4.0);
+                            ui.checkbox(
+                                &mut self.sync_safe_delete,
+                                "Safe delete: move files removed on phone into .nexrelay-versions/.trash instead of keeping deleted copies",
+                            );
                             ui.add_space(10.0);
                             if primary_button(ui, true, "Save sync pair").clicked() {
                                 let pc_path = self.sync_pc_folder_input.trim().to_string();
@@ -3802,16 +5424,22 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                                     let manual = self.sync_phone_manual_name.trim().to_string();
                                     (manual.clone(), manual)
                                 };
+                                let max_mb = self.sync_max_mb_input.trim().parse::<i64>().unwrap_or(0).max(0);
+                                let net_pref = if self.sync_network_idx == 1 { "direct" } else { "any" };
                                 if pc_path.is_empty() || rname.is_empty() {
                                     self.error_banner =
                                         "Choose both a PC folder and a phone folder.".into();
-                                } else if let Err(e) = storage::insert_sync_pair(
+                                } else if let Err(e) = storage::insert_sync_pair_with_options(
                                     &self.db,
                                     &pc_path,
                                     &rid,
                                     &rname,
                                     dirs[self.sync_direction_idx],
                                     policies[self.sync_conflict_idx],
+                                    self.sync_exclusions_input.trim(),
+                                    max_mb,
+                                    net_pref,
+                                    self.sync_safe_delete,
                                 ) {
                                     self.error_banner = e.to_string();
                                 } else {
@@ -3894,26 +5522,42 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                                 ui.add_space(4.0);
                                 ui.label(
                                     RichText::new(format!(
-                                        "PC folder scan: {} files ({}) · Status: {} · Conflict rule: {}",
+                                        "PC folder scan: {} files ({}) · Net: {} · Conflicts: {}{}",
                                         stats.files,
                                         format_bytes(stats.bytes),
-                                        if pair.paused {
-                                            "Paused"
-                                        } else {
-                                            "Manual"
-                                        },
-                                        pair.conflict_policy
+                                        if pair.network_pref == "direct" { "Direct only" } else { "Any LAN" },
+                                        pair.conflict_policy,
+                                        if pair.safe_delete { " · Safe trash on" } else { "" }
                                     ))
                                     .size(12.0)
                                     .color(TEXT_MUTED),
                                 );
                                 ui.add_space(8.0);
-                                ui.horizontal(|ui| {
-                                    if pair.direction=="Phone -> PC" && pair.conflict_policy=="Keep both" && let Some(peer)=self.peer.clone(){
-                                        let ready=self.last_seen.is_some_and(|t|t.elapsed()<Duration::from_secs(45)) && self.backup.is_none() && !pair.paused;
-                                        if primary_button(ui,ready,"Back up now").clicked(){
-                                            self.backup_status="Reading granted folder…".into();
-                                            self.backup=Some((pair.id,crate::backup::start(&self.runtime,peer,self.effective_hint_ip(),self.root.clone(),pair.clone(),self.events(ui.ctx()))));
+                                ui.horizontal_wrapped(|ui| {
+                                    if let Some(peer) = self.peer.clone() {
+                                        let ready = self.last_seen.is_some_and(|t| t.elapsed() < Duration::from_secs(45))
+                                            && self.backup.is_none()
+                                            && !pair.paused;
+                                        if primary_button(ui, ready, "Sync now").clicked() {
+                                            self.backup_status = "Syncing folder pair…".into();
+                                            self.backup = Some((
+                                                pair.id,
+                                                crate::backup::start(
+                                                    &self.runtime,
+                                                    peer,
+                                                    self.effective_hint_ip(),
+                                                    self.root.clone(),
+                                                    pair.clone(),
+                                                    self.events(ui.ctx()),
+                                                ),
+                                            ));
+                                        }
+                                    }
+                                    if secondary_button(ui, "Versions").clicked() {
+                                        let pc = PathBuf::from(&pair.pc_folder);
+                                        match crate::backup::list_versions(&pc) {
+                                            Ok(list) => self.versions_modal = Some((pc, list)),
+                                            Err(e) => self.error_banner = e.to_string(),
                                         }
                                     }
                                     let toggle_label = if pair.paused {
@@ -3977,7 +5621,7 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                             );
                             ui.add_space(2.0);
                             ui.label(
-                                RichText::new("Send a download link to your phone or open links received from your phone in your browser. No file bytes are downloaded automatically.")
+                                RichText::new("Send a download link to your phone or run Windows HTTPS downloads with Range, ETag, and SHA-256 checkpoint resume.")
                                     .size(12.0)
                                     .color(TEXT_MUTED),
                             );
@@ -4075,14 +5719,173 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                                 ui.add_space(2.0);
                                 ui.label(
                                     RichText::new(format!(
-                                        "{dir_label}{total_str} · {}",
+                                        "{dir_label}{total_str}{} · Status: {} · {}",
+                                        if dl.resumable { " · Resumable" } else { "" },
+                                        dl.status,
                                         dl.created_at
                                     ))
                                     .size(11.5)
                                     .color(TEXT_MUTED),
                                 );
+                                let dl_dir = crate::download_manager::download_dir(&self.root, dl.id);
+                                if let Some((part_path, p_bytes, p_total, p_name)) =
+                                    crate::download_manager::verified_partial_file(&dl_dir)
+                                {
+                                    let frac = if p_total > 0 {
+                                        (p_bytes as f32 / p_total as f32).clamp(0.0, 1.0)
+                                    } else {
+                                        0.0
+                                    };
+                                    ui.add_space(4.0);
+                                    ui.add(
+                                        egui::ProgressBar::new(frac)
+                                            .desired_width(260.0)
+                                            .text(format!(
+                                                "Verified partial: {} / {}",
+                                                format_bytes(p_bytes),
+                                                format_bytes(p_total)
+                                            )),
+                                    );
+                                    if dl.status == "Restart required" {
+                                        ui.label(
+                                            RichText::new("Resource changed or Range ignored on server. Use Restart cleanly.")
+                                                .size(11.5)
+                                                .color(RED_TEXT),
+                                        );
+                                    }
+                                    let _ = (&part_path, &p_name);
+                                } else if let Some((_path, sha, total)) =
+                                    crate::download_manager::completed_file(&dl_dir)
+                                {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Verified complete ({}) · SHA-256 {}",
+                                            format_bytes(total),
+                                            &sha[..12.min(sha.len())]
+                                        ))
+                                        .size(11.5)
+                                        .color(EMERALD_TEXT),
+                                    );
+                                }
                                 ui.add_space(8.0);
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    if dl.url.to_ascii_lowercase().starts_with("https://") {
+                                        if let Some((completed_path, _, _)) =
+                                            crate::download_manager::completed_file(&dl_dir)
+                                        {
+                                            if primary_button(ui, true, "Open file").clicked()
+                                                && let Err(e) = storage::open_local_file(&completed_path)
+                                            {
+                                                self.error_banner = e.to_string();
+                                            }
+                                            if secondary_button(ui, "Show in folder").clicked()
+                                                && let Err(e) = storage::reveal_local_file(&completed_path)
+                                            {
+                                                self.error_banner = e.to_string();
+                                            }
+                                            if secondary_button(ui, "Restart cleanly").clicked() {
+                                                let pause = net::spawn_managed_download(
+                                                    &self.runtime,
+                                                    dl.id,
+                                                    dl.url.clone(),
+                                                    dl.filename.clone(),
+                                                    true,
+                                                    self.root.clone(),
+                                                    self.events(ctx),
+                                                );
+                                                self.active_downloads.insert(dl.id, pause);
+                                            }
+                                        } else if let Some(pause_flag) = self.active_downloads.get(&dl.id) {
+                                            if secondary_button(ui, "Pause").clicked() {
+                                                pause_flag.store(true, Ordering::Relaxed);
+                                            }
+                                        } else if let Some((part_path, p_bytes, p_total, p_name)) =
+                                            crate::download_manager::verified_partial_file(&dl_dir)
+                                        {
+                                            if dl.status != "Restart required"
+                                                && primary_button(
+                                                    ui,
+                                                    true,
+                                                    &format!("Resume ({})", format_bytes(p_bytes)),
+                                                )
+                                                .clicked()
+                                            {
+                                                let pause = net::spawn_managed_download(
+                                                    &self.runtime,
+                                                    dl.id,
+                                                    dl.url.clone(),
+                                                    dl.filename.clone(),
+                                                    false,
+                                                    self.root.clone(),
+                                                    self.events(ctx),
+                                                );
+                                                self.active_downloads.insert(dl.id, pause);
+                                            }
+                                            if secondary_button(ui, "Restart cleanly").clicked() {
+                                                let pause = net::spawn_managed_download(
+                                                    &self.runtime,
+                                                    dl.id,
+                                                    dl.url.clone(),
+                                                    dl.filename.clone(),
+                                                    true,
+                                                    self.root.clone(),
+                                                    self.events(ctx),
+                                                );
+                                                self.active_downloads.insert(dl.id, pause);
+                                            }
+                                            if self.peer.is_some()
+                                                && soft_blue_button(ui, "Send partial to phone").clicked()
+                                            {
+                                                let part_name = format!("{p_name}.part");
+                                                let part_len = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(p_bytes);
+                                                if let Some(peer) = self.peer.clone() {
+                                                    let iid = storage::insert_inbox_item(
+                                                        &self.db,
+                                                        &part_name,
+                                                        &peer.name,
+                                                        Some(&part_path),
+                                                        "file",
+                                                        "sent",
+                                                        Some(part_len as i64),
+                                                        "sending",
+                                                    )
+                                                    .ok();
+                                                    if let Some(id_val) = iid {
+                                                        net::spawn_send_files(
+                                                            &self.runtime,
+                                                            peer,
+                                                            self.effective_hint_ip(),
+                                                            vec![(id_val, part_name, part_path)],
+                                                            self.root.clone(),
+                                                            self.events(ctx),
+                                                        );
+                                                    }
+                                                }
+                                                self.send_share_item(
+                                                    ctx,
+                                                    Share::DownloadHandoff {
+                                                        url: dl.url.clone(),
+                                                        filename: Some(p_name),
+                                                        bytes_done: p_bytes,
+                                                        total_bytes: Some(p_total),
+                                                        resumable: true,
+                                                    },
+                                                    None,
+                                                );
+                                            }
+                                        } else if primary_button(ui, true, "Download on PC").clicked() {
+                                            let pause = net::spawn_managed_download(
+                                                &self.runtime,
+                                                dl.id,
+                                                dl.url.clone(),
+                                                dl.filename.clone(),
+                                                false,
+                                                self.root.clone(),
+                                                self.events(ctx),
+                                            );
+                                            self.active_downloads.insert(dl.id, pause);
+                                        }
+                                    }
                                     if soft_blue_button(ui, "Open in browser").clicked()
                                         && let Err(e) = storage::open_validated_url(&dl.url)
                                     {
@@ -4120,22 +5923,21 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                     RichText::new("Devices")
                         .size(17.0)
                         .color(TEXT_PRIMARY)
-                        .family(semibold()).strong(),
+                        .family(semibold())
+                        .strong(),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    {
-                        let label = if self.adding_device {
-                            "Close Add device"
+                    let label = if self.adding_device {
+                        "Close Add device"
+                    } else {
+                        "Add device"
+                    };
+                    if primary_button(ui, true, label).clicked() {
+                        self.adding_device = !self.adding_device;
+                        if !self.adding_device {
+                            self.stop_pairing();
                         } else {
-                            "Add device"
-                        };
-                        if primary_button(ui, true, label).clicked() {
-                            self.adding_device = !self.adding_device;
-                            if !self.adding_device {
-                                self.stop_pairing();
-                            } else {
-                                self.local_ifaces = net::local_interfaces();
-                            }
+                            self.local_ifaces = net::local_interfaces();
                         }
                     }
                 });
@@ -4305,6 +6107,8 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                                             self.last_clipboard_seen = arboard::Clipboard::new()
                                                 .ok()
                                                 .and_then(|mut c| c.get_text().ok());
+                                            self.last_clipboard_image_hash =
+                                                Self::current_clipboard_image_hash();
                                         }
                                     }
                                     if soft_blue_button(ui, "Send clipboard").clicked() {
@@ -4470,6 +6274,54 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                                                 }
                                             }
                                         });
+                                        ui.add_space(10.0);
+                                        ui.label(
+                                            RichText::new("Desktop startup & tray")
+                                                .size(12.0)
+                                                .color(TEXT_PRIMARY)
+                                                .family(semibold()).strong(),
+                                        );
+                                        if ui
+                                            .checkbox(
+                                                &mut self.start_with_windows,
+                                                "Start NexRelay when signing in to Windows",
+                                            )
+                                            .changed()
+                                            && let Err(e) = crate::system::set_startup_enabled(
+                                                self.start_with_windows,
+                                            )
+                                        {
+                                            self.start_with_windows =
+                                                crate::system::is_startup_enabled();
+                                            self.error_banner = e.to_string();
+                                        }
+                                        if ui
+                                            .checkbox(
+                                                &mut self.minimize_to_tray,
+                                                "Minimize to system tray when closing window",
+                                            )
+                                            .changed()
+                                        {
+                                            let _ = storage::set_setting(
+                                                &self.db,
+                                                "minimize_to_tray",
+                                                if self.minimize_to_tray { "true" } else { "false" },
+                                            );
+                                        }
+                                        ui.add_space(8.0);
+                                        ui.label(
+                                            RichText::new("Modular future transports (extension points — not active):")
+                                                .size(12.0)
+                                                .color(TEXT_PRIMARY)
+                                                .family(semibold()).strong(),
+                                        );
+                                        for desc in nexrelay_transfer::transports::registered_future_transports() {
+                                            ui.label(
+                                                RichText::new(format!("• {} — {}", desc.name, desc.note))
+                                                    .size(11.5)
+                                                    .color(TEXT_MUTED),
+                                            );
+                                        }
                                     });
                             }
 
@@ -4551,9 +6403,34 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                                                             if secondary_button(ui,if entry.pinned{"Unpin"}else{"Pin"}).clicked(){
                                                                 match storage::change_clipboard(&self.db,Some(entry.id)){Ok(v)=>self.clipboard_entries=v,Err(e)=>self.error_banner=e.to_string()}
                                                             }
-                                                            if secondary_button(ui, "Copy")
-                                                                .clicked()
-                                                            {
+                                                            if let Some(ref img_path) = entry.file_path {
+                                                                let p = PathBuf::from(img_path);
+                                                                if secondary_button(ui, "Open").clicked()
+                                                                    && let Err(e) = storage::open_local_file(&p)
+                                                                {
+                                                                    self.error_banner = e.to_string();
+                                                                }
+                                                                if secondary_button(ui, "Copy image").clicked()
+                                                                    && let Ok(img) = image::open(&p)
+                                                                {
+                                                                        let rgba = img.into_rgba8();
+                                                                        let hash = nexrelay_transfer::sha256_image_rgba(
+                                                                            rgba.width(),
+                                                                            rgba.height(),
+                                                                            rgba.as_raw(),
+                                                                        );
+                                                                        self.last_clipboard_image_hash = Some(hash);
+                                                                        self.last_clipboard_seen = None;
+                                                                        if let Ok(mut cb) = arboard::Clipboard::new() {
+                                                                            let _ = cb.set_image(arboard::ImageData {
+                                                                                width: rgba.width() as usize,
+                                                                                height: rgba.height() as usize,
+                                                                                bytes: std::borrow::Cow::Borrowed(rgba.as_raw()),
+                                                                            });
+                                                                        }
+                                                                    self.copy_feedback = Some((target.clone(), Instant::now()));
+                                                                }
+                                                            } else if secondary_button(ui, "Copy").clicked() {
                                                                 self.copy_text_with_feedback(
                                                                     ctx,
                                                                     entry.text.clone(),
@@ -4571,12 +6448,26 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                                                             if soft_blue_button(ui, "Send again")
                                                                 .clicked()
                                                             {
-                                                                let text = entry.text.clone();
-                                                                self.send_share_item(
-                                                                    ctx,
-                                                                    Share::Clipboard { text },
-                                                                    None,
-                                                                );
+                                                                if let Some(ref img_path) = entry.file_path {
+                                                                    let p = PathBuf::from(img_path);
+                                                                    if let Ok(sha) = nexrelay_transfer::sha256_file_hex(&p)
+                                                                        && let Ok(meta) = std::fs::metadata(&p)
+                                                                    {
+                                                                        let name = p
+                                                                            .file_name()
+                                                                            .and_then(|s| s.to_str())
+                                                                            .unwrap_or("Clipboard.png")
+                                                                            .to_string();
+                                                                        self.send_clipboard_image(ctx, p, name, meta.len(), sha);
+                                                                    }
+                                                                } else {
+                                                                    let text = entry.text.clone();
+                                                                    self.send_share_item(
+                                                                        ctx,
+                                                                        Share::Clipboard { text },
+                                                                        None,
+                                                                    );
+                                                                }
                                                             }
                                                         });
                                                     });
@@ -4615,6 +6506,9 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                                     dirty = true;
                                 }
                                 if ui.checkbox(&mut self.peer_permissions.allow_remote_control, "Allow interactive remote control sessions (requires host approval)").changed() {
+                                    if !self.peer_permissions.allow_remote_control {
+                                        crate::device::revoke_session();
+                                    }
                                     dirty = true;
                                 }
                                 if dirty && let Err(e) = storage::write_peer_permissions(&self.db, &self.peer_permissions) {
@@ -4623,12 +6517,13 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                             });
                             ui.add_space(12.0);
                             card_frame().show(ui,|ui|{
-                                use nexrelay_protocol::Action;
+                                use nexrelay_protocol::{Action, ControlCommand};
                                 ui.strong("Phone controls");
                                 ui.label("Keep NexRelay open on your phone to approve each action.");
                                 let caps = self.peer_features.as_ref();
                                 let media_ok = is_online && caps.is_none_or(|f| f.media);
                                 let status_ok = is_online && caps.is_none_or(|f| f.phone_status);
+                                let remote_ok = is_online && caps.is_some_and(|f| f.remote_control);
                                 ui.horizontal_wrapped(|ui|{
                                     for (name,action,allowed) in [
                                         ("Play / pause",Action::PlayPause,media_ok),
@@ -4646,7 +6541,178 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
                                         }
                                     }
                                 });
+                                ui.add_space(8.0);
+                                ui.separator();
+                                ui.add_space(6.0);
+                                ui.strong("Interactive phone remote & mirroring");
+                                ui.label(
+                                    RichText::new("Android requires explicit permission per session and restricts silent OS-wide pointer injection or background screen capture outside approved UI/Accessibility/MediaProjection APIs.")
+                                        .size(11.5)
+                                        .color(TEXT_MUTED),
+                                );
+                                ui.add_space(4.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    if self.remote_client_session_id.is_none() {
+                                        if primary_button(ui, remote_ok, "Start phone session").clicked() {
+                                            self.device_response = "Waiting for phone approval…".into();
+                                            crate::device::request_start_remote_session(
+                                                &self.runtime,
+                                                peer.clone(),
+                                                self.effective_hint_ip(),
+                                                self.events(ctx),
+                                            );
+                                        }
+                                    } else if let Some(sid) = self.remote_client_session_id.clone() {
+                                        if secondary_button(ui, "Stop phone session").clicked() {
+                                            self.remote_client_session_id = None;
+                                            self.remote_screen_tex = None;
+                                            crate::device::request_end_remote_session(
+                                                &self.runtime,
+                                                peer.clone(),
+                                                self.effective_hint_ip(),
+                                                sid.clone(),
+                                                self.events(ctx),
+                                            );
+                                        }
+                                        if soft_blue_button(ui, "Refresh screen preview").clicked() {
+                                            crate::device::request_screen_preview(
+                                                &self.runtime,
+                                                peer.clone(),
+                                                self.effective_hint_ip(),
+                                                sid.clone(),
+                                                self.events(ctx),
+                                            );
+                                        }
+                                        for (label, cmd) in [
+                                            ("Back", ControlCommand::Gesture { name: "back".into() }),
+                                            ("Home", ControlCommand::Gesture { name: "home".into() }),
+                                            ("Recents", ControlCommand::Gesture { name: "recents".into() }),
+                                            ("Scroll ↑", ControlCommand::Scroll { dx: 0, dy: -240 }),
+                                            ("Scroll ↓", ControlCommand::Scroll { dx: 0, dy: 240 }),
+                                            ("Tap", ControlCommand::PointerTap { button: 0 }),
+                                            ("Open Browser", ControlCommand::LaunchApp { app_id: "browser".into() }),
+                                            ("Open Settings", ControlCommand::LaunchApp { app_id: "settings".into() }),
+                                            ("Open Files", ControlCommand::LaunchApp { app_id: "files".into() }),
+                                            ("Open Camera", ControlCommand::LaunchApp { app_id: "camera".into() }),
+                                        ] {
+                                            if secondary_button(ui, label).clicked() {
+                                                crate::device::request_control_command(
+                                                    &self.runtime,
+                                                    peer.clone(),
+                                                    self.effective_hint_ip(),
+                                                    sid.clone(),
+                                                    cmd,
+                                                    self.events(ctx),
+                                                );
+                                            }
+                                        }
+                                    }
+                                });
+                                if let Some(sid) = self.remote_client_session_id.clone() {
+                                    ui.add_space(6.0);
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.remote_text_input)
+                                                .hint_text("Type text to send to phone composer / screen")
+                                                .desired_width(240.0),
+                                        );
+                                        if primary_button(ui, !self.remote_text_input.is_empty(), "Send text").clicked() {
+                                            let text = std::mem::take(&mut self.remote_text_input);
+                                            crate::device::request_control_command(
+                                                &self.runtime,
+                                                peer.clone(),
+                                                self.effective_hint_ip(),
+                                                sid.clone(),
+                                                ControlCommand::TypeText { text },
+                                                self.events(ctx),
+                                            );
+                                        }
+                                    });
+                                    if let Some(tex) = &self.remote_screen_tex {
+                                        ui.add_space(8.0);
+                                        let sized = egui::load::SizedTexture::new(tex.id(), tex.size_vec2());
+                                        ui.add(egui::Image::new(sized).max_size(egui::vec2(260.0, 420.0)).maintain_aspect_ratio(true));
+                                    }
+                                }
                                 if !self.device_response.is_empty(){ui.label(&self.device_response);}
+                            });
+
+                            ui.add_space(12.0);
+                            card_frame().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                let phone_int_ok = is_online && self.peer_features.as_ref().is_some_and(|f| f.phone_status || f.notifications);
+                                ui.horizontal(|ui| {
+                                    ui.strong("Phone integration (telemetry, masked notifications, DND, calls)");
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if soft_blue_button(ui, "Refresh summary").clicked() && phone_int_ok {
+                                            net::spawn_phone_summary(&self.runtime, peer.clone(), self.effective_hint_ip(), self.events(ctx));
+                                        }
+                                    });
+                                });
+                                ui.label(
+                                    RichText::new("Sensitive notification content is masked by default. OTPs are blocked completely from logging, storage, or temporary previews.")
+                                        .size(11.5)
+                                        .color(TEXT_MUTED),
+                                );
+                                if let Some((eid, _, ts)) = &self.ephemeral_preview
+                                    && ts.elapsed() > Duration::from_secs(15)
+                                {
+                                    let _ = eid;
+                                    self.ephemeral_preview = None;
+                                }
+                                if let Some(summary) = self.phone_summary.clone() {
+                                    let t = &summary.telemetry;
+                                    ui.add_space(4.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "Battery {}% ({}) · {} · Storage {} free / {} · Call: {}",
+                                                t.battery_percent,
+                                                if t.charging { "charging" } else { "battery" },
+                                                t.network_label,
+                                                format_bytes(t.storage_free_bytes),
+                                                format_bytes(t.storage_total_bytes),
+                                                summary.active_call_state.as_deref().unwrap_or("Unavailable"),
+                                            ))
+                                            .size(12.0)
+                                            .color(TEXT_PRIMARY),
+                                        );
+                                        if is_online && secondary_button(ui, if t.dnd_enabled { "DND: On (Turn off)" } else { "DND: Off (Turn on)" }).clicked() {
+                                            net::spawn_phone_set_dnd(&self.runtime, peer.clone(), self.effective_hint_ip(), !t.dnd_enabled, self.events(ctx));
+                                        }
+                                    });
+                                    if !summary.restrictions.is_empty() {
+                                        ui.label(RichText::new(&summary.restrictions).size(11.5).color(AMBER_TEXT));
+                                    }
+                                    if !summary.notifications.is_empty() {
+                                        ui.add_space(6.0);
+                                        ui.label(RichText::new("Notifications:").size(12.5).family(semibold()).strong());
+                                        for n in summary.notifications.iter().take(8) {
+                                            ui.horizontal_wrapped(|ui| {
+                                                let shown = if let Some((eid, preview, _)) = &self.ephemeral_preview
+                                                    && eid == &n.id
+                                                {
+                                                    preview.as_str()
+                                                } else {
+                                                    n.masked_preview.as_str()
+                                                };
+                                                ui.label(RichText::new(format!("[{}] {}: {}", n.app_name, n.title, shown)).size(12.0));
+                                                if n.is_sensitive && is_online && secondary_button(ui, "Request preview").clicked() {
+                                                    net::spawn_request_sensitive_preview(&self.runtime, peer.clone(), self.effective_hint_ip(), n.id.clone(), self.events(ctx));
+                                                }
+                                            });
+                                        }
+                                    }
+                                    if !summary.recent_calls.is_empty() {
+                                        ui.add_space(4.0);
+                                        ui.label(RichText::new(format!("Recent calls: {}", summary.recent_calls.iter().take(5).map(|c| format!("{} ({})", if c.name.is_empty() { &c.number } else { &c.name }, c.kind)).collect::<Vec<_>>().join(", "))).size(11.5).color(TEXT_MUTED));
+                                    }
+                                    if !summary.contacts.is_empty() {
+                                        ui.label(RichText::new(format!("Contacts loaded: {}", summary.contacts.len())).size(11.5).color(TEXT_MUTED));
+                                    }
+                                } else if !phone_int_ok && is_online {
+                                    ui.label(RichText::new("Enable phone status or notifications permission on your phone under Devices to view telemetry and masked alerts.").size(12.0).color(TEXT_MUTED));
+                                }
                             });
                         }
                     });
@@ -4838,43 +6904,108 @@ ui.painter().text(drop_rect.center(),egui::Align2::CENTER_CENTER,"Drop files her
 mod layout_tests {
     use super::*;
     #[test]
-    fn desktop_layout_and_draft_at_multiple_sizes()->Result<()>{
-        let dir=tempfile::tempdir()?;
-        let peer=Identity::create("My Nord".into())?.peer;
-        let mut app=NexRelayApp::from_profile(Arc::new(Runtime::new()?),dir.path().to_owned(),Some(peer.clone()),vec![peer],None)?;
-        let ctx=egui::Context::default();
+    fn desktop_layout_and_draft_at_multiple_sizes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let peer = Identity::create("My Nord".into())?.peer;
+        let mut app = NexRelayApp::from_profile(
+            Arc::new(Runtime::new()?),
+            dir.path().to_owned(),
+            Some(peer.clone()),
+            vec![peer],
+            None,
+        )?;
+        let ctx = egui::Context::default();
         configure_ui(&ctx);
-        app.compose_text="Here’s the latest project brief.".to_string();
-        let pdf=dir.path().join("Project_Brief_v2.pdf");
+        app.compose_text = "Here’s the latest project brief.".to_string();
+        let pdf = dir.path().join("Project_Brief_v2.pdf");
         std::fs::File::create(&pdf)?.set_len(2400000)?;
-        for (width,height,scale) in [(1280.,800.,1.),(740.,500.,1.25),(1050.,660.,1.5)]{
-
-            for (index,tab) in [NavTab::Workspace,NavTab::Workspace,NavTab::Files,NavTab::Devices].into_iter().enumerate(){
-                if index==1{app.queue_paths(std::slice::from_ref(&pdf));}
-                app.tab=tab;
-                let mut painted=false;
-                let mut send_visible=false;
-                for _ in 0..3{
-                    let mut input=egui::RawInput {screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(width,height))),..Default::default()};
-                    input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point=Some(scale);
-                    let output=ctx.run(input,|ctx|app.render_panels(ctx));
-                    painted= !output.shapes.is_empty();
-                    if tab==NavTab::Workspace {
+        for (width, height, scale) in [(1280., 800., 1.), (740., 500., 1.25), (1050., 660., 1.5)] {
+            for (index, tab) in [
+                NavTab::Workspace,
+                NavTab::Workspace,
+                NavTab::Files,
+                NavTab::Devices,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if index == 1 {
+                    app.queue_paths(std::slice::from_ref(&pdf));
+                }
+                app.tab = tab;
+                let mut painted = false;
+                let mut send_visible = false;
+                for _ in 0..3 {
+                    let mut input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, height),
+                        )),
+                        ..Default::default()
+                    };
+                    input
+                        .viewports
+                        .get_mut(&egui::ViewportId::ROOT)
+                        .unwrap()
+                        .native_pixels_per_point = Some(scale);
+                    let output = ctx.run(input, |ctx| app.render_panels(ctx));
+                    painted = !output.shapes.is_empty();
+                    if tab == NavTab::Workspace {
                         for shape in output.shapes {
-                            if let egui::Shape::Text(t)=shape.shape && t.galley.text().starts_with("Send") {
-                                send_visible=true;
-                                assert!(t.visual_bounding_rect().right()<=width+1.,"Send clipped at {width}: {:?}, state {index}", t.visual_bounding_rect());
+                            if let egui::Shape::Text(t) = shape.shape
+                                && t.galley.text().starts_with("Send")
+                            {
+                                send_visible = true;
+                                assert!(
+                                    t.visual_bounding_rect().right() <= width + 1.,
+                                    "Send clipped at {width}: {:?}, state {index}",
+                                    t.visual_bounding_rect()
+                                );
                             }
                         }
                     }
                 }
                 assert!(painted);
-                if tab==NavTab::Workspace{assert!(send_visible);}
-                assert_eq!(app.compose_text,"Here’s the latest project brief.");
+                if tab == NavTab::Workspace {
+                    assert!(send_visible);
+                }
+                assert_eq!(app.compose_text, "Here’s the latest project brief.");
             }
-            assert_eq!(app.staged_files.len(),1);
+            assert_eq!(app.staged_files.len(), 1);
             app.staged_files.clear();
         }
+        Ok(())
+    }
+
+    #[test]
+    fn clipboard_echo_suppression_and_image_dedup() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let peer = Identity::create("My Nord".into())?.peer;
+        let mut app = NexRelayApp::from_profile(
+            Arc::new(Runtime::new()?),
+            dir.path().to_owned(),
+            Some(peer.clone()),
+            vec![peer],
+            None,
+        )?;
+        assert!(!app.shared_clipboard);
+        assert!(!app.should_sync_clipboard_text("hello"));
+
+        app.shared_clipboard = true;
+        // Private codes must never be synced.
+        assert!(!app.should_sync_clipboard_text("Your OTP code is 492817"));
+
+        // Arriving clipboard text populates last_clipboard_seen so echo poll suppresses it.
+        app.last_clipboard_seen = Some("hello from phone".into());
+        assert!(!app.should_sync_clipboard_text("hello from phone"));
+        assert!(app.should_sync_clipboard_text("new text on PC"));
+
+        // Arriving clipboard image hash populates last_clipboard_image_hash for echo suppression.
+        let hash1 = nexrelay_transfer::sha256_image_rgba(2, 2, &[1; 16]);
+        let hash2 = nexrelay_transfer::sha256_image_rgba(2, 2, &[2; 16]);
+        app.last_clipboard_image_hash = Some(hash1);
+        assert!(!app.should_sync_clipboard_image(hash1));
+        assert!(app.should_sync_clipboard_image(hash2));
         Ok(())
     }
 }

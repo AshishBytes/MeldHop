@@ -10,6 +10,7 @@ import java.io.File
 
 class SafVault(private val context: Context, private val owner: String) {
     private val grants = context.getSharedPreferences("folder_grants", Context.MODE_PRIVATE)
+    private val rwGrants = context.getSharedPreferences("folder_grants_rw", Context.MODE_PRIVATE)
     fun migrate() {
         if (grants.contains("migrated")) return
         val editor = grants.edit()
@@ -24,24 +25,43 @@ class SafVault(private val context: Context, private val owner: String) {
     data class GrantedRoot(
         val id: String,
         val name: String,
-        val uri: Uri
+        val uri: Uri,
+        val writable: Boolean = false
     )
 
-    fun grantTree(uri: Uri) {
+    fun isWritable(rootId: String): Boolean = rwGrants.getBoolean("${owner}_$rootId", false)
+
+    fun setWritable(rootId: String, writable: Boolean) {
+        if (writable) {
+            val root = listRoots().firstOrNull { it.id == rootId }
+                ?: throw SecurityException("Folder access revoked.")
+            val hasWritePerm = context.contentResolver.persistedUriPermissions
+                .any { it.uri == root.uri && it.isWritePermission }
+            require(hasWritePerm) { "Re-select folder with write access first." }
+        }
+        check(rwGrants.edit().putBoolean("${owner}_$rootId", writable).commit())
+    }
+
+    fun grantTree(uri: Uri, allowWrite: Boolean = false) {
         require(owner.isNotEmpty()) { "Pair a device first." }
-        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            if (allowWrite) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0
         context.contentResolver.takePersistableUriPermission(uri, flags)
         check(grants.edit().putString(uri.toString(), owner).commit())
+        if (!allowWrite) {
+            check(rwGrants.edit().putBoolean("${owner}_$uri", false).commit())
+        }
     }
 
     fun revokeTree(uriString: String) {
         if (grants.getString(uriString, null) != owner) return
         check(grants.edit().remove(uriString).commit())
+        check(rwGrants.edit().remove("${owner}_$uriString").commit())
         val uri = Uri.parse(uriString)
         try {
             context.contentResolver.releasePersistableUriPermission(
                 uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )
         } catch (_: SecurityException) {
         }
@@ -61,7 +81,8 @@ class SafVault(private val context: Context, private val owner: String) {
             }
             val docUri = DocumentsContract.buildDocumentUriUsingTree(uri, docId)
             val name = queryDisplayName(docUri) ?: docId.substringAfterLast(':').ifEmpty { "Granted folder" }
-            out.add(GrantedRoot(uri.toString(), name, uri))
+            val canWrite = p.isWritePermission && isWritable(uri.toString())
+            out.add(GrantedRoot(uri.toString(), name, uri, canWrite))
         }
         return out
     }
@@ -69,7 +90,7 @@ class SafVault(private val context: Context, private val owner: String) {
     fun listRootsJson(): String {
         val arr = JSONArray()
         for (r in listRoots()) {
-            arr.put(JSONObject().put("id", r.id).put("name", r.name))
+            arr.put(JSONObject().put("id", r.id).put("name", r.name).put("writable", r.writable))
         }
         return arr.toString()
     }
@@ -109,11 +130,126 @@ class SafVault(private val context: Context, private val owner: String) {
                 entries.put(obj)
             }
         }
+        val stat = android.os.StatFs(context.filesDir.absolutePath)
         return JSONObject()
             .put("root_id", rootId)
             .put("folder_id", if (folderId.isBlank()) JSONObject.NULL else folderId)
             .put("entries", entries)
+            .put("free_bytes", stat.availableBytes)
+            .put("total_bytes", stat.totalBytes)
             .toString()
+    }
+
+    private fun requireWritableRoot(rootId: String): GrantedRoot {
+        val root = listRoots().firstOrNull { it.id == rootId }
+            ?: throw SecurityException("Folder access was revoked or not granted.")
+        check(root.writable) { "Shared folder is read-only." }
+        return root
+    }
+
+    private fun sanitizeName(raw: String): String {
+        val clean = raw.trim().replace(Regex("[/\\\\:*?\"<>|\\x00-\\x1F]"), "_")
+        require(clean.isNotEmpty() && clean != "." && clean != "..") { "Invalid name." }
+        return clean.take(180)
+    }
+
+    fun createFolderJson(rootId: String, folderId: String, name: String): String {
+        val root = requireWritableRoot(rootId)
+        val parentDocId = folderId.ifBlank { DocumentsContract.getTreeDocumentId(root.uri) }
+        val parentUri = DocumentsContract.buildDocumentUriUsingTree(root.uri, parentDocId)
+        val safeName = sanitizeName(name)
+        val created = DocumentsContract.createDocument(
+            context.contentResolver,
+            parentUri,
+            DocumentsContract.Document.MIME_TYPE_DIR,
+            safeName
+        ) ?: throw IllegalStateException("Could not create folder.")
+        val docId = DocumentsContract.getDocumentId(created)
+        return JSONObject()
+            .put("id", docId)
+            .put("name", queryDisplayName(created) ?: safeName)
+            .put("is_dir", true)
+            .put("size", 0L)
+            .toString()
+    }
+
+    fun renameEntryJson(rootId: String, entryId: String, newName: String): String {
+        val root = requireWritableRoot(rootId)
+        val treeId = DocumentsContract.getTreeDocumentId(root.uri)
+        require(entryId != treeId) { "Cannot rename root folder." }
+        val targetUri = DocumentsContract.buildDocumentUriUsingTree(root.uri, entryId)
+        val safeName = sanitizeName(newName)
+        val renamed = DocumentsContract.renameDocument(context.contentResolver, targetUri, safeName)
+            ?: throw IllegalStateException("Could not rename item.")
+        val newId = DocumentsContract.getDocumentId(renamed)
+        val mime = context.contentResolver.getType(renamed) ?: ""
+        return JSONObject()
+            .put("id", newId)
+            .put("name", queryDisplayName(renamed) ?: safeName)
+            .put("is_dir", mime == DocumentsContract.Document.MIME_TYPE_DIR)
+            .put("size", 0L)
+            .toString()
+    }
+
+    fun moveEntryJson(rootId: String, entryId: String, targetFolderId: String): String {
+        val root = requireWritableRoot(rootId)
+        val treeId = DocumentsContract.getTreeDocumentId(root.uri)
+        require(entryId != treeId) { "Cannot move root folder." }
+        require(android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+            "Move requires Android 7.0+"
+        }
+        val targetId = targetFolderId.ifBlank { treeId }
+        val srcUri = DocumentsContract.buildDocumentUriUsingTree(root.uri, entryId)
+        val dstParentUri = DocumentsContract.buildDocumentUriUsingTree(root.uri, targetId)
+        val srcParentUri = DocumentsContract.buildDocumentUriUsingTree(root.uri, treeId)
+        val moved = DocumentsContract.moveDocument(context.contentResolver, srcUri, srcParentUri, dstParentUri)
+            ?: throw IllegalStateException("Could not move item inside tree.")
+        val newId = DocumentsContract.getDocumentId(moved)
+        val mime = context.contentResolver.getType(moved) ?: ""
+        return JSONObject()
+            .put("id", newId)
+            .put("name", queryDisplayName(moved) ?: "Moved")
+            .put("is_dir", mime == DocumentsContract.Document.MIME_TYPE_DIR)
+            .put("size", 0L)
+            .toString()
+    }
+
+    fun deleteEntryJson(rootId: String, entryId: String): String {
+        val root = requireWritableRoot(rootId)
+        val treeId = DocumentsContract.getTreeDocumentId(root.uri)
+        require(entryId != treeId) { "Cannot delete root folder." }
+        val targetUri = DocumentsContract.buildDocumentUriUsingTree(root.uri, entryId)
+        val ok = DocumentsContract.deleteDocument(context.contentResolver, targetUri)
+        check(ok) { "Could not delete item." }
+        return "Deleted"
+    }
+
+    fun prepareUploadTemp(rootId: String): String {
+        requireWritableRoot(rootId)
+        val tmp = File.createTempFile("upload-", ".part", context.cacheDir)
+        return tmp.absolutePath
+    }
+
+    fun commitUploadFromTemp(rootId: String, folderId: String, displayName: String, tempPath: String): String {
+        val tempFile = File(tempPath)
+        try {
+            val root = requireWritableRoot(rootId)
+            val parentDocId = folderId.ifBlank { DocumentsContract.getTreeDocumentId(root.uri) }
+            val parentUri = DocumentsContract.buildDocumentUriUsingTree(root.uri, parentDocId)
+            val safeName = sanitizeName(displayName)
+            val created = DocumentsContract.createDocument(
+                context.contentResolver,
+                parentUri,
+                "application/octet-stream",
+                safeName
+            ) ?: throw IllegalStateException("Could not create destination document.")
+            context.contentResolver.openOutputStream(created)?.use { out ->
+                tempFile.inputStream().use { it.copyTo(out) }
+            } ?: throw IllegalStateException("Could not open destination output stream.")
+            return DocumentsContract.getDocumentId(created)
+        } finally {
+            tempFile.delete()
+        }
     }
 
     fun stagePullFile(rootId: String, fileId: String): String {
@@ -133,7 +269,7 @@ class SafVault(private val context: Context, private val owner: String) {
                         val n = stream.read(buf)
                         if (n < 0) break
                         total += n
-                        require(total <= 1024L * 1024L * 1024L) { "File exceeds 1 GiB limit." }
+                        require(total <= 64L * 1024L * 1024L * 1024L) { "File exceeds 64 GiB limit." }
                         out.write(buf, 0, n)
                     }
                 }

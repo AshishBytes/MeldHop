@@ -16,19 +16,36 @@ pub const PAIR_ALPN: &[u8] = b"nexrelay/pair/1";
 pub const SHARE_SERVICE: &str = "_nexrelay._udp.local.";
 pub const SHARE_PORT: u16 = 46272;
 pub const FRAME_LIMIT: usize = 262_144;
-#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
-pub enum Action {PlayPause,Next,Previous,VolumeUp,VolumeDown,Mute,Status,Ring}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Action {
+    PlayPause,
+    Next,
+    Previous,
+    VolumeUp,
+    VolumeDown,
+    Mute,
+    Status,
+    Ring,
+}
 
-pub const CHUNK_SIZE:usize=1024*1024;
-pub const STREAM_LIMIT:u64=64*1024*1024*1024;
+pub const CHUNK_SIZE: usize = 1024 * 1024;
+pub const STREAM_LIMIT: u64 = 64 * 1024 * 1024 * 1024;
 
-#[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Manifest {pub id:String,pub name:String,pub size:u64,pub sha256:[u8;32]}
-impl Manifest{
-    pub fn validate(&self)->Result<()>{
-        ensure!(self.id.len()==32 && self.id.bytes().all(|b|b.is_ascii_hexdigit()),"invalid transfer id");
-        ensure!(self.size<=STREAM_LIMIT,"stream exceeds 64 GiB");
+pub struct Manifest {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub sha256: [u8; 32],
+}
+impl Manifest {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.id.len() == 32 && self.id.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid transfer id"
+        );
+        ensure!(self.size <= STREAM_LIMIT, "stream exceeds 64 GiB");
         validate_display_name(&self.name)
     }
 }
@@ -70,6 +87,7 @@ pub enum TransferLifecycle {
 }
 
 pub const CLIPBOARD_LIMIT: usize = 65_536;
+pub const CLIPBOARD_IMAGE_LIMIT: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -95,10 +113,12 @@ impl Peer {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default)]
+#[derive(Default)]
 pub struct RemoteRoot {
     pub id: String,
     pub name: String,
+    pub writable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,29 +131,242 @@ pub struct RemoteEntry {
     pub modified_ms: Option<u64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FolderListing {
     pub root_id: String,
     pub folder_id: Option<String>,
     pub entries: Vec<RemoteEntry>,
+    pub free_bytes: Option<u64>,
+    pub total_bytes: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyncMessage {
+    pub msg_id: String,
+    pub kind: String,
+    pub direction: String,
+    pub title: String,
+    pub size_bytes: Option<u64>,
+    pub arrived_epoch_s: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "cmd", deny_unknown_fields)]
+pub enum ControlCommand {
+    PointerMove {
+        dx: i32,
+        dy: i32,
+    },
+    PointerTap {
+        button: u8,
+    },
+    Scroll {
+        dx: i32,
+        dy: i32,
+    },
+    Gesture {
+        name: String,
+    },
+    KeyStroke {
+        key: String,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+    },
+    TypeText {
+        text: String,
+    },
+    SwitchWindow {
+        forward: bool,
+    },
+    LaunchApp {
+        app_id: String,
+    },
+    PowerAction {
+        op: String,
+    },
+}
+
+impl ControlCommand {
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            Self::PointerMove { dx, dy } | Self::Scroll { dx, dy } => {
+                ensure!(
+                    (-2000..=2000).contains(dx) && (-2000..=2000).contains(dy),
+                    "delta out of bounds"
+                );
+            }
+            Self::PointerTap { button } => ensure!(*button <= 2, "invalid mouse button"),
+            Self::Gesture { name } => ensure!(
+                matches!(
+                    name.as_str(),
+                    "back"
+                        | "home"
+                        | "recents"
+                        | "next_slide"
+                        | "prev_slide"
+                        | "start_presentation"
+                        | "end_presentation"
+                        | "task_view"
+                        | "zoom_in"
+                        | "zoom_out"
+                ),
+                "unsupported gesture"
+            ),
+            Self::KeyStroke { key, .. } => {
+                ensure!(
+                    !key.is_empty() && key.len() <= 24 && !key.chars().any(char::is_control),
+                    "invalid key token"
+                );
+            }
+            Self::TypeText { text } => {
+                ensure!(
+                    !text.is_empty() && text.len() <= 256 && !text.contains('\0'),
+                    "invalid input text"
+                );
+            }
+            Self::SwitchWindow { .. } => {}
+            Self::LaunchApp { app_id } => ensure!(
+                matches!(
+                    app_id.as_str(),
+                    "browser" | "files" | "notepad" | "calculator" | "settings" | "camera"
+                ),
+                "app not in allowlist"
+            ),
+            Self::PowerAction { op } => ensure!(
+                matches!(op.as_str(), "lock" | "sleep" | "shutdown" | "restart"),
+                "unsupported power action"
+            ),
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScreenFrame {
+    pub ok: bool,
+    pub width: u32,
+    pub height: u32,
+    pub jpeg_base64: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhoneNotificationItem {
+    pub id: String,
+    pub app_name: String,
+    pub package_name: String,
+    pub title: String,
+    pub masked_preview: String,
+    pub is_sensitive: bool,
+    pub timestamp_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhoneTelemetry {
+    pub battery_percent: i32,
+    pub charging: bool,
+    pub network_label: String,
+    pub storage_free_bytes: u64,
+    pub storage_total_bytes: u64,
+    pub dnd_enabled: bool,
+    pub can_toggle_dnd: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhoneContactSummary {
+    pub name: String,
+    pub phone: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhoneCallLogEntry {
+    pub name: String,
+    pub number: String,
+    pub kind: String,
+    pub duration_s: u64,
+    pub timestamp_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhoneSummaryPayload {
+    pub telemetry: PhoneTelemetry,
+    pub notifications: Vec<PhoneNotificationItem>,
+    pub recent_calls: Vec<PhoneCallLogEntry>,
+    pub contacts: Vec<PhoneContactSummary>,
+    pub active_call_state: Option<String>,
+    pub sms_supported: bool,
+    pub restrictions: String,
+}
+
+pub fn is_sensitive_notification_text(text: &str) -> bool {
+    if private_clip(text) {
+        return true;
+    }
+    let lower = text.to_lowercase();
+    [
+        "2fa",
+        "security",
+        "pin",
+        "bank",
+        "balance",
+        "private",
+        "confidential",
+        "ssn",
+    ]
+    .iter()
+    .any(|m| lower.contains(m))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum Share {
     Capabilities,
-    DeviceAction{action:Action},
-    Stream{manifest:Manifest},
+    DeviceAction {
+        action: Action,
+    },
+    StartControlSession,
+    EndControlSession {
+        session_id: String,
+    },
+    ControlInput {
+        session_id: String,
+        command: ControlCommand,
+    },
+    ScreenPreviewRequest {
+        session_id: String,
+    },
+    Stream {
+        manifest: Manifest,
+    },
     Probe,
     Text {
         text: String,
+    },
+    SyncText {
+        msg_id: String,
+        text: String,
+    },
+    BackfillMessages {
+        limit: u32,
     },
     File {
         name: String,
     },
     Clipboard {
         text: String,
+    },
+    ClipboardImage {
+        name: String,
+        sha256_hex: String,
     },
     DownloadHandoff {
         url: String,
@@ -150,6 +383,46 @@ pub enum Share {
     PullFile {
         root_id: String,
         file_id: String,
+    },
+    PullFileRange {
+        root_id: String,
+        file_id: String,
+        offset: u64,
+    },
+    UploadFile {
+        root_id: String,
+        folder_id: Option<String>,
+        name: String,
+    },
+    CreateFolder {
+        root_id: String,
+        folder_id: Option<String>,
+        name: String,
+    },
+    RenameEntry {
+        root_id: String,
+        entry_id: String,
+        new_name: String,
+    },
+    MoveEntry {
+        root_id: String,
+        entry_id: String,
+        target_folder_id: Option<String>,
+    },
+    DeleteEntry {
+        root_id: String,
+        entry_id: String,
+    },
+    PhoneIntegrationSync,
+    RequestSensitivePreview {
+        item_id: String,
+    },
+    PhoneSetDnd {
+        enabled: bool,
+    },
+    PhoneSendSms {
+        address: String,
+        body: String,
     },
 }
 
@@ -241,28 +514,78 @@ pub fn sanitize_local_filename(raw: &str) -> String {
 }
 
 /// Exclude standalone codes and labelled secrets from clipboard sharing.
-pub fn private_clip(text:&str)->bool{
-    let lower=text.to_lowercase();
-    let markers=["otp","verification code","one time","one-time","passcode","password","security code","secret key","auth code","private key","bearer ","cvv","pin:"];
-    let digits=text.chars().filter(|c|c.is_numeric()).count();
-    markers.iter().any(|m|lower.contains(m)) ||
-        ((4..=8).contains(&digits) && text.chars().all(|c|c.is_numeric()||c.is_whitespace()||c=='-')) ||
-        text.split(|c:char|!c.is_numeric()).any(|s|(5..=8).contains(&s.chars().count()))
+pub fn private_clip(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let markers = [
+        "otp",
+        "verification code",
+        "one time",
+        "one-time",
+        "passcode",
+        "password",
+        "security code",
+        "secret key",
+        "auth code",
+        "private key",
+        "bearer ",
+        "cvv",
+        "pin:",
+    ];
+    let digits = text.chars().filter(|c| c.is_numeric()).count();
+    markers.iter().any(|m| lower.contains(m))
+        || ((4..=8).contains(&digits)
+            && text
+                .chars()
+                .all(|c| c.is_numeric() || c.is_whitespace() || c == '-'))
+        || text
+            .split(|c: char| !c.is_numeric())
+            .any(|s| (5..=8).contains(&s.chars().count()))
 }
 
 impl Share {
     pub fn validate(&self) -> Result<()> {
         match self {
-            Self::Stream{manifest}=>manifest.validate()?,
-            Self::DeviceAction{..} | Self::Capabilities | Self::Probe | Self::ListRoots => {}
+            Self::Stream { manifest } => manifest.validate()?,
+            Self::DeviceAction { .. } | Self::Capabilities | Self::Probe | Self::ListRoots => {}
             Self::Text { text } => ensure!(
                 !text.trim().is_empty() && text.len() <= 4096,
                 "text must contain 1–4096 bytes"
             ),
+            Self::SyncText { msg_id, text } => {
+                validate_opaque_id(msg_id)?;
+                ensure!(
+                    !text.trim().is_empty() && text.len() <= 4096,
+                    "text must contain 1–4096 bytes"
+                );
+            }
+            Self::BackfillMessages { limit } => {
+                ensure!((1..=200).contains(limit), "backfill limit must be 1–200");
+            }
+            Self::StartControlSession => {}
+            Self::EndControlSession { session_id } | Self::ScreenPreviewRequest { session_id } => {
+                validate_opaque_id(session_id)?;
+            }
+            Self::ControlInput {
+                session_id,
+                command,
+            } => {
+                validate_opaque_id(session_id)?;
+                command.validate()?;
+            }
             Self::Clipboard { text } => ensure!(
                 !text.is_empty() && text.len() <= CLIPBOARD_LIMIT && !private_clip(text),
                 "Clipboard is private, empty or exceeds 64 KiB"
             ),
+            Self::ClipboardImage { name, sha256_hex } => {
+                validate_display_name(name)?;
+                ensure!(
+                    sha256_hex.len() == 64
+                        && sha256_hex
+                            .bytes()
+                            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                    "invalid clipboard image digest"
+                );
+            }
             Self::File { name } => validate_display_name(name)?,
             Self::DownloadHandoff {
                 url,
@@ -291,9 +614,64 @@ impl Share {
                     validate_opaque_id(id)?;
                 }
             }
-            Self::PullFile { root_id, file_id } => {
+            Self::PullFile { root_id, file_id }
+            | Self::PullFileRange {
+                root_id, file_id, ..
+            } => {
                 validate_opaque_id(root_id)?;
                 validate_opaque_id(file_id)?;
+            }
+            Self::UploadFile {
+                root_id,
+                folder_id,
+                name,
+            }
+            | Self::CreateFolder {
+                root_id,
+                folder_id,
+                name,
+            } => {
+                validate_opaque_id(root_id)?;
+                if let Some(id) = folder_id {
+                    validate_opaque_id(id)?;
+                }
+                validate_display_name(name)?;
+            }
+            Self::RenameEntry {
+                root_id,
+                entry_id,
+                new_name,
+            } => {
+                validate_opaque_id(root_id)?;
+                validate_opaque_id(entry_id)?;
+                validate_display_name(new_name)?;
+            }
+            Self::MoveEntry {
+                root_id,
+                entry_id,
+                target_folder_id,
+            } => {
+                validate_opaque_id(root_id)?;
+                validate_opaque_id(entry_id)?;
+                if let Some(id) = target_folder_id {
+                    validate_opaque_id(id)?;
+                }
+            }
+            Self::DeleteEntry { root_id, entry_id } => {
+                validate_opaque_id(root_id)?;
+                validate_opaque_id(entry_id)?;
+            }
+            Self::PhoneIntegrationSync | Self::PhoneSetDnd { .. } => {}
+            Self::RequestSensitivePreview { item_id } => validate_opaque_id(item_id)?,
+            Self::PhoneSendSms { address, body } => {
+                ensure!(
+                    !address.trim().is_empty() && address.len() <= 64,
+                    "invalid recipient"
+                );
+                ensure!(
+                    !body.trim().is_empty() && body.len() <= 1000 && !private_clip(body),
+                    "SMS body empty, too long, or blocked sensitive code"
+                );
             }
         }
         Ok(())
@@ -405,20 +783,40 @@ mod tests {
 }
 
 #[test]
-fn manifest_limits_keep_v1_separate(){
-    let mut m=Manifest{id:"0123456789abcdef".repeat(2),name:"x".into(),size:LIMIT,sha256:[0;32]};
-    for size in [LIMIT, LIMIT+1, STREAM_LIMIT] {m.size=size;assert!(m.validate().is_ok());}
-    assert!(check_size(LIMIT+1).is_err());
-    m.size+=1;assert!(m.validate().is_err());
-    m.size=1;m.id="../bad".into();assert!(m.validate().is_err());
+fn manifest_limits_keep_v1_separate() {
+    let mut m = Manifest {
+        id: "0123456789abcdef".repeat(2),
+        name: "x".into(),
+        size: LIMIT,
+        sha256: [0; 32],
+    };
+    for size in [LIMIT, LIMIT + 1, STREAM_LIMIT] {
+        m.size = size;
+        assert!(m.validate().is_ok());
+    }
+    assert!(check_size(LIMIT + 1).is_err());
+    m.size += 1;
+    assert!(m.validate().is_err());
+    m.size = 1;
+    m.id = "../bad".into();
+    assert!(m.validate().is_err());
 }
 
 #[test]
-fn synthetic_sensitive_clipboard_is_excluded(){
-    for text in ["OTP 1234","code 529810","123-456","Password: example","८९१२३४","one-time code"]{
-        assert!(Share::Clipboard{text:text.into()}.validate().is_err());
+fn synthetic_sensitive_clipboard_is_excluded() {
+    for text in [
+        "OTP 1234",
+        "code 529810",
+        "123-456",
+        "Password: example",
+        "८९१२३४",
+        "one-time code",
+    ] {
+        assert!(Share::Clipboard { text: text.into() }.validate().is_err());
     }
-    for text in ["review slides","https://example.org/path"]{assert!(!private_clip(text));}
+    for text in ["review slides", "https://example.org/path"] {
+        assert!(!private_clip(text));
+    }
 }
 
 #[test]
@@ -452,5 +850,118 @@ fn features_backward_compat_and_state_models() {
     assert_eq!(
         serde_json::to_string(&TransferLifecycle::AwaitingConfirmation).unwrap(),
         "\"awaiting_confirmation\""
+    );
+}
+
+#[test]
+fn control_commands_enforce_allowlists_and_bounds() {
+    assert!(
+        ControlCommand::PointerMove { dx: 120, dy: -45 }
+            .validate()
+            .is_ok()
+    );
+    assert!(
+        ControlCommand::PointerMove { dx: 9000, dy: 0 }
+            .validate()
+            .is_err()
+    );
+    assert!(
+        ControlCommand::LaunchApp {
+            app_id: "notepad".into()
+        }
+        .validate()
+        .is_ok()
+    );
+    assert!(
+        ControlCommand::LaunchApp {
+            app_id: "cmd.exe".into()
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        ControlCommand::PowerAction { op: "lock".into() }
+            .validate()
+            .is_ok()
+    );
+    assert!(
+        ControlCommand::PowerAction {
+            op: "format".into()
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        Share::ControlInput {
+            session_id: "abc123".into(),
+            command: ControlCommand::SwitchWindow { forward: true }
+        }
+        .validate()
+        .is_ok()
+    );
+}
+
+#[test]
+fn phone_integration_masks_and_blocks_otp_sms() {
+    assert!(is_sensitive_notification_text("Your bank balance is low"));
+    assert!(is_sensitive_notification_text("OTP 492817"));
+    assert!(!is_sensitive_notification_text("Lunch at 12:30?"));
+    assert!(
+        Share::RequestSensitivePreview {
+            item_id: "item-1".into()
+        }
+        .validate()
+        .is_ok()
+    );
+    assert!(
+        Share::PhoneSendSms {
+            address: "+15550199".into(),
+            body: "OTP 492817".into()
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        Share::PhoneSendSms {
+            address: "+15550199".into(),
+            body: "Running 5 mins late".into()
+        }
+        .validate()
+        .is_ok()
+    );
+}
+
+#[test]
+fn clipboard_image_and_private_clip_validation() {
+    assert!(
+        Share::ClipboardImage {
+            name: "Clipboard-1.png".into(),
+            sha256_hex: "0".repeat(64),
+        }
+        .validate()
+        .is_ok()
+    );
+    assert!(
+        Share::ClipboardImage {
+            name: "../escape.png".into(),
+            sha256_hex: "0".repeat(64),
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        Share::ClipboardImage {
+            name: "Clipboard-1.png".into(),
+            sha256_hex: "bad".into(),
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        Share::Clipboard {
+            text: "Your verification code is 492817".into(),
+        }
+        .validate()
+        .is_err()
     );
 }

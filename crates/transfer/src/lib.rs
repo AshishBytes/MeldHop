@@ -27,11 +27,57 @@ use tokio::{
     time::timeout,
 };
 
+pub mod transports;
 pub mod trusted;
 
 pub const SESSION_LIFETIME: Duration = Duration::from_secs(300);
 const BUFFER: usize = 64 * 1024;
 pub type ProgressCallback = Arc<dyn Fn(u64, u64) + Send + Sync>;
+
+pub fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
+    let d = digest::digest(&digest::SHA256, bytes);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(d.as_ref());
+    out
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    sha256_bytes(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub fn sha256_file_hex(path: &Path) -> Result<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut ctx = digest::Context::new(&digest::SHA256);
+    let mut buf = vec![0u8; BUFFER];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        ctx.update(&buf[..n]);
+    }
+    Ok(ctx
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+pub fn sha256_image_rgba(width: u32, height: u32, rgba: &[u8]) -> [u8; 32] {
+    let mut ctx = digest::Context::new(&digest::SHA256);
+    ctx.update(b"rgba");
+    ctx.update(&width.to_be_bytes());
+    ctx.update(&height.to_be_bytes());
+    ctx.update(rgba);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(ctx.finish().as_ref());
+    out
+}
 
 pub struct Receiver {
     endpoint: Endpoint,
@@ -161,19 +207,23 @@ async fn send_body(file: &mut File, stream: &mut SendStream, size: u64) -> Resul
     send_body_with(file, stream, size, None, None).await
 }
 
-pub(crate) async fn send_body_with(
+pub(crate) async fn send_body_range(
     file: &mut File,
     stream: &mut SendStream,
-    size: u64,
+    offset: u64,
+    total_size: u64,
     cancel: Option<&AtomicBool>,
     progress: Option<&ProgressCallback>,
 ) -> Result<()> {
+    use tokio::io::{AsyncSeekExt, SeekFrom};
+    ensure!(offset <= total_size, "offset exceeds source size");
+    file.seek(SeekFrom::Start(offset)).await?;
     let mut hash = digest::Context::new(&digest::SHA256);
     let mut buffer = vec![0; BUFFER];
-    let mut remaining = size;
-    let mut sent = 0u64;
+    let mut remaining = total_size - offset;
+    let mut sent = offset;
     if let Some(cb) = progress {
-        cb(0, size);
+        cb(sent, total_size);
     }
     while remaining > 0 {
         ensure!(
@@ -188,7 +238,7 @@ pub(crate) async fn send_body_with(
         remaining -= count as u64;
         sent += count as u64;
         if let Some(cb) = progress {
-            cb(sent, size);
+            cb(sent, total_size);
         }
     }
     ensure!(
@@ -203,6 +253,16 @@ pub(crate) async fn send_body_with(
     Ok(())
 }
 
+pub(crate) async fn send_body_with(
+    file: &mut File,
+    stream: &mut SendStream,
+    size: u64,
+    cancel: Option<&AtomicBool>,
+    progress: Option<&ProgressCallback>,
+) -> Result<()> {
+    send_body_range(file, stream, 0, size, cancel, progress).await
+}
+
 async fn store_file(stream: &mut RecvStream, destination: &Path) -> Result<u64> {
     store_file_with(stream, destination, None, None).await
 }
@@ -213,10 +273,27 @@ pub(crate) async fn store_file_with(
     cancel: Option<&AtomicBool>,
     progress: Option<&ProgressCallback>,
 ) -> Result<u64> {
+    store_file_bounded(
+        stream,
+        destination,
+        nexrelay_protocol::LIMIT,
+        cancel,
+        progress,
+    )
+    .await
+}
+
+pub(crate) async fn store_file_bounded(
+    stream: &mut RecvStream,
+    destination: &Path,
+    max_size: u64,
+    cancel: Option<&AtomicBool>,
+    progress: Option<&ProgressCallback>,
+) -> Result<u64> {
     let mut length = [0; 8];
     stream.read_exact(&mut length).await?;
     let size = u64::from_be_bytes(length);
-    check_size(size)?;
+    ensure!(size <= max_size, "payload exceeds size limit");
     ensure!(!destination.try_exists()?, "destination already exists");
     let parent = destination
         .parent()
@@ -269,6 +346,84 @@ pub(crate) async fn store_file_with(
         .map_err(|failure| failure.error)
         .context("publish received file")?;
     Ok(size)
+}
+
+pub(crate) async fn store_file_append(
+    stream: &mut RecvStream,
+    part_path: &Path,
+    destination: &Path,
+    offset: u64,
+    cancel: Option<&AtomicBool>,
+    progress: Option<&ProgressCallback>,
+) -> Result<u64> {
+    use nexrelay_protocol::STREAM_LIMIT;
+    use tokio::io::{AsyncSeekExt, SeekFrom};
+    let mut header = [0u8; 16];
+    stream.read_exact(&mut header).await?;
+    let total_size = u64::from_be_bytes(header[..8].try_into()?);
+    let remaining_hdr = u64::from_be_bytes(header[8..16].try_into()?);
+    ensure!(
+        total_size <= STREAM_LIMIT,
+        "payload exceeds 64 GiB stream limit"
+    );
+    ensure!(
+        offset <= total_size && offset + remaining_hdr == total_size,
+        "resume range mismatch"
+    );
+    ensure!(!destination.try_exists()?, "destination already exists");
+    let mut file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(part_path)
+        .await?;
+    let existing_len = file.metadata().await?.len();
+    ensure!(existing_len == offset, "partial file changed concurrently");
+    file.seek(SeekFrom::Start(offset)).await?;
+    let mut hash = digest::Context::new(&digest::SHA256);
+    let mut buffer = vec![0u8; BUFFER];
+    let mut remaining = remaining_hdr;
+    let mut current = offset;
+    if let Some(cb) = progress {
+        cb(current, total_size);
+    }
+    while remaining > 0 {
+        ensure!(
+            !cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)),
+            "transfer cancelled"
+        );
+        let limit = remaining.min(BUFFER as u64) as usize;
+        let Some(count) = stream.read(&mut buffer[..limit]).await? else {
+            bail!("incomplete resumed payload");
+        };
+        hash.update(&buffer[..count]);
+        file.write_all(&buffer[..count]).await?;
+        file.flush().await?;
+        remaining -= count as u64;
+        current += count as u64;
+        if let Some(cb) = progress {
+            cb(current, total_size);
+        }
+    }
+    let mut expected = [0u8; 32];
+    stream.read_exact(&mut expected).await?;
+    ensure!(
+        hash.finish().as_ref() == expected,
+        "resumed payload digest mismatch"
+    );
+    ensure!(
+        stream.read(&mut buffer[..1]).await?.is_none(),
+        "trailing data"
+    );
+    file.flush().await?;
+    file.sync_all().await?;
+    drop(file);
+    if std::fs::rename(part_path, destination).is_err() {
+        std::fs::copy(part_path, destination).context("copy resumed file across volumes")?;
+        let _ = std::fs::remove_file(part_path);
+    }
+    Ok(total_size)
 }
 
 #[cfg(test)]
