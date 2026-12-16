@@ -505,13 +505,7 @@ async fn handle_incoming(
             .await?
             .ok()
             .and_then(|raw| serde_json::from_str::<nexrelay_protocol::Features>(&raw).ok())
-            .unwrap_or_else(|| nexrelay_protocol::Features {
-                resume_v1: true,
-                browse: true,
-                phone_status: true,
-                media: true,
-                ..Default::default()
-            });
+            .unwrap_or_default();
             reply.send_json(&features).await
         }
         Share::DeviceAction { action } => {
@@ -785,6 +779,33 @@ async fn handle_incoming(
             }
             reply.confirm().await
         }
+        Share::DownloadPartial { .. } => {
+            let json = serde_json::to_string(&share.item)?;
+            let path = call_str_returning_str(
+                jvm,
+                handler,
+                "partialDestination",
+                "()Ljava/lang/String;",
+                &[],
+            )?;
+            let staged = Path::new(&path);
+            let reply = share.receive(Some(staged)).await?;
+            let (vm, cb) = (jvm.clone(), handler.clone());
+            tokio::task::spawn_blocking(move || {
+                let result = call_str_returning_str(
+                    &vm,
+                    &cb,
+                    "importPartial",
+                    "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                    &[&json, &path],
+                );
+                let _ = std::fs::remove_file(&path);
+                ensure!(result? == "stored", "Checkpoint not stored");
+                Ok::<_, anyhow::Error>(())
+            })
+            .await??;
+            reply.confirm().await
+        }
         Share::DownloadHandoff { .. } => {
             let handoff_json = serde_json::to_string(&share.item)?;
             let reply = share.receive(None).await?;
@@ -863,6 +884,22 @@ async fn handle_incoming(
             .await??;
             let listing: FolderListing = serde_json::from_str(&json)?;
             reply.send_json(&listing).await
+        }
+        Share::FileDigest { root_id, file_id } => {
+            let (root, id) = (root_id.clone(), file_id.clone());
+            let reply = share.receive(None).await?;
+            let (vm, cb) = (jvm.clone(), handler.clone());
+            let digest = tokio::task::spawn_blocking(move || {
+                call_str_returning_str(
+                    &vm,
+                    &cb,
+                    "fileDigest",
+                    "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                    &[&root, &id],
+                )
+            })
+            .await??;
+            reply.send_json(&digest).await
         }
         Share::PullFile { root_id, file_id } => {
             let root_id = root_id.clone();

@@ -17,27 +17,24 @@ internal object PhoneIntegration {
     private fun hasPerm(ctx: Context, perm: String): Boolean =
         ctx.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
 
-    fun buildSummaryJson(ctx: Context, allowNotifs: Boolean, reachableIp: String?): String {
-        val battery = ctx.getSystemService(BatteryManager::class.java)
-        val pct = battery?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
-        val charging = battery?.isCharging ?: false
-        val networkLabel = NetworkStatus.classifyPeerTransport(ctx, reachableIp)
-        val stat = StatFs(ctx.filesDir.absolutePath)
-        val nm = ctx.getSystemService(NotificationManager::class.java)
-        val dndOn = nm != null && nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
-        val canDnd = nm?.isNotificationPolicyAccessGranted == true
-
+    fun buildSummaryJson(ctx: Context, access: PhoneAccess, reachableIp: String?): String {
         val telemetry = JSONObject()
-            .put("battery_percent", pct)
-            .put("charging", charging)
-            .put("network_label", networkLabel)
-            .put("storage_free_bytes", stat.availableBytes)
-            .put("storage_total_bytes", stat.totalBytes)
-            .put("dnd_enabled", dndOn)
-            .put("can_toggle_dnd", canDnd)
+        if (access.status) {
+            val battery = ctx.getSystemService(BatteryManager::class.java)
+            val stat = StatFs(ctx.filesDir.absolutePath)
+            telemetry.put("battery_percent", battery?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1)
+                .put("charging", battery?.isCharging ?: false)
+                .put("network_label", NetworkStatus.classifyPeerTransport(ctx, reachableIp))
+                .put("storage_free_bytes", stat.availableBytes)
+                .put("storage_total_bytes", stat.totalBytes)
+        }
+        val nm = if (access.notifications) ctx.getSystemService(NotificationManager::class.java) else null
+        val canDnd = nm?.isNotificationPolicyAccessGranted == true
+        telemetry.put("can_toggle_dnd", canDnd)
+            .put("dnd_enabled", nm != null && nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL)
 
         val notifsArr = JSONArray()
-        if (allowNotifs) {
+        if (access.notifications) {
             for (n in RelayNotificationService.snapshot()) {
                 notifsArr.put(
                     JSONObject()
@@ -54,7 +51,7 @@ internal object PhoneIntegration {
 
         val restrictions = mutableListOf<String>()
         val callsArr = JSONArray()
-        if (hasPerm(ctx, Manifest.permission.READ_CALL_LOG)) {
+        if (access.calls && hasPerm(ctx, Manifest.permission.READ_CALL_LOG)) {
             runCatching {
                 ctx.contentResolver.query(
                     CallLog.Calls.CONTENT_URI,
@@ -73,7 +70,7 @@ internal object PhoneIntegration {
                         }
                         callsArr.put(
                             JSONObject()
-                                .put("name", c.getString(0) ?: "")
+                                .put("name", if (access.contacts && hasPerm(ctx, Manifest.permission.READ_CONTACTS)) c.getString(0) ?: "" else "")
                                 .put("number", c.getString(1) ?: "")
                                 .put("kind", kind)
                                 .put("duration_s", c.getLong(3))
@@ -84,11 +81,11 @@ internal object PhoneIntegration {
                 }
             }
         } else {
-            restrictions.add("Call history disabled (READ_CALL_LOG permission not granted)")
+            if (access.calls) restrictions.add("Call history disabled (READ_CALL_LOG permission not granted)")
         }
 
         val contactsArr = JSONArray()
-        if (hasPerm(ctx, Manifest.permission.READ_CONTACTS)) {
+        if (access.contacts && hasPerm(ctx, Manifest.permission.READ_CONTACTS)) {
             runCatching {
                 ctx.contentResolver.query(
                     ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
@@ -109,10 +106,10 @@ internal object PhoneIntegration {
                 }
             }
         } else {
-            restrictions.add("Contacts disabled (READ_CONTACTS permission not granted)")
+            if (access.contacts) restrictions.add("Contacts disabled (READ_CONTACTS permission not granted)")
         }
 
-        val callState: String? = if (hasPerm(ctx, Manifest.permission.READ_PHONE_STATE)) {
+        val callState: String? = if (access.calls && hasPerm(ctx, Manifest.permission.READ_PHONE_STATE)) {
             runCatching {
                 val tm = ctx.getSystemService(TelephonyManager::class.java)
                 @Suppress("DEPRECATION")
@@ -123,15 +120,15 @@ internal object PhoneIntegration {
                 }
             }.getOrNull()
         } else {
-            restrictions.add("Call state disabled (READ_PHONE_STATE permission not granted)")
+            if (access.calls) restrictions.add("Call state disabled (READ_PHONE_STATE permission not granted)")
             null
         }
 
-        val smsSupported = hasPerm(ctx, Manifest.permission.READ_SMS) && hasPerm(ctx, Manifest.permission.SEND_SMS)
+        val smsSupported = false
         if (!smsSupported) {
             restrictions.add("SMS viewing/replies gated by Android runtime SMS permission & Play distribution policy")
         }
-        if (allowNotifs && !canDnd) {
+        if (access.notifications && !canDnd) {
             restrictions.add("Grant Do Not Disturb access in Android Settings to toggle DND remotely")
         }
 

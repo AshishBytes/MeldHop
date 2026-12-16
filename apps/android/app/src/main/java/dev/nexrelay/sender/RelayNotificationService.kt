@@ -24,6 +24,7 @@ class RelayNotificationService : NotificationListenerService() {
 
     companion object {
         private val lock = Any()
+        @Volatile private var generation = 0L
         private val entries = ArrayDeque<EphemeralEntry>(40)
         private val rawVolatilePreviews = ConcurrentHashMap<String, Pair<String, Long>>()
 
@@ -41,12 +42,16 @@ class RelayNotificationService : NotificationListenerService() {
         }
 
         fun clearAll() {
-            synchronized(lock) { entries.clear() }
-            rawVolatilePreviews.clear()
+            synchronized(lock) {
+                generation++
+                entries.clear()
+                rawVolatilePreviews.clear()
+            }
         }
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        val current = generation
         if (!captureEnabled || sbn == null) return
         val pkg = sbn.packageName ?: return
         if (pkg == applicationContext.packageName) return
@@ -72,9 +77,6 @@ class RelayNotificationService : NotificationListenerService() {
         }
 
         val safeTitle = if (masked.isSensitive) "$appLabel notification" else title.ifEmpty { appLabel }
-        if (masked.allowTemporaryPreview && body.isNotEmpty()) {
-            rawVolatilePreviews[id] = Pair(body.take(300), System.currentTimeMillis())
-        }
         val item = EphemeralEntry(
             id = id,
             packageName = pkg,
@@ -86,7 +88,11 @@ class RelayNotificationService : NotificationListenerService() {
             timestampMs = sbn.postTime
         )
         synchronized(lock) {
-            if (entries.size >= 40) entries.removeLast()
+            if (current != generation || !captureEnabled || pkg in blockedPackages) return
+            if (masked.allowTemporaryPreview && body.isNotEmpty()) {
+                rawVolatilePreviews[id] = Pair(body.take(300), System.currentTimeMillis())
+            }
+            if (entries.size >= 40) rawVolatilePreviews.remove(entries.removeLast().id)
             entries.addFirst(item)
         }
     }

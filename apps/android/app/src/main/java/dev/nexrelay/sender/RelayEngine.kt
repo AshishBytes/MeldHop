@@ -259,6 +259,7 @@ class RelayEngine(private val context: Context) {
         store.setPref("notif_blocked_pkgs", rawCsv)
         RelayNotificationService.blockedPackages = rawCsv.split(',')
             .map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        RelayNotificationService.clearAll()
         notifyObservers()
     }
 
@@ -290,13 +291,17 @@ class RelayEngine(private val context: Context) {
                 }
             }
             if (scopeId != key) {
+                RelayNotificationService.captureEnabled = false
+                RelayNotificationService.clearAll()
+                incomingRemoteSessionId = null
+                outgoingRemoteSessionId = null
                 scopeId = key
                 val suffix = if (key.isEmpty() || vault.read("original") == key) "" else "-$key"
                 store = InboxStore(context, suffix)
                 saf = SafVault(context, key)
-                RelayNotificationService.captureEnabled = isPermEnabled("perm_notifications", false)
                 RelayNotificationService.blockedPackages = getBlockedNotifPackages().split(',')
                     .map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+                RelayNotificationService.captureEnabled = key.isNotEmpty() && isPermEnabled("perm_notifications", false)
                 lastSeenMs = 0L
                 reachableRttMs = null
                 peerFeatures = null
@@ -502,7 +507,7 @@ class RelayEngine(private val context: Context) {
         store.setPref("shared_clipboard", "false")
         store.setPref("pending_clip_apply", "")
         store.setPref("phone_status", "false")
-        listOf("perm_browse", "perm_browse_write", "perm_media_controls", "perm_remote_control", "perm_notifications")
+        listOf("perm_browse", "perm_browse_write", "perm_media_controls", "perm_remote_control", "perm_notifications", "perm_contacts", "perm_calls")
             .forEach { store.setPref(it, "") }
         store.listSyncPairs().forEach { store.setSyncPairPaused(it.id, true) }
         val peers = savedPeers()
@@ -822,6 +827,44 @@ class RelayEngine(private val context: Context) {
                 if (database==store) errorMessage = "Download interrupted. Resume requires a matching server version and byte range. Use Restart for a clean copy."
             } finally {
                 downloads.remove(file)
+                notifyObservers()
+            }
+        }.start()
+    }
+
+    fun sendPartial(item: InboxStore.DownloadHandoffItem, label: String) {
+        val owner = peerJson ?: return
+        if (peerFeatures?.optBoolean("download_partial") != true || activeTransferId != 0L) return
+        val database = store
+        val file = downloadPath(item.id)
+        val tid = nextTransferId.getAndIncrement()
+        activeTransferId = tid
+        activeTransferLabel = "Verifying download checkpoint"
+        notifyObservers()
+        Thread {
+            try {
+                val dir = checkNotNull(file.parentFile)
+                val prefix = ManagedDownload.verified(java.net.URL(item.url),dir)
+                val offer = JSONObject().put("kind","DownloadPartial").put("url",item.url)
+                    .put("filename",label).put("bytes_done",prefix.length).put("total_bytes",prefix.total)
+                    .put("validator",prefix.validator).put("sha256_hex",prefix.sha256)
+                check(store === database && owner == peerJson && activeTransferId == tid)
+                withMulticastLock {
+                    RelayBridge.sendShare(tid, identityJson(), owner, offer.toString(),
+                        File(dir,"content.part").absolutePath, effectiveHintIp(), object : RelayBridge.TransferCallback {
+                            override fun onProgress(transferred: Long, total: Long) {
+                                if (activeTransferId == tid) activeTransferLabel = "Sending checkpoint " + formatBytes(transferred)
+                            }
+                        })
+                }
+                database.insertInbox(item.url, peerName, null, "text", "sent", prefix.length, "delivered")
+            } catch (_: Exception) {
+                if (store === database) errorMessage = "Checkpoint delivery unconfirmed. Check the connection and partial file."
+            } finally {
+                if (activeTransferId == tid) {
+                    activeTransferId = 0L
+                    activeTransferLabel = ""
+                }
                 notifyObservers()
             }
         }.start()
@@ -1212,7 +1255,13 @@ class RelayEngine(private val context: Context) {
         }.start()
     }
     private fun listenerHandler(owner: String, store: InboxStore, saf: SafVault, peerName: String) = object : RelayBridge.ListenerHandler {
-        private fun authorize() { check(owner == peerJson) { "Device no longer active." } }
+        private fun phoneAccess() = PhoneAccess(
+            store.getPref("phone_status") == "true",
+            store.getPref("perm_notifications") == "true",
+            store.getPref("perm_contacts") == "true",
+            store.getPref("perm_calls") == "true"
+        )
+        private fun authorize() { check(owner == peerJson && store === this@RelayEngine.store) { "Device no longer active." } }
         override fun capabilitiesJson(): String {
             authorize()
             val allowBrowse = store.getPref("perm_browse") != "false"
@@ -1230,11 +1279,21 @@ class RelayEngine(private val context: Context) {
                 put("remote_control", allowRemote)
                 put("backfill_v1", true)
                 put("notifications", allowNotifications)
+                put("contacts", phoneAccess().contacts)
+                put("calls", phoneAccess().calls)
                 put("clipboard_image", true)
                 put("sync_v2", true)
+                put("sync_digest", true)
+                put("download_partial", true)
             }.toString()
         }
-        override fun deviceAction(action: String) = this@RelayEngine.deviceAction(action,owner)
+        override fun deviceAction(action: String): String {
+            authorize()
+            val result = this@RelayEngine.deviceAction(action,owner)
+            authorize()
+            if (action == "Status") check(phoneAccess().status)
+            return result
+        }
         override fun approveAction(action: String): String {
             authorize()
             val pending = Approval(action)
@@ -1296,25 +1355,34 @@ class RelayEngine(private val context: Context) {
                 notifyObservers()
                 return JSONObject().put("ok", false).put("message", "Session inactive or revoked").toString()
             }
-            val cmd = JSONObject(commandJson)
-            val kind = cmd.optString("cmd")
-            if (kind == "LaunchApp") {
-                val appId = cmd.optString("app_id")
-                val intent = when (appId) {
-                    "settings" -> Intent(android.provider.Settings.ACTION_SETTINGS)
-                    "browser" -> Intent(Intent.ACTION_VIEW, Uri.parse("about:blank"))
-                    "files" -> Intent(Intent.ACTION_GET_CONTENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE)
-                    "camera" -> Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
-                    else -> return JSONObject().put("ok", false).put("message", "App '$appId' unavailable on Android").toString()
-                }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                val msg = runCatching { context.startActivity(intent); "Launched $appId" }
-                    .getOrElse { "Could not launch $appId: ${it.message}" }
-                return JSONObject().put("ok", msg.startsWith("Launched")).put("message", msg).toString()
+            val task = java.util.concurrent.FutureTask<String> {
+                authorize()
+                check(incomingRemoteSessionId == sessionId && windowFocused &&
+                    store.getPref("perm_remote_control") == "true") { "Session inactive" }
+                val cmd = JSONObject(commandJson)
+                if (cmd.optString("cmd") == "LaunchApp") {
+                    val intent = when (cmd.getString("app_id")) {
+                        "settings" -> Intent(android.provider.Settings.ACTION_SETTINGS)
+                        "browser" -> Intent(Intent.ACTION_VIEW, Uri.parse("about:blank"))
+                        "files" -> Intent(Intent.ACTION_GET_CONTENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE)
+                        "camera" -> Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
+                        else -> error("App unavailable")
+                    }
+                    context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    "Launch requested"
+                } else {
+                    checkNotNull(remoteHostUiBridge).handleRemoteInput(commandJson)
+                }
             }
-            val bridge = remoteHostUiBridge ?: return JSONObject().put("ok", false)
-                .put("message", "Open NexRelay UI on phone for input control").toString()
-            val message = bridge.handleRemoteInput(commandJson)
-            return JSONObject().put("ok", true).put("message", message).toString()
+            mainHandler.post(task)
+            return try {
+                val message = task.get(2, java.util.concurrent.TimeUnit.SECONDS)
+                JSONObject().put("ok", true).put("message", message).toString()
+            } catch (_: Exception) {
+                task.cancel(false)
+                JSONObject().put("ok", false).put("message",
+                    "Input unavailable, unsupported or not confirmed by Android").toString()
+            }
         }
 
         override fun screenPreviewJson(sessionId: String): String {
@@ -1431,6 +1499,34 @@ class RelayEngine(private val context: Context) {
             notifyObservers()
         }
 
+        override fun partialDestination(): String {
+            authorize()
+            return File(context.filesDir,"partial-" + java.util.UUID.randomUUID()).absolutePath
+        }
+
+        override fun importPartial(json: String, path: String): String {
+            authorize()
+            val obj = JSONObject(json)
+            val url = obj.getString("url")
+            val name = obj.getString("filename")
+            val size = obj.getLong("bytes_done")
+            val total = obj.getLong("total_bytes")
+            val db = store.writableDatabase
+            db.beginTransaction()
+            try {
+                val id = store.insertDownloadHandoff("received",url,name,size,total,true,"Paused")
+                val dir = File(context.filesDir,"inbox/downloads${store.scope}/$id")
+                check(store.insertInbox(url,peerName,null,"text","received",size,"delivered") > 0)
+                ManagedDownload.adopt(java.net.URL(url),dir,File(path),size,total,
+                    obj.getString("validator"),obj.getString("sha256_hex"))
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            notifyObservers()
+            return "stored"
+        }
+
         override fun onIncomingDownload(handoffJson: String, remoteIp: String) {
             authorize()
             val obj = JSONObject(handoffJson)
@@ -1456,6 +1552,15 @@ class RelayEngine(private val context: Context) {
             authorize()
             check(store.getPref("perm_browse") != "false") { "Folder browsing is disabled for this device." }
             saf.listFolderJson(rootId, folderId)
+        }
+
+        override fun fileDigest(rootId: String, fileId: String): String {
+            fun checkRead() {
+                authorize()
+                check(store.getPref("perm_browse") != "false")
+            }
+            checkRead()
+            return saf.digest(rootId, fileId, ::checkRead)
         }
 
         override fun stagePullFile(rootId: String, fileId: String): String = run {
@@ -1503,10 +1608,12 @@ class RelayEngine(private val context: Context) {
 
         override fun phoneSummaryJson(): String {
             authorize()
-            val statusAllowed = store.getPref("phone_status") == "true"
-            val notifsAllowed = isPermEnabled("perm_notifications", false)
-            check(statusAllowed || notifsAllowed) { "Phone status and notifications are disabled for this PC." }
-            return PhoneIntegration.buildSummaryJson(context, notifsAllowed, reachableIp)
+            val grants = phoneAccess()
+            check(grants.any()) { "Phone integration disabled for this PC." }
+            val json = PhoneIntegration.buildSummaryJson(context, grants, reachableIp)
+            authorize()
+            check(grants.stillAllowed(phoneAccess())) { "Phone permissions changed." }
+            return json
         }
 
         override fun requestSensitivePreviewJson(itemId: String): String {
@@ -1526,6 +1633,8 @@ class RelayEngine(private val context: Context) {
             if (!allowed || owner != peerJson || !windowFocused) {
                 return JSONObject().put("ok", false).put("message", "Preview request denied or expired.").toString()
             }
+            authorize()
+            check(phoneAccess().notifications)
             val raw = RelayNotificationService.takeEphemeralPreview(itemId)
                 ?: return JSONObject().put("ok", false).put("message", "Preview unavailable or filtered (OTPs are never revealed).").toString()
             return JSONObject().put("ok", true).put("item_id", itemId).put("preview", raw).toString()

@@ -28,9 +28,12 @@ object RelayBridge {
         fun backfillJson(limit: Int): String
         fun onIncomingClipboard(text: String, remoteIp: String)
         fun onIncomingClipboardImage(name: String, savedPath: String, sha256Hex: String, remoteIp: String)
+        fun partialDestination(): String
+        fun importPartial(json: String, path: String): String
         fun onIncomingDownload(handoffJson: String, remoteIp: String)
         fun listRootsJson(): String
         fun listFolderJson(rootId: String, folderId: String): String
+        fun fileDigest(rootId: String, fileId: String): String
         fun stagePullFile(rootId: String, fileId: String): String
         fun prepareUploadDestination(rootId: String, folderId: String, name: String): String
         fun commitUploadDestination(rootId: String, folderId: String, name: String, stagedPath: String): String

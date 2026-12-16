@@ -129,6 +129,7 @@ pub enum AppEvent {
     RemoteScreenFrame(nexrelay_protocol::ScreenFrame),
     RemoteControlChanged,
     DeviceResponse(String),
+    PhoneStatus(String),
     PeerReachable {
         ip: Ipv4Addr,
         rtt_ms: Option<u64>,
@@ -302,6 +303,19 @@ pub fn spawn_listener(
     })
 }
 
+fn command_response(result: Result<String>) -> serde_json::Value {
+    serde_json::json!({"ok":result.is_ok(),"message":result.unwrap_or_else(|e|e.to_string())})
+}
+
+#[test]
+fn command_failure_is_not_a_receipt() {
+    assert_eq!(
+        command_response(Err(anyhow::anyhow!("denied")))["ok"],
+        false
+    );
+    assert_eq!(command_response(Ok("sent".into()))["ok"], true);
+}
+
 async fn handle_share(
     share: IncomingShare,
     peer: &Peer,
@@ -324,6 +338,7 @@ async fn handle_share(
                     backfill_v1: true,
                     clipboard_image: true,
                     sync_v2: true,
+                    download_partial:true,
                     ..Default::default()
                 })
                 .await
@@ -334,13 +349,15 @@ async fn handle_share(
             let db = storage::open_db(root)?;
             let perms = storage::read_peer_permissions(&db)?;
             if !perms.allow_media_controls {
-                return reply.send_json(&serde_json::json!({"message":"Denied: controls disabled for this device"})).await;
+                return reply.send_json(&serde_json::json!({"ok":false,"message":"Denied: controls disabled for this device"})).await;
             }
             let (tx,rx)=oneshot::channel();
             events.send(AppEvent::Control(action,tx));
             let approved=matches!(timeout(Duration::from_secs(12),rx).await,Ok(Ok(true)));
-            let message=if approved && reply.connected(){crate::device::dispatch(action)?;"Dispatched on PC"}else{"Denied or expired"};
-            reply.send_json(&serde_json::json!({"message":message})).await
+            let result=if approved && reply.connected() && storage::read_peer_permissions(&db)?.allow_media_controls {
+                crate::device::dispatch(action).map(|_|"Dispatched on PC".to_string())
+            } else {Err(anyhow::anyhow!("Denied or expired"))};
+            reply.send_json(&command_response(result)).await
         }
         Share::StartControlSession => {
             let reply = share.receive(None).await?;
@@ -410,10 +427,11 @@ async fn handle_share(
                         .await;
                 }
             }
-            let message = crate::device::execute_control_command(&cmd, &crate::device::Win32PowerExecutor)?;
-            reply
-                .send_json(&serde_json::json!({"ok": true, "message": message}))
-                .await
+            if !reply.connected() || !storage::read_peer_permissions(&db)?.allow_remote_control || !crate::device::is_valid_session(&sid,peer) {
+                return reply.send_json(&serde_json::json!({"ok":false,"message":"Session revoked"})).await;
+            }
+            let result = crate::device::execute_control_command(&cmd,&crate::device::Win32PowerExecutor);
+            reply.send_json(&command_response(result)).await
         }
         Share::ScreenPreviewRequest { session_id } => {
             let sid = session_id.clone();
@@ -541,6 +559,17 @@ async fn handle_share(
             events.send(AppEvent::InboxUpdated);
             reply.confirm().await
         }
+        Share::DownloadPartial {..} => {
+            let offer=share.item.clone();
+            let stage=tempfile::tempdir_in(root)?;
+            let reply=share.receive(Some(&stage.path().join("content.part"))).await?;
+            let root=root.to_path_buf();
+            let name=peer.name.clone();
+            tokio::task::spawn_blocking(move || crate::download_manager::import_partial(&root,&name,&offer,&stage)).await??;
+            events.send(AppEvent::DownloadsUpdated);
+            events.send(AppEvent::InboxUpdated);
+            reply.confirm().await
+        }
         Share::DownloadHandoff {
             url,
             filename,
@@ -636,6 +665,7 @@ async fn handle_share(
             let listing=crate::roots::list(&db,root_id,folder_id.as_deref())?;
             share.receive(None).await?.send_json(&listing).await
         }
+        Share::FileDigest {..} => anyhow::bail!("Sync digest host runs on Android"),
         Share::PullFile{root_id,file_id}=>{
             let root_id=root_id.clone();
             let file_id=file_id.clone();
@@ -762,6 +792,8 @@ pub fn spawn_probe(runtime: &Runtime, peer: Peer, hint_ip: Option<Ipv4Addr>, eve
                         {
                             events.send(AppEvent::InboxUpdated);
                         }
+                    } else {
+                        events.send(AppEvent::PeerFeatures(Default::default()));
                     }
                 }
             }

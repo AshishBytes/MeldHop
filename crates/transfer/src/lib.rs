@@ -290,10 +290,24 @@ pub(crate) async fn store_file_bounded(
     cancel: Option<&AtomicBool>,
     progress: Option<&ProgressCallback>,
 ) -> Result<u64> {
+    store_payload(stream, destination, max_size, None, cancel, progress).await
+}
+
+async fn store_payload(
+    stream: &mut (impl tokio::io::AsyncRead + Unpin),
+    destination: &Path,
+    max_size: u64,
+    prefix: Option<(u64, &str)>,
+    cancel: Option<&AtomicBool>,
+    progress: Option<&ProgressCallback>,
+) -> Result<u64> {
     let mut length = [0; 8];
     stream.read_exact(&mut length).await?;
     let size = u64::from_be_bytes(length);
     ensure!(size <= max_size, "payload exceeds size limit");
+    if let Some((bytes, _)) = prefix {
+        ensure!(size == bytes, "Download prefix length mismatch");
+    }
     ensure!(!destination.try_exists()?, "destination already exists");
     let parent = destination
         .parent()
@@ -314,9 +328,8 @@ pub(crate) async fn store_file_bounded(
             "transfer cancelled"
         );
         let limit = remaining.min(BUFFER as u64) as usize;
-        let Some(count) = stream.read(&mut buffer[..limit]).await? else {
-            bail!("incomplete payload")
-        };
+        let count = stream.read(&mut buffer[..limit]).await?;
+        ensure!(count != 0, "incomplete payload");
         hash.update(&buffer[..count]);
         file.write_all(&buffer[..count]).await?;
         remaining -= count as u64;
@@ -335,10 +348,17 @@ pub(crate) async fn store_file_bounded(
         hash.finish().as_ref() == expected,
         "payload digest mismatch"
     );
-    ensure!(
-        stream.read(&mut buffer[..1]).await?.is_none(),
-        "trailing data"
-    );
+    if let Some((_, checksum)) = prefix {
+        let hex = expected
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        ensure!(
+            checksum.eq_ignore_ascii_case(&hex),
+            "Download prefix digest mismatch"
+        );
+    }
+    ensure!(stream.read(&mut buffer[..1]).await? == 0, "trailing data");
     file.flush().await?;
     file.sync_all().await?;
     drop(file);
@@ -450,6 +470,51 @@ mod tests {
         assert_eq!(received.unwrap(), data.len() as u64);
         assert_eq!(sent.unwrap(), data.len() as u64);
         assert_eq!(std::fs::read(output).unwrap(), data);
+    }
+
+    #[tokio::test]
+    async fn download_prefix_enforces_manifest_frame_and_publication() -> Result<()> {
+        let dir = tempdir()?;
+        let dest = dir.path().join("prefix");
+        let digest = sha256_bytes(b"abc");
+        let checksum = sha256_hex(b"abc");
+        let frame = [3u64.to_be_bytes().as_slice(), b"abc", &digest].concat();
+        let mut wrong = frame.clone();
+        wrong[9] ^= 1;
+        let mut extra = frame.clone();
+        extra.push(1);
+        let cancel = AtomicBool::new(true);
+        for (mut bytes, len, sha, flag) in [
+            (&frame[..], 2, checksum.as_str(), None),
+            (&frame[..], 3, "wrong", None),
+            (&wrong[..], 3, &checksum, None),
+            (&extra[..], 3, &checksum, None),
+            (&frame[..10], 3, &checksum, None),
+            (&frame[..], 3, &checksum, Some(&cancel)),
+        ] {
+            assert!(
+                store_payload(&mut bytes, &dest, 3, Some((len, sha)), flag, None)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(std::fs::read_dir(dir.path())?.count(), 0);
+        }
+        assert!(
+            store_payload(&mut &frame[..], &dest, 2, None, None, None)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            store_payload(&mut &frame[..], &dest, 3, Some((3, &checksum)), None, None).await?,
+            3
+        );
+        assert!(
+            store_payload(&mut &frame[..], &dest, 3, Some((3, &checksum)), None, None)
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&dest)?, b"abc");
+        Ok(())
     }
 
     #[tokio::test]

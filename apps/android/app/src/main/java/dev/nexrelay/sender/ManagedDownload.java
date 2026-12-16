@@ -23,6 +23,69 @@ public final class ManagedDownload {
         } catch (NoSuchAlgorithmException e) { throw new IOException(e); }
     }
 
+    static boolean strong(String etag) {
+        if (etag == null || etag.length() < 3 || etag.length() > 512 ||
+                etag.charAt(0) != '"' || etag.charAt(etag.length()-1) != '"') return false;
+        for (int i=1; i<etag.length()-1; i++) {
+            char c = etag.charAt(i);
+            if (c < 33 || c > 126 || c == '"') return false;
+        }
+        return true;
+    }
+
+    static final class Prefix {
+        final String validator, sha256;
+        final long length, total;
+        Prefix(String validator, byte[] hash, long length, long total) {
+            this.validator = validator;
+            this.length = length;
+            this.total = total;
+            StringBuilder out = new StringBuilder();
+            for (byte b : hash) out.append(String.format("%02x", b & 255));
+            this.sha256 = out.toString();
+        }
+    }
+
+    static Prefix verified(URL url, File dir) throws IOException {
+        File part = new File(dir, "content.part");
+        try (DataInputStream in = new DataInputStream(new FileInputStream(new File(dir,"validator")))) {
+            String source = in.readUTF();
+            String etag = in.readUTF();
+            long total = in.readLong();
+            byte[] digest = new byte[32];
+            in.readFully(digest);
+            if (!url.toExternalForm().equals(source) || !strong(etag) || part.length() <= 0
+                    || part.length() >= total || total > MAX || !MessageDigest.isEqual(digest,hash(part)))
+                throw new IOException("Checkpoint changed. Restart to download again.");
+            return new Prefix(etag, digest, part.length(), total);
+        }
+    }
+
+    static void adopt(URL url, File dir, File staged, long bytes, long total,
+                      String etag, String expectedHash) throws IOException {
+        if (!"https".equals(url.getProtocol()) || url.getUserInfo()!=null || url.getHost().isEmpty()
+                || url.getRef()!=null || !strong(etag) || bytes<=0 || bytes>=total || total>MAX
+                || staged.length()!=bytes) throw new IOException("Invalid download checkpoint");
+        byte[] digest = hash(staged);
+        if (!new Prefix(etag,digest,bytes,total).sha256.equals(expectedHash))
+            throw new IOException("Partial digest mismatch");
+        if (!dir.mkdirs()) throw new IOException("Download folder already exists");
+        File state = new File(dir,"validator");
+        try {
+            try (DataOutputStream out = new DataOutputStream(new FileOutputStream(state))) {
+                out.writeUTF(url.toExternalForm());
+                out.writeUTF(etag);
+                out.writeLong(total);
+                out.write(digest);
+            }
+            if (!staged.renameTo(new File(dir,"content.part"))) throw new IOException("Cannot install checkpoint");
+        } catch (IOException e) {
+            state.delete();
+            dir.delete();
+            throw e;
+        }
+    }
+
     public static void run(URL url, File dir, boolean restart, AtomicBoolean pause, Progress progress) throws IOException {
         if (!"https".equals(url.getProtocol()) || url.getUserInfo() != null) throw new IOException("HTTPS link required");
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Cannot create download folder");
@@ -33,17 +96,9 @@ public final class ManagedDownload {
         String validator = "";
         long total = -1;
         if (offset > 0) {
-            if (!state.isFile()) throw new IOException("No checkpoint. Restart to download again.");
-            try (DataInputStream in = new DataInputStream(new FileInputStream(state))) {
-                String source = in.readUTF();
-                validator = in.readUTF();
-                total = in.readLong();
-                byte[] digest = new byte[32];
-                in.readFully(digest);
-                if (!url.toExternalForm().equals(source) || validator.isEmpty() || offset >= total ||
-                        total > MAX || !MessageDigest.isEqual(digest,hash(partial)))
-                    throw new IOException("Checkpoint changed. Restart to download again.");
-            }
+            Prefix prefix = verified(url,dir);
+            validator = prefix.validator;
+            total = prefix.total;
         }
         HttpURLConnection http = (HttpURLConnection) url.openConnection();
         http.setConnectTimeout(10000);
@@ -68,7 +123,7 @@ public final class ManagedDownload {
             } else {
                 if (code != 200 || length < 0 || length > MAX) throw new IOException("Direct HTTPS file with known length required");
                 total = length;
-                validator = etag != null && etag.matches("\"[^\"]+\"") ? etag : "";
+                validator = strong(etag) ? etag : "";
             }
             if (dir.getUsableSpace() < length) throw new IOException("Not enough storage");
             long done = offset;

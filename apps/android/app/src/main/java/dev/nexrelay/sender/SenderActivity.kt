@@ -112,6 +112,7 @@ class SenderActivity : Activity() {
     )
 
     private lateinit var engine: RelayEngine
+    private lateinit var remoteHost: RemoteHost
     private var tab = MainTab.WORKSPACE
     private var filesSub = FilesSub.PHONE_FILES
 
@@ -458,71 +459,22 @@ class SenderActivity : Activity() {
         super.onCreate(savedInstanceState)
         engine = (application as NexRelayApp).engine
         manualIpDraft = engine.getManualPeerIp()
-        engine.remoteHostUiBridge = object : RelayEngine.RemoteHostUiBridge {
-            override fun captureWindowJpegBase64(): Triple<Int, Int, String>? {
-                var result: Triple<Int, Int, String>? = null
-                val latch = java.util.concurrent.CountDownLatch(1)
-                runOnUiThread {
-                    try {
-                        val v = window.decorView.rootView
-                        if (v.width > 0 && v.height > 0) {
-                            val bmp = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
-                            val c = android.graphics.Canvas(bmp)
-                            v.draw(c)
-                            val targetW = 360.coerceAtMost(v.width)
-                            val targetH = ((v.height.toLong() * targetW) / v.width).toInt().coerceAtLeast(1)
-                            val scaled = Bitmap.createScaledBitmap(bmp, targetW, targetH, true)
-                            if (scaled !== bmp) bmp.recycle()
-                            val baos = java.io.ByteArrayOutputStream()
-                            scaled.compress(Bitmap.CompressFormat.JPEG, 55, baos)
-                            scaled.recycle()
-                            val b64 = android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP)
-                            result = Triple(targetW, targetH, b64)
-                        }
-                    } catch (_: Exception) {
-                    } finally {
-                        latch.countDown()
-                    }
-                }
-                latch.await(2, java.util.concurrent.TimeUnit.SECONDS)
-                return result
-            }
-
-            override fun handleRemoteInput(cmdJson: String): String {
-                val cmd = org.json.JSONObject(cmdJson)
-                return when (cmd.optString("cmd")) {
-                    "TypeText" -> {
-                        val text = cmd.optString("text")
-                        runOnUiThread {
-                            noteDraft = (noteDraft + text).take(4096)
-                            workspaceComposerEdit.setText(noteDraft)
-                            workspaceComposerEdit.setSelection(noteDraft.length)
-                        }
-                        "Typed ${text.length} chars into composer"
-                    }
-                    "Gesture" -> {
-                        val name = cmd.optString("name")
-                        runOnUiThread {
-                            when (name) {
-                                "home" -> startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME))
-                                "back" -> {
-                                    if (renderedTab != MainTab.WORKSPACE) switchTab(MainTab.WORKSPACE)
-                                    else moveTaskToBack(true)
-                                }
-                                "recents" -> Toast.makeText(this@SenderActivity, "OS Recents requires system Accessibility service permission", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                        "Dispatched gesture $name"
-                    }
-                    "Scroll" -> {
-                        val dy = cmd.optInt("dy", 0)
-                        runOnUiThread { contentScroll.smoothScrollBy(0, dy) }
-                        "Scrolled NexRelay view"
-                    }
-                    else -> "Handled ${cmd.optString("cmd")} inside NexRelay (system-wide pointer requires Accessibility consent)"
-                }
-            }
-        }
+        remoteHost = RemoteHost(this,
+            append = { text ->
+                require(noteDraft.length + text.length <= 4096) { "Composer is full" }
+                workspaceComposerEdit.setText(noteDraft + text)
+                workspaceComposerEdit.setSelection(workspaceComposerEdit.length())
+            },
+            scroll = { dy ->
+                val before = contentScroll.scrollY
+                contentScroll.scrollBy(0, dy)
+                contentScroll.scrollY != before
+            },
+            back = {
+                if (renderedTab == MainTab.WORKSPACE) moveTaskToBack(true)
+                else { switchTab(MainTab.WORKSPACE); true }
+            })
+        engine.remoteHostUiBridge = remoteHost
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 100)
@@ -1430,6 +1382,7 @@ class SenderActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (engine.remoteHostUiBridge === remoteHost) engine.remoteHostUiBridge = null
         engine.removeObserver(observer)
         super.onDestroy()
     }
@@ -2863,13 +2816,13 @@ class SenderActivity : Activity() {
         addSectionTitle("Folder pair")
         makeCard(bg = COL_BLUE_SOFT, stroke = COL_BLUE_BORDER, radiusDp = 16) {
             addView(TextView(this@SenderActivity).apply {
-                text = "Pair saved · Automatic sync coming"
+                text = "Automatic sync runs on Windows"
                 textSize = 14.5f
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(COL_BLUE_DARK)
             })
             addView(TextView(this@SenderActivity).apply {
-                text = "Choose a local Android folder, sync direction, and conflict rule now. Windows endpoint folder selection happens on that device."
+                text = "Grant the folder here. On Windows, open Files and save a folder pair, then enable automatic sync. Preferences saved below stay on this phone."
                 textSize = 12.5f
                 setTextColor(COL_TEXT_SECONDARY)
                 setPadding(0, dp(4), 0, 0)
@@ -3196,12 +3149,8 @@ class SenderActivity : Activity() {
                                     lightAlertBuilder().setTitle("Replace this partial download?")
                                         .setNegativeButton("Cancel",null).setPositiveButton("Restart") { _,_ -> engine.download(d,true); render() }.show()
                                 })
-                                if (engine.peerJson != null) {
-                                    addView(makeSecondaryButton("Send partial to PC") {
-                                        engine.sendFiles(listOf(Uri.fromFile(partFile)), listOf("${label}.part")) { ok, _ ->
-                                            if (ok) engine.sendDownloadHandoff(d.url, label, partial, d.totalBytes, true)
-                                        }
-                                    })
+                                if (engine.peerFeatures?.optBoolean("download_partial") == true) {
+                                    addView(makeSecondaryButton("Send partial to PC") { engine.sendPartial(d, label) })
                                 }
                             }
                         }
@@ -3308,6 +3257,16 @@ class SenderActivity : Activity() {
                     engine.setPermEnabled("perm_notifications", !notifEnabled)
                     render()
                 }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+                for ((key, label) in listOf("perm_contacts" to "Share contacts", "perm_calls" to "Share call history and call state")) {
+                    val enabled = engine.isPermEnabled(key, false)
+                    addView(makeSecondaryButton("$label - " + if (enabled) "On" else "Off") {
+                        engine.setPermEnabled(key, !enabled)
+                        if (!enabled) requestPermissions(if (key == "perm_contacts")
+                            arrayOf(android.Manifest.permission.READ_CONTACTS)
+                        else arrayOf(android.Manifest.permission.READ_CALL_LOG, android.Manifest.permission.READ_PHONE_STATE), 202)
+                        render()
+                    })
+                }
                 addView(makeSecondaryButton("Phone integration filters & permissions…") {
                     val box = LinearLayout(this@SenderActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(8), dp(14), dp(8)) }
                     var pkgs = engine.getBlockedNotifPackages()
@@ -3321,13 +3280,6 @@ class SenderActivity : Activity() {
                     box.addView(makeSecondaryButton("Open OS Notification Listener Settings") {
                         runCatching { startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")) }
                     }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
-                    box.addView(makeSecondaryButton("Grant Contacts / Call log / Phone state") {
-                        requestPermissions(arrayOf(
-                            android.Manifest.permission.READ_CONTACTS,
-                            android.Manifest.permission.READ_CALL_LOG,
-                            android.Manifest.permission.READ_PHONE_STATE
-                        ), 202)
-                    }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
                     lightAlertBuilder().setTitle("Phone integration privacy").setView(box)
                         .setNegativeButton("Cancel", null)
                         .setPositiveButton("Save filters") { _, _ -> engine.setBlockedNotifPackages(pkgs) }

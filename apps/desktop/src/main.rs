@@ -35,9 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         options,
         Box::new(move |cc| {
             app::configure_ui(&cc.egui_ctx);
-            let mut app = app::NexRelayApp::new(runtime)?;
-            app.mark_theme_applied();
-            Ok(Box::new(app))
+            Ok(Box::new(app::Startup::new(runtime)))
         }),
     )?;
     Ok(())

@@ -170,11 +170,11 @@ gh attestation verify nexrelay-android-<tag>.apk -R AshishBytes/NexRelay-rs
 | Task | How to do it |
 | --- | --- |
 | **Send files or folders from Windows** | Drag files/folders into **Workspace** or use the file/folder picker, then send to your paired phone. |
-| **Send from Android via Share sheet** | In any app (screenshots, gallery, browser), tap **Share -> NexRelay**, then choose **My PC**. |
+| **Send from Android via Share sheet** | In any app (screenshots, gallery, browser), tap **Share -> NexRelay**, review the attachments, choose **My PC** and tap **Send**. |
 | **Send notes or links** | Type text or an `http://` / `https://` URL into the **Workspace** composer on either device and send. |
 | **Share clipboard manually** | Click/tap **Send clipboard** to preview clipboard text before sending over mTLS. Opt-in automatic sync is configurable per device. |
 | **Browse phone folders on Windows** | On Android under **Files**, grant read access to specific folders via Android's folder picker (SAF); browse and pull files from **Files** on Windows. |
-| **Hand off a download link** | Open **Files -> Downloads**, enter a URL and optional filename, and tap **Send download link** (`Resume download` appears only when supported). |
+| **Hand off a download link** | Open **Files -> Downloads**, enter a URL and optional filename, and tap **Send download link** to share metadata. |
 | **Pair folder sync profiles** | Open **Files -> Folder sync** on Windows to choose a local folder and a granted phone folder (see [Notes and limitations](#notes-and-limitations)). |
 | **Inspect connection / manual IP** | Open **Devices** -> **Connection details** to view mDNS/manual IPv4 fallback, RTT latency, and peer TLS fingerprints, or click **Forget device**. |
 
@@ -184,10 +184,11 @@ gh attestation verify nexrelay-android-<tag>.apk -R AshishBytes/NexRelay-rs
 
 - **Firewall & local ports:** NexRelay discovers peers using multicast DNS (`UDP 5353`), runs trusted mTLS/QUIC transfers on `UDP 46272`, and binds an ephemeral UDP port for initial QR enrollment. When Windows prompts for firewall access on your Wi-Fi/hotspot profile, permit `nexrelay-desktop.exe` (or `nexrelay.exe`).
 - **Hotspot & router isolation:** Networks with AP/client isolation (such as guest Wi-Fi) or blocked multicast block direct discovery and UDP peer traffic. If mDNS discovery is blocked on an otherwise reachable LAN, enter the peer's IPv4 address manually under **Connection details**.
-- **Single-item Share sheet & 1 GiB limit:** Android's Share intent currently handles one file or text/link payload per Share invocation. Individual transfers are framed up to `1 GiB` (`1,073,741,824` bytes) per payload.
-- **Unfinished roadmap slices:**
-  - **Folder sync (`M4`):** Folder sync pair configuration (PC folder, granted Android SAF root, direction, conflict policy, pause state) is persisted locally, while automatic background file-tree synchronization is still under development.
-  - **Remote connectivity (`M5`):** An explicit off-LAN relay state is reserved in device status; transfers remain strictly local (LAN/hotspot) without cloud relays.
+- **Sharing and size limits.** Android stages single and multiple file shares in an editable preview. Confirm a receipt for each attachment. Legacy file frames allow 1 GiB. Peers advertising `resume_v1` support recoverable files up to 64 GiB.
+- **Folder sync.** Choose a granted phone root on Windows. Grant write access on Android for uploads. Use **Sync now** or enable the five-minute schedule for the selected device while the desktop app runs. Both peers need the new digest capability. The first scan compares contents without trusting legacy timestamps. Keep both preserves divergent versions. PC edits to an existing phone file are uploaded as a named sibling because Android storage providers may handle replacement differently.
+- **Downloads.** Link sharing never starts an HTTP request automatically. A paused HTTPS file with a strong ETag can be sent to an updated peer with **Send partial**. Choose Resume on the receiver. If the server has changed or ignores Range, choose Restart for a new copy.
+- **Phone permissions.** Under Android **Devices**, authorize status, notifications and DND, contacts, and calls individually for each PC. Select the matching display categories under **Devices** on Windows. Android runtime permissions are also required. SMS dispatch remains unavailable.
+- **Connectivity.** Peer traffic stays on the LAN or hotspot. An external download requires access to its HTTPS origin.
 
 ---
 
@@ -341,8 +342,8 @@ See [SECURITY.md](SECURITY.md) for the full threat model and private vulnerabili
 | **M1 · Secure Hotspot Transfer** | Complete | CLI tools, QR pairing, authenticated transfer, SHA-256 verification |
 | **M2 · Native Apps** | Complete | Windows desktop GUI, Android Share menu, SAF folder picker, QR scanner |
 | **M3 · Trusted Workspace** | Complete | Persistent mTLS trust, SQLite timeline history, receipts, clipboard modal, retry |
-| **M4 · Folder Sync Engine** | In Progress | Folder pair configuration UI built; automatic background sync pending |
-| **M5 · Remote Connectivity** | Planned | Explicit off-LAN relay state reserved; local offline operation stays default |
+| **M4 · Folder Sync Engine** | In Progress | Content-based sync, version recovery and opt-in scheduling implemented. Physical SAF verification pending |
+| **M5 - Desktop and phone integration** | In progress | Clipboard, tray, phone controls and notification filters require physical acceptance. Off-LAN connectivity is a separate future transport. |
 
 See [docs/roadmap.md](docs/roadmap.md) for verification logs and device check records.
 

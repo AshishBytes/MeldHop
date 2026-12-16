@@ -32,6 +32,23 @@ public class DownloadTest {
         AtomicBoolean pause=new AtomicBoolean();
         ManagedDownload.run(url,dir,false,pause,(n,t)->pause.set(true));
         pause.set(false);
+        ManagedDownload.Prefix p = ManagedDownload.verified(url,dir);
+        File incoming = new File(dir,"incoming");
+        File received = new File(dir,"received");
+        Files.copy(new File(dir,"content.part").toPath(), incoming.toPath());
+        for (String bad : new String[]{"", "W/"+p.validator, "\"a\r\nx\""}) {
+            try { ManagedDownload.adopt(url,received,incoming,p.length,p.total,bad,p.sha256); throw new AssertionError(); }
+            catch (IOException expected) { if (received.exists()) throw new AssertionError(); }
+        }
+        try { ManagedDownload.adopt(url,received,incoming,p.length,p.total,p.validator,"bad"); throw new AssertionError(); }
+        catch (IOException expected) { if (received.exists()) throw new AssertionError(); }
+        ManagedDownload.adopt(url,received,incoming,p.length,p.total,p.validator,p.sha256);
+        try { ManagedDownload.verified(new URL("https://example.invalid/other"), received); throw new AssertionError(); }
+        catch (IOException expected) { /* URL binding */ }
+        ManagedDownload.run(url,received,false,pause,(n,t)->{});
+        if(!Arrays.equals(content,Files.readAllBytes(new File(received,"download").toPath()))) throw new AssertionError();
+        Files.delete(new File(received,"download").toPath());
+        Files.delete(received.toPath());
         for (mode=1;mode<=3;mode++) {
             try { ManagedDownload.run(url,dir,false,pause,(n,t)->{}); throw new AssertionError("invalid response accepted"); }
             catch (IOException expected) { if(new File(dir,"content.part").length()!=65536) throw new AssertionError(); }

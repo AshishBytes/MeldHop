@@ -415,7 +415,7 @@ class InboxStore(private val context: Context, val scope: String = "") :
         totalBytes: Long?,
         resumable: Boolean,
         status: String
-    ) {
+    ): Long {
         val cv = ContentValues().apply {
             put("direction", direction)
             put("url", url)
@@ -425,7 +425,7 @@ class InboxStore(private val context: Context, val scope: String = "") :
             put("resumable", if (resumable) 1 else 0)
             put("status", status)
         }
-        writableDatabase.insert("download_handoffs", null, cv)
+        return writableDatabase.insertOrThrow("download_handoffs", null, cv)
     }
 
     fun listDownloadHandoffs(): List<DownloadHandoffItem> {

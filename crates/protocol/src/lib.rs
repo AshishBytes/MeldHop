@@ -60,8 +60,12 @@ pub struct Features {
     pub remote_control: bool,
     pub backfill_v1: bool,
     pub notifications: bool,
+    pub contacts: bool,
+    pub calls: bool,
     pub clipboard_image: bool,
     pub sync_v2: bool,
+    pub sync_digest: bool,
+    pub download_partial: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -375,6 +379,18 @@ pub enum Share {
         total_bytes: Option<u64>,
         resumable: bool,
     },
+    DownloadPartial {
+        url: String,
+        filename: String,
+        bytes_done: u64,
+        total_bytes: u64,
+        validator: String,
+        sha256_hex: String,
+    },
+    FileDigest {
+        root_id: String,
+        file_id: String,
+    },
     ListRoots,
     ListFolder {
         root_id: String,
@@ -614,7 +630,42 @@ impl Share {
                     validate_opaque_id(id)?;
                 }
             }
-            Self::PullFile { root_id, file_id }
+            Self::DownloadPartial {
+                url,
+                filename,
+                bytes_done,
+                total_bytes,
+                validator,
+                sha256_hex,
+            } => {
+                Self::DownloadHandoff {
+                    url: url.clone(),
+                    filename: Some(filename.clone()),
+                    bytes_done: *bytes_done,
+                    total_bytes: Some(*total_bytes),
+                    resumable: true,
+                }
+                .validate()?;
+                let host = url
+                    .strip_prefix("https://")
+                    .and_then(|s| s.split(['/', '?', '#']).next())
+                    .unwrap_or_default();
+                ensure!(
+                    !host.is_empty() && !host.contains('@') && !url.contains(['\\', '#']),
+                    "invalid partial URL"
+                );
+                ensure!(
+                    *bytes_done > 0 && bytes_done < total_bytes && *total_bytes <= STREAM_LIMIT,
+                    "invalid partial size"
+                );
+                ensure!(strong_etag(validator), "strong ETag required");
+                ensure!(
+                    sha256_hex.len() == 64 && sha256_hex.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "invalid partial digest"
+                );
+            }
+            Self::FileDigest { root_id, file_id }
+            | Self::PullFile { root_id, file_id }
             | Self::PullFileRange {
                 root_id, file_id, ..
             } => {
@@ -824,7 +875,7 @@ fn features_backward_compat_and_state_models() {
     let legacy: Features = serde_json::from_str(r#"{"resume_v1":true,"browse":true}"#).unwrap();
     assert!(legacy.resume_v1);
     assert!(legacy.browse);
-    assert!(!legacy.phone_status);
+    assert!(!legacy.phone_status && !legacy.notifications && !legacy.contacts && !legacy.calls);
     assert!(!legacy.browse_write);
     assert!(!legacy.remote_control);
     assert!(!legacy.backfill_v1);
@@ -838,8 +889,12 @@ fn features_backward_compat_and_state_models() {
         remote_control: true,
         backfill_v1: true,
         notifications: true,
+        contacts: true,
+        calls: true,
         clipboard_image: true,
         sync_v2: true,
+        sync_digest: true,
+        download_partial: true,
     };
     let round: Features = serde_json::from_str(&serde_json::to_string(&full).unwrap()).unwrap();
     assert_eq!(round, full);
@@ -964,4 +1019,104 @@ fn clipboard_image_and_private_clip_validation() {
         .validate()
         .is_err()
     );
+}
+
+pub fn strong_etag(value: &str) -> bool {
+    (3..=512).contains(&value.len())
+        && value.starts_with('"')
+        && value.ends_with('"')
+        && value
+            .bytes()
+            .skip(1)
+            .take(value.len() - 2)
+            .all(|b| b.is_ascii_graphic() && b != b'"')
+}
+
+impl Features {
+    pub fn phone_enabled(&self) -> bool {
+        self.phone_status || self.notifications || self.calls || self.contacts
+    }
+
+    pub fn filter_summary(&self, data: &mut PhoneSummaryPayload) {
+        let dnd = (data.telemetry.can_toggle_dnd, data.telemetry.dnd_enabled);
+        if !self.phone_status {
+            data.telemetry = PhoneTelemetry::default();
+        }
+        data.telemetry.can_toggle_dnd = self.notifications && dnd.0;
+        data.telemetry.dnd_enabled = self.notifications && dnd.1;
+        if !self.notifications {
+            data.notifications.clear();
+        }
+        if !self.contacts {
+            data.contacts.clear();
+            for call in &mut data.recent_calls {
+                call.name.clear();
+            }
+        }
+        if !self.calls {
+            data.recent_calls.clear();
+            data.active_call_state = None;
+        }
+    }
+}
+
+#[test]
+fn independent_phone_grants_filter_legacy_data() {
+    for i in 0..16 {
+        let f = Features {
+            phone_status: i & 1 != 0,
+            notifications: i & 2 != 0,
+            contacts: i & 4 != 0,
+            calls: i & 8 != 0,
+            ..Default::default()
+        };
+        let mut data = PhoneSummaryPayload {
+            telemetry: PhoneTelemetry {
+                battery_percent: 77,
+                can_toggle_dnd: true,
+                ..Default::default()
+            },
+            contacts: vec![Default::default()],
+            notifications: vec![Default::default()],
+            recent_calls: vec![PhoneCallLogEntry {
+                name: "Private".into(),
+                ..Default::default()
+            }],
+            active_call_state: Some("Idle".into()),
+            ..Default::default()
+        };
+        f.filter_summary(&mut data);
+        assert_eq!(f.phone_enabled(), i != 0);
+        assert_eq!(data.telemetry.battery_percent == 77, f.phone_status);
+        assert_eq!(data.telemetry.can_toggle_dnd, f.notifications);
+        assert_eq!(!data.notifications.is_empty(), f.notifications);
+        assert_eq!(!data.contacts.is_empty(), f.contacts);
+        assert_eq!(!data.recent_calls.is_empty(), f.calls);
+        assert_eq!(data.active_call_state.is_some(), f.calls);
+        if f.calls {
+            assert_eq!(!data.recent_calls[0].name.is_empty(), f.contacts);
+        }
+    }
+}
+
+#[test]
+fn partial_requires_strong_resource_identity() {
+    for tag in ["", "W/\"abc\"", "yesterday", "\"x\r\nheader\"", "é"] {
+        assert!(!strong_etag(tag));
+    }
+    let part = |url: &str, size| Share::DownloadPartial {
+        url: url.into(),
+        filename: "x".into(),
+        bytes_done: size,
+        total_bytes: 5,
+        validator: "\"v1\"".into(),
+        sha256_hex: "a".repeat(64),
+    };
+    assert!(part("https://host/x", 3).validate().is_ok());
+    for url in ["http://host/x", "https://a@host/x", "https:///x"] {
+        assert!(part(url, 3).validate().is_err());
+    }
+    for size in [0, 5, 6] {
+        assert!(part("https://host/x", size).validate().is_err());
+    }
 }

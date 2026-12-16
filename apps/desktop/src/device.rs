@@ -115,24 +115,21 @@ impl PowerExecutor for Win32PowerExecutor {
                 Ok(())
             }
             "sleep" => {
-                Command::new("rundll32.exe")
-                    .args(["powrprof.dll,SetSuspendState", "0,1,0"])
-                    .spawn()
-                    .context("suspend PC")?;
+                #[link(name = "powrprof")]
+                unsafe extern "system" {
+                    fn SetSuspendState(hibernate: u8, force: u8, disable_wake: u8) -> u8;
+                }
+                ensure!(
+                    unsafe { SetSuspendState(0, 0, 0) } != 0,
+                    "Sleep request failed"
+                );
                 Ok(())
             }
-            "restart" => {
-                Command::new("shutdown.exe")
-                    .args(["/r", "/t", "5"])
-                    .spawn()
-                    .context("restart PC")?;
-                Ok(())
-            }
-            "shutdown" => {
-                Command::new("shutdown.exe")
-                    .args(["/s", "/t", "5"])
-                    .spawn()
-                    .context("shutdown PC")?;
+            "restart" | "shutdown" => {
+                let status = Command::new("shutdown.exe")
+                    .args([if op == "restart" { "/r" } else { "/s" }, "/t", "5"])
+                    .status()?;
+                ensure!(status.success(), "Windows rejected {op}");
                 Ok(())
             }
             _ => bail!("unsupported power action"),
@@ -142,8 +139,6 @@ impl PowerExecutor for Win32PowerExecutor {
 
 #[link(name = "user32")]
 unsafe extern "system" {
-    fn keybd_event(key: u8, scan: u8, flags: u32, extra: usize);
-    fn mouse_event(flags: u32, dx: i32, dy: i32, data: i32, extra: usize);
     fn SendInput(count: u32, inputs: *const WinInput, size: i32) -> u32;
     fn GetSystemMetrics(index: i32) -> i32;
     fn GetDC(hwnd: isize) -> isize;
@@ -190,9 +185,20 @@ struct KeybdInput {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
+struct MouseInput {
+    dx: i32,
+    dy: i32,
+    data: i32,
+    flags: u32,
+    time: u32,
+    extra: usize,
+}
+
+#[repr(C)]
 union WinInputUnion {
     ki: KeybdInput,
-    _pad: [u8; 32],
+    mi: MouseInput,
 }
 
 #[repr(C)]
@@ -222,18 +228,62 @@ struct BitmapInfo {
     colors: [u32; 1],
 }
 
-fn press_combo(mods: &[u8], vk: u8) {
-    const KEYUP: u32 = 0x0002;
-    unsafe {
-        for &m in mods {
-            keybd_event(m, 0, 0, 0);
-        }
-        keybd_event(vk, 0, 0, 0);
-        keybd_event(vk, 0, KEYUP, 0);
-        for &m in mods.iter().rev() {
-            keybd_event(m, 0, KEYUP, 0);
-        }
+fn verify_dispatch(sent: u32, requested: usize) -> Result<()> {
+    ensure!(
+        requested > 0 && sent as usize == requested,
+        "Windows accepted {sent} of {requested} input events"
+    );
+    Ok(())
+}
+
+fn submit(events: &[WinInput]) -> Result<()> {
+    ensure!(!events.is_empty(), "Empty input");
+    let count = unsafe {
+        SendInput(
+            events.len() as u32,
+            events.as_ptr(),
+            std::mem::size_of::<WinInput>() as i32,
+        )
+    };
+    verify_dispatch(count, events.len())
+}
+
+fn key_event(vk: u8, flags: u32) -> WinInput {
+    WinInput {
+        r#type: 1,
+        u: WinInputUnion {
+            ki: KeybdInput {
+                w_vk: vk.into(),
+                w_scan: 0,
+                dw_flags: flags,
+                time: 0,
+                dw_extra_info: 0,
+            },
+        },
     }
+}
+
+fn mouse(flags: u32, dx: i32, dy: i32, data: i32) -> WinInput {
+    WinInput {
+        r#type: 0,
+        u: WinInputUnion {
+            mi: MouseInput {
+                dx,
+                dy,
+                data,
+                flags,
+                time: 0,
+                extra: 0,
+            },
+        },
+    }
+}
+
+fn press_combo(mods: &[u8], vk: u8) -> Result<()> {
+    let mut events: Vec<_> = mods.iter().map(|&m| key_event(m, 0)).collect();
+    events.extend([key_event(vk, 0), key_event(vk, 2)]);
+    events.extend(mods.iter().rev().map(|&m| key_event(m, 2)));
+    submit(&events)
 }
 
 fn virtual_key(token: &str) -> Result<u8> {
@@ -266,7 +316,7 @@ fn virtual_key(token: &str) -> Result<u8> {
     })
 }
 
-fn type_unicode_text(text: &str) {
+fn type_unicode_text(text: &str) -> Result<()> {
     const INPUT_KEYBOARD: u32 = 1;
     const KEYEVENTF_UNICODE: u32 = 0x0004;
     const KEYEVENTF_KEYUP: u32 = 0x0002;
@@ -287,15 +337,7 @@ fn type_unicode_text(text: &str) {
             });
         }
     }
-    if !events.is_empty() {
-        unsafe {
-            SendInput(
-                events.len() as u32,
-                events.as_ptr(),
-                std::mem::size_of::<WinInput>() as i32,
-            );
-        }
-    }
+    submit(&events)
 }
 
 pub fn dispatch(action: Action) -> Result<()> {
@@ -308,20 +350,16 @@ pub fn dispatch(action: Action) -> Result<()> {
         Action::Mute => 0xad,
         _ => anyhow::bail!("unsupported action"),
     };
-    // Only the six media virtual keys above are allowed. Release in the same call.
-    unsafe {
-        keybd_event(key, 0, 1, 0);
-        keybd_event(key, 0, 3, 0);
-    }
-    Ok(())
+    submit(&[key_event(key, 1), key_event(key, 3)])
 }
 
 pub fn execute_control_command(cmd: &ControlCommand, power: &dyn PowerExecutor) -> Result<String> {
     cmd.validate()?;
     match cmd {
         ControlCommand::PointerMove { dx, dy } => {
-            unsafe { mouse_event(0x0001, *dx, *dy, 0, 0) };
-            Ok("Pointer moved".into())
+            ensure!(*dx != 0 || *dy != 0, "Empty movement");
+            submit(&[mouse(1, *dx, *dy, 0)])?;
+            Ok("Pointer movement dispatched".into())
         }
         ControlCommand::PointerTap { button } => {
             let (down, up) = match button {
@@ -330,20 +368,19 @@ pub fn execute_control_command(cmd: &ControlCommand, power: &dyn PowerExecutor) 
                 2 => (0x0020, 0x0040),
                 _ => bail!("invalid button"),
             };
-            unsafe {
-                mouse_event(down, 0, 0, 0, 0);
-                mouse_event(up, 0, 0, 0, 0);
-            }
+            submit(&[mouse(down, 0, 0, 0), mouse(up, 0, 0, 0)])?;
             Ok("Click dispatched".into())
         }
         ControlCommand::Scroll { dx, dy } => {
+            let mut events = Vec::new();
             if *dy != 0 {
-                unsafe { mouse_event(0x0800, 0, 0, (*dy).saturating_mul(2), 0) };
+                events.push(mouse(0x0800, 0, 0, dy.saturating_mul(2)));
             }
             if *dx != 0 {
-                unsafe { mouse_event(0x01000, 0, 0, (*dx).saturating_mul(2), 0) };
+                events.push(mouse(0x1000, 0, 0, dx.saturating_mul(2)));
             }
-            Ok("Scrolled".into())
+            submit(&events)?;
+            Ok("Scroll dispatched".into())
         }
         ControlCommand::Gesture { name } => {
             match name.as_str() {
@@ -357,7 +394,7 @@ pub fn execute_control_command(cmd: &ControlCommand, power: &dyn PowerExecutor) 
                 "zoom_in" => press_combo(&[0x11], 0xBB),
                 "zoom_out" => press_combo(&[0x11], 0xBD),
                 _ => bail!("unsupported gesture"),
-            }
+            }?;
             Ok(format!("Gesture {name} dispatched"))
         }
         ControlCommand::KeyStroke {
@@ -377,20 +414,20 @@ pub fn execute_control_command(cmd: &ControlCommand, power: &dyn PowerExecutor) 
             if *shift {
                 mods.push(0x10);
             }
-            press_combo(&mods, vk);
+            press_combo(&mods, vk)?;
             Ok(format!("Key {key} dispatched"))
         }
         ControlCommand::TypeText { text } => {
-            type_unicode_text(text);
-            Ok(format!("Typed {} characters", text.chars().count()))
+            type_unicode_text(text)?;
+            Ok(format!("Dispatched {} characters", text.chars().count()))
         }
         ControlCommand::SwitchWindow { forward } => {
             if *forward {
-                press_combo(&[0x12], 0x09);
+                press_combo(&[0x12], 0x09)?;
             } else {
-                press_combo(&[0x12, 0x10], 0x09);
+                press_combo(&[0x12, 0x10], 0x09)?;
             }
-            Ok("Switched window".into())
+            Ok("Window switch dispatched".into())
         }
         ControlCommand::LaunchApp { app_id } => {
             match app_id.as_str() {
@@ -429,7 +466,7 @@ pub fn execute_control_command(cmd: &ControlCommand, power: &dyn PowerExecutor) 
                 }
                 _ => bail!("app not allowlisted"),
             }
-            Ok(format!("Launched {app_id}"))
+            Ok(format!("Launch requested for {app_id}"))
         }
         ControlCommand::PowerAction { op } => {
             power.execute(op)?;
@@ -601,9 +638,12 @@ pub fn request(
                 .collect())
         }
         .await;
-        events.send(AppEvent::DeviceResponse(
-            result.unwrap_or_else(|e| e.to_string()),
-        ));
+        let message = result.unwrap_or_else(|e| e.to_string());
+        events.send(if action == Action::Status {
+            AppEvent::PhoneStatus(message)
+        } else {
+            AppEvent::DeviceResponse(message)
+        });
     });
 }
 
@@ -710,7 +750,10 @@ pub fn request_control_command(
                     message: msg,
                 });
             }
-            Ok((_, msg)) => events.send(AppEvent::DeviceResponse(msg)),
+            Ok((false, msg)) => {
+                events.send(AppEvent::DeviceResponse(format!("Command failed: {msg}")))
+            }
+            Ok((true, msg)) => events.send(AppEvent::DeviceResponse(msg)),
             Err(e) => events.send(AppEvent::DeviceResponse(e.to_string())),
         }
     });
@@ -754,6 +797,33 @@ mod tests {
         fn execute(&self, op: &str) -> Result<()> {
             self.calls.lock().unwrap().push(op.to_string());
             Ok(())
+        }
+    }
+
+    #[test]
+    fn rejects_missing_partial_and_failed_commands() {
+        assert!(verify_dispatch(0, 0).is_err());
+        assert!(verify_dispatch(0, 2).is_err());
+        assert!(verify_dispatch(1, 2).is_err());
+        assert!(verify_dispatch(2, 2).is_ok());
+        struct Denied;
+        impl PowerExecutor for Denied {
+            fn execute(&self, _: &str) -> Result<()> {
+                bail!("denied")
+            }
+        }
+        for cmd in [
+            ControlCommand::PowerAction { op: "lock".into() },
+            ControlCommand::Scroll { dx: 0, dy: 0 },
+            ControlCommand::PointerMove { dx: 0, dy: 0 },
+            ControlCommand::KeyStroke {
+                key: "unknown".into(),
+                ctrl: false,
+                alt: false,
+                shift: false,
+            },
+        ] {
+            assert!(execute_control_command(&cmd, &Denied).is_err());
         }
     }
 

@@ -179,7 +179,7 @@ mod fixture {
             if let Some(image) = capture {
                 let bytes: Vec<_> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
                 image::save_buffer(
-                    format!("target/W{}.png", self.page),
+                    format!("target/visual-fixtures/fixture-W{}.png", self.page),
                     &bytes,
                     image.width() as u32,
                     image.height() as u32,
@@ -198,13 +198,14 @@ mod fixture {
 }
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    std::fs::create_dir_all("target/visual-fixtures")?;
     let app = fixture::Capture::new()?;
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default().with_inner_size([1280., 800.]),
         ..Default::default()
     };
     eframe::run_native(
-        "NexRelay visual check",
+        "NexRelay visual fixtures - synthetic data",
         options,
         Box::new(move |cc| {
             fixture::configure_ui(&cc.egui_ctx);

@@ -1,6 +1,6 @@
 //! Windows resumable HTTPS download manager with Range/ETag/SHA-256 checkpoint verification.
 use anyhow::{Context, Result, bail, ensure};
-use nexrelay_protocol::sanitize_local_filename;
+use nexrelay_protocol::{Share, sanitize_local_filename, strong_etag};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::c_void,
@@ -31,7 +31,6 @@ const WINHTTP_QUERY_STATUS_CODE: Dword = 19;
 const WINHTTP_QUERY_CONTENT_ENCODING: Dword = 29;
 const WINHTTP_QUERY_CONTENT_RANGE: Dword = 53;
 const WINHTTP_QUERY_ETAG: Dword = 54;
-const WINHTTP_QUERY_CUSTOM: Dword = 65535;
 const WINHTTP_QUERY_FLAG_NUMBER: Dword = 0x2000_0000;
 
 #[link(name = "winhttp")]
@@ -223,25 +222,97 @@ pub fn checkpoint_info(dir: &Path) -> Option<(u64, Option<u64>, String, bool)> {
     let bytes = fs::metadata(&partial).ok()?.len();
     let actual_sha = nexrelay_transfer::sha256_file_hex(&partial).ok()?;
     let valid =
-        actual_sha == state.sha256_hex && !state.validator.is_empty() && bytes < state.total;
+        actual_sha == state.sha256_hex && strong_etag(&state.validator) && bytes < state.total;
     Some((bytes, Some(state.total), state.sha256_hex, valid))
 }
 
-pub fn verified_partial_file(dir: &Path) -> Option<(PathBuf, u64, u64, String)> {
-    let partial = dir.join("content.part");
-    let state_path = dir.join("validator.json");
-    let state: CheckpointState = serde_json::from_slice(&fs::read(&state_path).ok()?).ok()?;
-    let bytes = fs::metadata(&partial).ok()?.len();
-    let actual_sha = nexrelay_transfer::sha256_file_hex(&partial).ok()?;
-    if bytes > 0
-        && bytes < state.total
-        && !state.validator.is_empty()
-        && actual_sha == state.sha256_hex
-    {
-        Some((partial, bytes, state.total, state.filename))
-    } else {
-        None
+pub fn partial_offer(dir: &Path, url: &str) -> Result<(Share, PathBuf, u64)> {
+    let path = dir.join("content.part");
+    let bytes_done = fs::metadata(&path)?.len();
+    let state: CheckpointState = serde_json::from_slice(&fs::read(dir.join("validator.json"))?)?;
+    ensure!(state.url == url, "Checkpoint URL differs");
+    let item = Share::DownloadPartial {
+        url: state.url,
+        filename: state.filename,
+        bytes_done,
+        total_bytes: state.total,
+        validator: state.validator,
+        sha256_hex: state.sha256_hex,
+    };
+    item.validate()?;
+    Ok((item, path, bytes_done))
+}
+
+// Stage under the same volume, validate before touching the catalog and publish before acknowledging.
+pub fn import_partial(
+    root: &Path,
+    peer: &str,
+    item: &Share,
+    stage: &tempfile::TempDir,
+) -> Result<i64> {
+    use crate::storage;
+    item.validate()?;
+    let Share::DownloadPartial {
+        url,
+        filename,
+        bytes_done,
+        total_bytes,
+        validator,
+        sha256_hex,
+    } = item
+    else {
+        bail!("Missing partial metadata")
+    };
+    parse_download_url(url, false)?;
+    let path = stage.path().join("content.part");
+    ensure!(
+        fs::metadata(&path)?.len() == *bytes_done
+            && nexrelay_transfer::sha256_file_hex(&path)? == *sha256_hex,
+        "Invalid download prefix"
+    );
+    let state = CheckpointState {
+        url: url.clone(),
+        validator: validator.clone(),
+        total: *total_bytes,
+        sha256_hex: sha256_hex.clone(),
+        filename: sanitize_local_filename(filename),
+    };
+    fs::write(
+        stage.path().join("validator.json"),
+        serde_json::to_vec(&state)?,
+    )?;
+    let mut db = storage::open_db(root)?;
+    let tx = db.transaction()?;
+    storage::insert_download_handoff(
+        &tx,
+        "received",
+        url,
+        Some(&state.filename),
+        *bytes_done as i64,
+        Some(*total_bytes as i64),
+        true,
+        "Paused",
+    )?;
+    let id = tx.last_insert_rowid();
+    storage::insert_inbox_item(
+        &tx,
+        &format!("Download: {}", state.filename),
+        peer,
+        None,
+        "download",
+        "received",
+        Some(*total_bytes as i64),
+        "delivered",
+    )?;
+    let dest = download_dir(root, id);
+    fs::create_dir_all(root.join("downloads"))?;
+    ensure!(!dest.try_exists()?, "Destination occupied");
+    fs::rename(stage.path(), &dest)?;
+    if let Err(err) = tx.commit() {
+        let _ = fs::rename(&dest, stage.path());
+        return Err(err.into());
     }
+    Ok(id)
 }
 
 pub fn completed_file(dir: &Path) -> Option<(PathBuf, String, u64)> {
@@ -285,9 +356,12 @@ fn parse_download_url(raw: &str, allow_http_loopback: bool) -> Result<ParsedUrl>
     } else {
         bail!("HTTPS link required");
     };
-    let (authority, path_q) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], &rest[idx..]),
-        None => (rest, "/"),
+    ensure!(!rest.contains('\\'), "Invalid URL separator");
+    let rest = rest.split('#').next().unwrap_or_default();
+    let (authority, path_q) = match rest.find(['/', '?']) {
+        Some(idx) if rest.as_bytes()[idx] == b'?' => (&rest[..idx], format!("/{}", &rest[idx..])),
+        Some(idx) => (&rest[..idx], rest[idx..].to_string()),
+        None => (rest, "/".to_string()),
     };
     ensure!(
         !authority.is_empty() && !authority.contains('@'),
@@ -299,6 +373,7 @@ fn parse_download_url(raw: &str, allow_http_loopback: bool) -> Result<ParsedUrl>
     } else {
         (authority.to_string(), if https { 443 } else { 80 })
     };
+    ensure!(!host.is_empty() && port > 0, "Invalid host or port");
     if !https {
         ensure!(
             host == "127.0.0.1" || host == "localhost",
@@ -339,6 +414,24 @@ fn unique_dest_file(dir: &Path, raw_name: &str) -> PathBuf {
         }
     }
     dir.join(format!("download-{}", std::process::id()))
+}
+
+fn matches_range(
+    status: u32,
+    offset: u64,
+    total: u64,
+    expected: &str,
+    etag: &str,
+    length: Option<u64>,
+    range: Option<&str>,
+) -> bool {
+    offset > 0
+        && offset < total
+        && status == 206
+        && strong_etag(expected)
+        && expected == etag
+        && length == Some(total - offset)
+        && range == Some(format!("bytes {offset}-{}/{total}", total - 1).as_str())
 }
 
 pub fn run_https_download(
@@ -409,7 +502,7 @@ pub(crate) fn run_download_internal(
         };
         let actual_sha = nexrelay_transfer::sha256_file_hex(&partial)?;
         if state.url != url.trim()
-            || state.validator.is_empty()
+            || !strong_etag(&state.validator)
             || offset >= state.total
             || state.total > MAX_DOWNLOAD_BYTES
             || actual_sha != state.sha256_hex
@@ -459,14 +552,15 @@ pub(crate) fn run_download_internal(
     )?;
 
     let disable_redirects = WINHTTP_DISABLE_REDIRECTS;
-    unsafe {
+    let disabled = unsafe {
         WinHttpSetOption(
             request.0,
             WINHTTP_OPTION_DISABLE_FEATURE,
             (&raw const disable_redirects).cast(),
             std::mem::size_of::<Dword>() as Dword,
-        );
-    }
+        )
+    };
+    ensure!(disabled != 0, "Could not disable redirects");
 
     let mut req_headers = String::from("Accept-Encoding: identity\r\n");
     if offset > 0 {
@@ -507,18 +601,19 @@ pub(crate) fn run_download_internal(
     let length = query_header_string(request.0, WINHTTP_QUERY_CONTENT_LENGTH, None)
         .and_then(|s| s.parse::<u64>().ok());
     let etag = query_header_string(request.0, WINHTTP_QUERY_ETAG, None);
-    let last_mod = query_header_string(request.0, WINHTTP_QUERY_CUSTOM, Some("Last-Modified"));
-    let server_validator = etag.or(last_mod).unwrap_or_default();
+    let server_validator = etag.filter(|s| strong_etag(s)).unwrap_or_default();
 
     if offset > 0 {
         let content_range = query_header_string(request.0, WINHTTP_QUERY_CONTENT_RANGE, None);
-        let expected_range = format!("bytes {offset}-{}/{total}", total - 1);
-        let expected_len = total - offset;
-        if status != 206
-            || server_validator != validator
-            || length != Some(expected_len)
-            || content_range.as_deref() != Some(expected_range.as_str())
-        {
+        if !matches_range(
+            status,
+            offset,
+            total,
+            &validator,
+            &server_validator,
+            length,
+            content_range.as_deref(),
+        ) {
             return Ok(DownloadOutcome::RestartRequired(
                 "Resource changed or server ignored Range. Click Restart cleanly.".into(),
             ));
@@ -585,7 +680,7 @@ pub(crate) fn run_download_internal(
         let mut trailing: Dword = 0;
         let mut extra = [0u8; 1];
         let ok = unsafe { WinHttpReadData(request.0, extra.as_mut_ptr().cast(), 1, &mut trailing) };
-        if ok != 0 && trailing > 0 {
+        if ok == 0 || trailing > 0 {
             stream_err = Some(anyhow::anyhow!("Unexpected extra response bytes"));
         }
     }
@@ -650,6 +745,71 @@ mod tests {
     use super::*;
     use std::io::Read as _;
     use std::net::TcpListener;
+
+    #[test]
+    fn range_response_must_match_exact_resource_and_interval() {
+        let good = "\"abc\"";
+        let valid = |status, tag: &str, len, range: &str| {
+            matches_range(status, 3, 8, good, tag, Some(len), Some(range))
+        };
+        assert!(valid(206, good, 5, "bytes 3-7/8"));
+        assert!(!valid(200, good, 5, "bytes 3-7/8"));
+        assert!(!valid(206, "\"xyz\"", 5, "bytes 3-7/8"));
+        assert!(!valid(206, good, 4, "bytes 3-7/8"));
+        assert!(!valid(206, good, 5, "bytes 2-6/8"));
+        assert!(!valid(206, good, 5, "bytes 3-7/9"));
+        assert_eq!(
+            parse_download_url("https://host?key=v", false)
+                .unwrap()
+                .path_and_query,
+            "/?key=v"
+        );
+    }
+
+    #[test]
+    fn imported_prefix_is_bound_to_one_download() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let url = "https://example.invalid/file";
+        let item = Share::DownloadPartial {
+            url: url.into(),
+            filename: "safe.bin".into(),
+            bytes_done: 3,
+            total_bytes: 8,
+            validator: "\"v1\"".into(),
+            sha256_hex: nexrelay_transfer::sha256_hex(b"abc"),
+        };
+        let stage = tempfile::tempdir_in(root)?;
+        let part = stage.path().join("content.part");
+        fs::write(&part, b"bad")?;
+        assert!(import_partial(root, "peer", &item, &stage).is_err());
+        fs::write(&part, b"abc")?;
+        let id = import_partial(root, "peer", &item, &stage)?;
+        let dir = download_dir(root, id);
+        let db = crate::storage::open_db(root)?;
+        let rows = crate::storage::list_download_handoffs(&db)?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, id);
+        assert!(checkpoint_info(&dir).unwrap().3);
+        assert!(partial_offer(&dir, "https://example.invalid/other").is_err());
+        assert_eq!(
+            serde_json::to_string(&partial_offer(&dir, url)?.0)?,
+            serde_json::to_string(&item)?
+        );
+        fs::write(dir.join("content.part"), b"bad")?;
+        assert!(matches!(
+            run_https_download(
+                url,
+                &dir,
+                None,
+                false,
+                &AtomicBool::new(false),
+                &mut |_, _| {}
+            )?,
+            DownloadOutcome::RestartRequired(_)
+        ));
+        Ok(())
+    }
 
     #[test]
     fn rejects_insecure_non_loopback_http() {

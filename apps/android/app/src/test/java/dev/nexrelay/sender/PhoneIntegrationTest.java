@@ -5,6 +5,19 @@ import java.util.Set;
 
 public final class PhoneIntegrationTest {
     public static void main(String[] args) {
+        for (int mask = 0; mask < 16; mask++) {
+            PhoneAccess a = new PhoneAccess((mask&1)!=0, (mask&2)!=0, (mask&4)!=0, (mask&8)!=0);
+            if (a.any() != (mask != 0)) throw new AssertionError("empty grants");
+            for (int other = 0; other < 16; other++) {
+                PhoneAccess b = new PhoneAccess((other&1)!=0, (other&2)!=0, (other&4)!=0, (other&8)!=0);
+                if (a.stillAllowed(b) != ((mask & ~other) == 0)) throw new AssertionError("revoked grant");
+            }
+        }
+        if (RemoteInput.supported("PointerTap", "", 0, 0)
+                || RemoteInput.supported("Gesture", "recents", 0, 0)
+                || RemoteInput.supported("Scroll", "", 1, 0)
+                || !RemoteInput.supported("Gesture", "back", 0, 0)
+                || !RemoteInput.supported("Scroll", "", 0, 2)) throw new AssertionError("unsupported input");
         Set<String> blocked = new HashSet<>();
         blocked.add("com.blocked.spam");
 

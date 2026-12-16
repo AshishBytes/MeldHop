@@ -5,8 +5,9 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use nexrelay_protocol::{Peer, RemoteEntry, Share, sanitize_local_filename};
+use nexrelay_transfer::sha256_file_hex;
 use nexrelay_transfer::trusted::{self, Identity};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
@@ -190,7 +191,10 @@ pub fn conflict_copy_name(name: &str, folder_check: &dyn Fn(&str) -> bool) -> Re
 
 pub fn should_exclude(rel_path: &str, exclusions: &str) -> bool {
     let normalized = rel_path.replace('\\', "/");
-    if normalized == VERSIONS_DIR
+    if normalized
+        .split('/')
+        .any(|p| p.starts_with(".nexrelay-stage-"))
+        || normalized == VERSIONS_DIR
         || normalized.starts_with(&format!("{VERSIONS_DIR}/"))
         || normalized.split('/').any(|seg| seg == VERSIONS_DIR)
     {
@@ -332,60 +336,33 @@ pub fn restore_version(pc_folder: &Path, archived_rel: &str) -> Result<PathBuf> 
     publish(&canon_src, &target_parent, file_name)
 }
 
-fn current(db: &Connection, pair: i64, entry: &RemoteEntry, dir: &Path) -> Result<bool> {
-    let Some(modified) = entry.modified_ms.filter(|m| *m > 0) else {
-        return Ok(false);
-    };
-    let name: Option<String> = db
-        .query_row(
-            "SELECT local FROM backup WHERE pair=?1 AND token=?2 AND modified=?3 AND size=?4",
-            params![pair, entry.id, modified, entry.size],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(name.is_some_and(|n| {
-        let base_name = Path::new(&n)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&n);
-        child(dir, base_name)
-            .ok()
-            .and_then(|p| fs::symlink_metadata(p).ok())
-            .is_some_and(|m| m.is_file() && m.len() == entry.size)
-    }))
+// Never infer content identity from legacy timestamps or provider IDs.
+#[derive(Debug, PartialEq)]
+struct Baseline {
+    pc: String,
+    phone: String,
 }
 
-fn record_baseline(
-    db: &Connection,
-    pair: i64,
-    token: &str,
-    modified_ms: u64,
-    size: u64,
-    rel: &str,
-) -> Result<()> {
-    db.execute(
-        "INSERT OR REPLACE INTO backup(pair, token, modified, size, local) VALUES(?1,?2,?3,?4,?5)",
-        params![pair, token, modified_ms as i64, size as i64, rel],
-    )?;
-    Ok(())
-}
-
-fn read_baseline_map(db: &Connection, pair: i64) -> Result<HashMap<String, (String, u64, u64)>> {
-    let mut stmt = db.prepare("SELECT token, modified, size, local FROM backup WHERE pair = ?1")?;
-    let mut out = HashMap::new();
+fn baselines(db: &Connection, pair: i64) -> Result<HashMap<String, Baseline>> {
+    let mut stmt = db.prepare("SELECT rel,pc,phone FROM sync_content WHERE pair=?1")?;
     let rows = stmt.query_map([pair], |r| {
         Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, Option<i64>>(1)?.unwrap_or(0) as u64,
-            r.get::<_, i64>(2)? as u64,
-            r.get::<_, String>(3)?,
+            r.get(0)?,
+            Baseline {
+                pc: r.get(1)?,
+                phone: r.get(2)?,
+            },
         ))
     })?;
-    for row in rows {
-        let (token, modified, size, local) = row?;
-        out.insert(local, (token, modified, size));
-    }
-    Ok(out)
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn checkpoint(db: &Connection, pair: i64, rel: &str, pc: &str, phone: &str) -> Result<()> {
+    db.execute(
+        "INSERT OR REPLACE INTO sync_content(pair,rel,pc,phone) VALUES(?1,?2,?3,?4)",
+        params![pair, rel, pc, phone],
+    )?;
+    Ok(())
 }
 
 fn ready(db: &Connection, pair: &SyncPair, stop: &AtomicBool) -> Result<()> {
@@ -403,7 +380,6 @@ fn ready(db: &Connection, pair: &SyncPair, stop: &AtomicBool) -> Result<()> {
 
 #[derive(Clone, Debug)]
 struct RemoteIndexedEntry {
-    folder_id: Option<String>,
     entry: RemoteEntry,
 }
 
@@ -417,6 +393,7 @@ struct LocalIndexedFile {
 type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 trait SyncPeerBackend: Send + Sync {
+    fn digest<'a>(&'a self, root: &'a str, id: &'a str) -> BoxFut<'a, Result<String>>;
     fn list_folder<'a>(
         &'a self,
         root_id: &'a str,
@@ -455,6 +432,26 @@ struct QuicSyncBackend {
 }
 
 impl SyncPeerBackend for QuicSyncBackend {
+    fn digest<'a>(&'a self, root: &'a str, id: &'a str) -> BoxFut<'a, Result<String>> {
+        Box::pin(async move {
+            let digest: String = trusted::query(
+                &self.identity,
+                &self.peer,
+                self.hint,
+                &Share::FileDigest {
+                    root_id: root.into(),
+                    file_id: id.into(),
+                },
+            )
+            .await?;
+            ensure!(
+                digest.len() == 64 && digest.bytes().all(|c| c.is_ascii_hexdigit()),
+                "Invalid phone digest"
+            );
+            Ok(digest)
+        })
+    }
+
     fn list_folder<'a>(
         &'a self,
         root_id: &'a str,
@@ -547,6 +544,7 @@ async fn walk_remote_tree(
 )> {
     let mut stack = vec![(None::<String>, String::new(), 0usize)];
     let mut seen_ids = HashSet::new();
+    let mut seen_paths = HashSet::new();
     let mut files = BTreeMap::new();
     let mut folder_ids = HashMap::new();
     let mut remote_free = None;
@@ -587,17 +585,15 @@ async fn walk_remote_tree(
             if should_exclude(&rel_path, &pair.exclusions) {
                 continue;
             }
+            ensure!(
+                seen_paths.insert(rel_path.to_lowercase()),
+                "Ambiguous phone filenames on Windows"
+            );
             if entry.is_dir {
                 folder_ids.insert(rel_path.clone(), Some(entry.id.clone()));
                 stack.push((Some(entry.id), rel_path, depth + 1));
             } else {
-                files.insert(
-                    rel_path.clone(),
-                    RemoteIndexedEntry {
-                        folder_id: folder_id.clone(),
-                        entry,
-                    },
-                );
+                files.insert(rel_path.clone(), RemoteIndexedEntry { entry });
             }
         }
     }
@@ -725,39 +721,160 @@ fn check_phone_storage_limit(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn pull_remote_to_pc(
+#[derive(Debug, PartialEq)]
+enum Decision {
+    Skip,
+    Pull,
+    Push,
+    PreserveBoth,
+    ArchiveAndPull,
+    Trash,
+}
+
+fn decide(
+    pair: &SyncPair,
+    old: Option<&Baseline>,
+    pc: &str,
+    phone: &str,
+    pc_time: u64,
+    phone_time: u64,
+) -> Decision {
+    use Decision::*;
+    let pull = pair.direction != "PC -> Phone";
+    let push = pair.direction != "Phone -> PC";
+    if pc == phone || old.is_some_and(|v| v.pc == pc && v.phone == phone) {
+        return Skip;
+    }
+    if phone.is_empty() {
+        if pull && pair.safe_delete && old.is_some_and(|v| v.pc == pc && v.phone == pc) {
+            return Trash;
+        }
+        return if push { Push } else { Skip };
+    }
+    if pc.is_empty() {
+        let deleted =
+            push && pair.safe_delete && old.is_some_and(|v| v.pc == phone && v.phone == phone);
+        return if pull && !deleted { Pull } else { Skip };
+    }
+    // Only a common ancestor proves the destination is safe to replace.
+    if let Some(v) = old.filter(|v| v.pc == v.phone) {
+        if pc == v.pc && pull {
+            return ArchiveAndPull;
+        }
+        if phone == v.phone && push {
+            return Push;
+        }
+    }
+    match pair.conflict_policy.as_str() {
+        "Keep phone" => {
+            if pull {
+                ArchiveAndPull
+            } else {
+                Skip
+            }
+        }
+        "Keep PC" => {
+            if push {
+                Push
+            } else {
+                Skip
+            }
+        }
+        "Keep newer" if phone_time > pc_time && pc_time != 0 => {
+            if pull {
+                ArchiveAndPull
+            } else {
+                Skip
+            }
+        }
+        "Keep newer" if pc_time > phone_time && phone_time != 0 => {
+            if push {
+                Push
+            } else {
+                Skip
+            }
+        }
+        _ if pull => PreserveBoth,
+        _ => Push,
+    }
+}
+
+// Record the chosen sibling before publication. On a lost acknowledgement
+// the next scan can verify that exact copy without generating another name.
+fn pending_copy(
+    db: &Connection,
+    pair: i64,
+    rel: &str,
+    record: &Baseline,
+    sibling: &str,
+    upload: bool,
+) -> Result<()> {
+    db.execute("INSERT OR REPLACE INTO sync_pending(pair,rel,pc,phone,sibling,upload) VALUES(?1,?2,?3,?4,?5,?6)",
+        params![pair,rel,record.pc,record.phone,sibling,upload])?;
+    Ok(())
+}
+
+async fn recover_copies(
     backend: &dyn SyncPeerBackend,
     db: &std::sync::Mutex<Connection>,
     pair: &SyncPair,
-    target: &Path,
-    remote: &RemoteIndexedEntry,
-    dest_dir: &Path,
-    dest_name: &str,
-    rel_key: &str,
     stop: &AtomicBool,
-) -> Result<u64> {
-    let stage = tempfile::tempdir_in(dest_dir)?;
-    let staged_file = stage.path().join("incoming");
-    let size = backend
-        .pull_file(&pair.phone_root_id, &remote.entry.id, &staged_file, stop)
-        .await?;
-    let guard = db.lock().map_err(|_| anyhow::anyhow!("db poisoned"))?;
-    ready(&guard, pair, stop)?;
-    ensure!(
-        safe_dir(dest_dir)? == dest_dir && (remote.entry.size == 0 || size == remote.entry.size),
-        "File or folder changed during pull"
-    );
-    let published = publish(&staged_file, dest_dir, dest_name)?;
-    let mod_ms = remote.entry.modified_ms.unwrap_or(0);
-    let stored_rel = published
-        .strip_prefix(target)
-        .map(|p| p.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_else(|_| rel_key.to_string());
-    if stored_rel == rel_key {
-        record_baseline(&guard, pair.id, &remote.entry.id, mod_ms, size, &stored_rel)?;
+    local: &BTreeMap<String, LocalIndexedFile>,
+    remote: &BTreeMap<String, RemoteIndexedEntry>,
+) -> Result<()> {
+    let lock = || db.lock().map_err(|_| anyhow::anyhow!("db poisoned"));
+    let pending = {
+        let guard = lock()?;
+        let mut stmt =
+            guard.prepare("SELECT rel,pc,phone,sibling,upload FROM sync_pending WHERE pair=?1")?;
+        stmt.query_map([pair.id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                Baseline {
+                    pc: r.get(1)?,
+                    phone: r.get(2)?,
+                },
+                r.get::<_, String>(3)?,
+                r.get::<_, bool>(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for (rel, original, path, upload) in pending {
+        {
+            let guard = lock()?;
+            ready(&guard, pair, stop)?;
+        }
+        let confirmed = if upload {
+            if let Some(entry) = remote.get(&path) {
+                backend.digest(&pair.phone_root_id, &entry.entry.id).await? == original.pc
+            } else {
+                false
+            }
+        } else if let Some(entry) = local.get(&path) {
+            sha256_file_hex(&entry.full_path)? == original.phone
+        } else {
+            false
+        };
+        let mut guard = lock()?;
+        ready(&guard, pair, stop)?;
+        let tx = guard.transaction()?;
+        if confirmed {
+            checkpoint(&tx, pair.id, &rel, &original.pc, &original.phone)?;
+            let (pc, phone) = if upload {
+                ("", original.pc.as_str())
+            } else {
+                (original.phone.as_str(), "")
+            };
+            checkpoint(&tx, pair.id, &path, pc, phone)?;
+        }
+        tx.execute(
+            "DELETE FROM sync_pending WHERE pair=?1 AND rel=?2",
+            params![pair.id, rel],
+        )?;
+        tx.commit()?;
     }
-    Ok(size)
+    Ok(())
 }
 
 async fn run_sync_with_backend(
@@ -767,327 +884,265 @@ async fn run_sync_with_backend(
     stop: &AtomicBool,
     events: &Events,
 ) -> Result<SyncReport> {
-    {
-        let guard = db.lock().map_err(|_| anyhow::anyhow!("db poisoned"))?;
-        ready(&guard, pair, stop)?;
-    }
-    let target = safe_dir(Path::new(&pair.pc_folder))?;
-    let (remote_files, mut folder_ids, remote_free) =
-        walk_remote_tree(backend, db, pair, stop).await?;
-    let local_files = walk_local_tree(&target, pair)?;
-    let baseline = {
-        let guard = db.lock().map_err(|_| anyhow::anyhow!("db poisoned"))?;
-        read_baseline_map(&guard, pair.id)?
+    let lock = || db.lock().map_err(|_| anyhow::anyhow!("db poisoned"));
+    let check = || {
+        let guard = lock()?;
+        ready(&guard, pair, stop)
     };
-
+    check()?;
+    ensure!(
+        matches!(
+            pair.direction.as_str(),
+            "Two-way" | "Phone -> PC" | "PC -> Phone"
+        ),
+        "Invalid sync direction"
+    );
+    let target = safe_dir(Path::new(&pair.pc_folder))?;
+    let (remote, mut folders, free) = walk_remote_tree(backend, db, pair, stop).await?;
+    let local = walk_local_tree(&target, pair)?;
+    // Never interpret a case-only difference on Windows as a deletion.
+    let by_case: HashSet<_> = local.keys().map(|p| p.to_lowercase()).collect();
+    ensure!(
+        remote
+            .keys()
+            .all(|p| local.contains_key(p) || !by_case.contains(&p.to_lowercase())),
+        "Resolve case-only path differences before syncing"
+    );
+    recover_copies(backend, db, pair, stop, &local, &remote).await?;
+    let baseline = {
+        let guard = lock()?;
+        baselines(&guard, pair.id)?
+    };
     let mut report = SyncReport::default();
-    let mut transferred_bytes = 0u64;
-
-    let want_pull = matches!(pair.direction.as_str(), "Phone -> PC" | "Two-way");
-    let want_push = matches!(pair.direction.as_str(), "PC -> Phone" | "Two-way");
-
-    // 1. Safe deletion handling for previously tracked files removed on source side
-    if pair.safe_delete && matches!(pair.direction.as_str(), "Phone -> PC" | "Two-way") {
-        let guard = db.lock().map_err(|_| anyhow::anyhow!("db poisoned"))?;
-        for (rel, local) in &local_files {
-            ready(&guard, pair, stop)?;
-            if baseline.contains_key(rel) && !remote_files.contains_key(rel) {
-                let rel_pb = safe_rel_path(rel)?;
-                archive_local_file(&target, &rel_pb, &local.full_path, true)?;
+    let mut total = 0;
+    let mut paths = std::collections::BTreeSet::new();
+    paths.extend(local.keys());
+    paths.extend(remote.keys());
+    let mut reserved = HashSet::new();
+    for rel in paths {
+        check()?;
+        let l = local.get(rel);
+        let r = remote.get(rel);
+        let pc = l
+            .map(|x| sha256_file_hex(&x.full_path))
+            .transpose()?
+            .unwrap_or_default();
+        let phone = if let Some(x) = r {
+            backend.digest(&pair.phone_root_id, &x.entry.id).await?
+        } else {
+            String::new()
+        };
+        check()?;
+        let old = baseline.get(rel);
+        let decision = decide(
+            pair,
+            old,
+            &pc,
+            &phone,
+            l.map_or(0, |x| x.modified_ms),
+            r.and_then(|x| x.entry.modified_ms).unwrap_or_default(),
+        );
+        let rel_path = safe_rel_path(rel)?;
+        let mut record = Baseline {
+            pc: pc.clone(),
+            phone: phone.clone(),
+        };
+        let mut artifact = None;
+        match decision {
+            Decision::Skip => {
+                if pc != phone || old == Some(&record) {
+                    continue;
+                }
+            }
+            Decision::Trash => {
+                let local = &l.context("Missing local file")?.full_path;
+                ensure!(
+                    sha256_file_hex(local)? == pc,
+                    "Local file changed during scan"
+                );
+                archive_local_file(&target, &rel_path, local, true)?;
+                let guard = lock()?;
                 guard.execute(
-                    "DELETE FROM backup WHERE pair = ?1 AND local = ?2",
+                    "DELETE FROM sync_content WHERE pair=?1 AND rel=?2",
                     params![pair.id, rel],
                 )?;
                 report.trashed += 1;
+                continue;
             }
-        }
-    }
-
-    // Re-scan local after safe-delete pass if needed
-    let local_files = if report.trashed > 0 {
-        walk_local_tree(&target, pair)?
-    } else {
-        local_files
-    };
-
-    // 2. Pull remote-only files (or reconcile matching paths)
-    if want_pull {
-        for (rel, remote) in &remote_files {
-            {
-                let guard = db.lock().map_err(|_| anyhow::anyhow!("db poisoned"))?;
-                ready(&guard, pair, stop)?;
-            }
-            let rel_pb = safe_rel_path(rel)?;
-            let dest_dir = match rel_pb.parent() {
-                Some(p) if !p.as_os_str().is_empty() => {
-                    let dir = target.join(p);
-                    if !dir.try_exists()? {
-                        fs::create_dir_all(&dir)?;
-                    }
-                    let safe = safe_dir(&dir)?;
-                    ensure!(safe.starts_with(&target), "Outside sync root");
-                    safe
+            Decision::Pull | Decision::ArchiveAndPull | Decision::PreserveBoth => {
+                let entry = &r.context("Missing remote file")?.entry;
+                check_pc_storage_limit(&target, entry.size, total, pair.max_mb)?;
+                let parent = target.join(rel_path.parent().unwrap_or(Path::new("")));
+                fs::create_dir_all(&parent)?;
+                let dir = safe_dir(&parent)?;
+                ensure!(dir.starts_with(&target), "Outside sync root");
+                let stage = tempfile::Builder::new()
+                    .prefix(".nexrelay-stage-")
+                    .tempdir_in(&dir)?;
+                let incoming = stage.path().join("incoming");
+                let size = backend
+                    .pull_file(&pair.phone_root_id, &entry.id, &incoming, stop)
+                    .await?;
+                ensure!(
+                    (size == entry.size || entry.size == 0) && sha256_file_hex(&incoming)? == phone,
+                    "Remote file changed during pull"
+                );
+                check_pc_storage_limit(&target, 0, total + size, pair.max_mb)?;
+                check()?;
+                ensure!(safe_dir(&dir)? == dir, "Destination changed");
+                let mut archived = None;
+                if decision == Decision::ArchiveAndPull {
+                    let local = &l.context("Missing local file")?.full_path;
+                    ensure!(
+                        sha256_file_hex(local)? == pc,
+                        "Local file changed during pull"
+                    );
+                    archived = Some(archive_local_file(&target, &rel_path, local, false)?);
+                    report.archived_versions += 1;
                 }
-                _ => target.clone(),
-            };
-
-            if let Some(local) = local_files.get(rel) {
-                let remote_mod = remote.entry.modified_ms.unwrap_or(0);
-                let same_size = local.size == remote.entry.size;
-                let close_mtime = local.modified_ms.abs_diff(remote_mod) <= 2_000;
-                let is_curr = {
-                    let guard = db.lock().map_err(|_| anyhow::anyhow!("db poisoned"))?;
-                    current(&guard, pair.id, &remote.entry, &dest_dir)?
+                let mut dest_name = entry.name.clone();
+                if decision == Decision::PreserveBoth {
+                    let stem = rel_path.file_stem().unwrap_or_default().to_string_lossy();
+                    let ext = rel_path
+                        .extension()
+                        .map(|e| format!(".{}", e.to_string_lossy()))
+                        .unwrap_or_default();
+                    let (name, path) = (1..10000)
+                        .find_map(|i| {
+                            let name = format!("{stem} ({i}){ext}");
+                            let path = rel_path
+                                .with_file_name(&name)
+                                .to_string_lossy()
+                                .replace('\\', "/");
+                            (!remote.contains_key(&path) && !dir.join(&name).exists())
+                                .then_some((name, path))
+                        })
+                        .context("No available conflict name")?;
+                    let guard = lock()?;
+                    ready(&guard, pair, stop)?;
+                    pending_copy(&guard, pair.id, rel, &record, &path, false)?;
+                    dest_name = name;
+                }
+                let dest = match publish(&incoming, &dir, &dest_name) {
+                    Ok(dest) => dest,
+                    Err(err) => {
+                        if let Some(path) = archived {
+                            let _ = publish(&path, &dir, &entry.name);
+                        }
+                        return Err(err);
+                    }
                 };
-                if same_size && (close_mtime || is_curr) {
-                    continue;
+                if dest == target.join(&rel_path) {
+                    record.pc.clone_from(&phone);
+                } else {
+                    let copy = dest
+                        .strip_prefix(&target)?
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    artifact = Some((copy, phone.clone(), String::new()));
+                    report.conflicts_kept += 1;
                 }
-                // Conflict resolution when both files differ
-                match pair.conflict_policy.as_str() {
-                    "Keep PC" => {
-                        if want_push {
-                            check_phone_storage_limit(
-                                remote_free,
-                                local.size,
-                                transferred_bytes,
-                                pair.max_mb,
-                            )?;
-                            let name = conflict_copy_name(&remote.entry.name, &|cand| {
-                                let test_rel = rel
-                                    .rsplit_once('/')
-                                    .map(|(p, _)| format!("{p}/{cand}"))
-                                    .unwrap_or_else(|| cand.to_string());
-                                remote_files.contains_key(&test_rel)
-                            })?;
-                            backend
-                                .upload_file(
-                                    &pair.phone_root_id,
-                                    remote.folder_id.as_deref(),
-                                    &name,
-                                    &local.full_path,
-                                    stop,
-                                )
-                                .await?;
-                            transferred_bytes += local.size;
-                            report.uploaded_to_phone += 1;
-                            report.conflicts_kept += 1;
-                        }
-                    }
-                    "Keep newer" => {
-                        if remote_mod > local.modified_ms {
-                            check_pc_storage_limit(
-                                &target,
-                                remote.entry.size,
-                                transferred_bytes,
-                                pair.max_mb,
-                            )?;
-                            archive_local_file(&target, &rel_pb, &local.full_path, false)?;
-                            report.archived_versions += 1;
-                            let size = pull_remote_to_pc(
-                                backend,
-                                db,
-                                pair,
-                                &target,
-                                remote,
-                                &dest_dir,
-                                &remote.entry.name,
-                                rel,
-                                stop,
-                            )
-                            .await?;
-                            transferred_bytes += size;
-                            report.copied_to_pc += 1;
-                        } else if want_push {
-                            check_phone_storage_limit(
-                                remote_free,
-                                local.size,
-                                transferred_bytes,
-                                pair.max_mb,
-                            )?;
-                            let name = conflict_copy_name(&remote.entry.name, &|cand| {
-                                let test_rel = rel
-                                    .rsplit_once('/')
-                                    .map(|(p, _)| format!("{p}/{cand}"))
-                                    .unwrap_or_else(|| cand.to_string());
-                                remote_files.contains_key(&test_rel)
-                            })?;
-                            backend
-                                .upload_file(
-                                    &pair.phone_root_id,
-                                    remote.folder_id.as_deref(),
-                                    &name,
-                                    &local.full_path,
-                                    stop,
-                                )
-                                .await?;
-                            transferred_bytes += local.size;
-                            report.uploaded_to_phone += 1;
-                        }
-                    }
-                    "Keep phone" => {
-                        check_pc_storage_limit(
-                            &target,
-                            remote.entry.size,
-                            transferred_bytes,
-                            pair.max_mb,
-                        )?;
-                        archive_local_file(&target, &rel_pb, &local.full_path, false)?;
-                        report.archived_versions += 1;
-                        let size = pull_remote_to_pc(
-                            backend,
-                            db,
-                            pair,
-                            &target,
-                            remote,
-                            &dest_dir,
-                            &remote.entry.name,
-                            rel,
-                            stop,
-                        )
-                        .await?;
-                        transferred_bytes += size;
-                        report.copied_to_pc += 1;
-                    }
-                    _ => {
-                        // Default: Keep both without overwriting either file
-                        let is_curr = {
-                            let guard = db.lock().map_err(|_| anyhow::anyhow!("db poisoned"))?;
-                            current(&guard, pair.id, &remote.entry, &dest_dir)?
-                        };
-                        if is_curr {
-                            continue;
-                        }
-                        check_pc_storage_limit(
-                            &target,
-                            remote.entry.size,
-                            transferred_bytes,
-                            pair.max_mb,
-                        )?;
-                        let size = pull_remote_to_pc(
-                            backend,
-                            db,
-                            pair,
-                            &target,
-                            remote,
-                            &dest_dir,
-                            &remote.entry.name,
-                            rel,
-                            stop,
-                        )
-                        .await?;
-                        transferred_bytes += size;
-                        report.copied_to_pc += 1;
-                        report.conflicts_kept += 1;
-                    }
-                }
-            } else {
-                // Missing locally
-                if pair.safe_delete && pair.direction == "Two-way" && baseline.contains_key(rel) {
-                    continue;
-                }
-                check_pc_storage_limit(&target, remote.entry.size, transferred_bytes, pair.max_mb)?;
-                let size = pull_remote_to_pc(
-                    backend,
-                    db,
-                    pair,
-                    &target,
-                    remote,
-                    &dest_dir,
-                    &remote.entry.name,
-                    rel,
-                    stop,
-                )
-                .await?;
-                transferred_bytes += size;
+                total += size;
                 report.copied_to_pc += 1;
             }
-            events.send(AppEvent::Backup(report.summary(), false));
-        }
-    }
-
-    // 3. Push local-only (or PC->Phone updated) files
-    if want_push {
-        for (rel, local) in &local_files {
-            {
-                let guard = db.lock().map_err(|_| anyhow::anyhow!("db poisoned"))?;
-                ready(&guard, pair, stop)?;
-            }
-            let parent_id = ensure_remote_parent(backend, pair, rel, &mut folder_ids).await?;
-            let file_name = local
-                .full_path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .context("invalid local file name")?;
-            if let Some(remote) = remote_files.get(rel) {
-                if pair.direction == "Two-way" {
-                    // Already reconciled during pass 2 above.
-                    continue;
+            Decision::Push => {
+                let local = l.context("Missing local file")?;
+                check_phone_storage_limit(free, local.size, total, pair.max_mb)?;
+                let name = rel_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .context("Invalid name")?;
+                let parent = ensure_remote_parent(backend, pair, rel, &mut folders).await?;
+                let sibling = |name: &str| {
+                    rel.rsplit_once('/').map_or_else(
+                        || name.to_string(),
+                        |(prefix, _)| format!("{prefix}/{name}"),
+                    )
+                };
+                let upload = if r.is_some() {
+                    // SAF only permits no-clobber publication. Retain the PC version under a sibling name.
+                    conflict_copy_name(name, &|candidate| {
+                        let path = sibling(candidate);
+                        remote.contains_key(&path)
+                            || target.join(&path).exists()
+                            || reserved.contains(&path)
+                    })?
+                } else {
+                    name.to_string()
+                };
+                if r.is_some() {
+                    let guard = lock()?;
+                    ready(&guard, pair, stop)?;
+                    pending_copy(&guard, pair.id, rel, &record, &sibling(&upload), true)?;
                 }
-                let remote_mod = remote.entry.modified_ms.unwrap_or(0);
-                if local.size == remote.entry.size
-                    && local.modified_ms.abs_diff(remote_mod) <= 2_000
-                {
-                    continue;
-                }
-                match pair.conflict_policy.as_str() {
-                    "Keep phone" => continue,
-                    "Keep newer" if remote_mod >= local.modified_ms => continue,
-                    _ => {
-                        check_phone_storage_limit(
-                            remote_free,
-                            local.size,
-                            transferred_bytes,
-                            pair.max_mb,
-                        )?;
-                        let upload_name = conflict_copy_name(file_name, &|cand| {
-                            let test_rel = rel
-                                .rsplit_once('/')
-                                .map(|(p, _)| format!("{p}/{cand}"))
-                                .unwrap_or_else(|| cand.to_string());
-                            remote_files.contains_key(&test_rel)
-                        })?;
-                        backend
-                            .upload_file(
-                                &pair.phone_root_id,
-                                parent_id.as_deref(),
-                                &upload_name,
-                                &local.full_path,
-                                stop,
-                            )
-                            .await?;
-                        transferred_bytes += local.size;
-                        report.uploaded_to_phone += 1;
-                        report.conflicts_kept += 1;
-                    }
-                }
-            } else {
-                check_phone_storage_limit(remote_free, local.size, transferred_bytes, pair.max_mb)?;
+                check()?;
                 backend
                     .upload_file(
                         &pair.phone_root_id,
-                        parent_id.as_deref(),
-                        file_name,
+                        parent.as_deref(),
+                        &upload,
                         &local.full_path,
                         stop,
                     )
                     .await?;
-                let guard = db.lock().map_err(|_| anyhow::anyhow!("db poisoned"))?;
-                record_baseline(
-                    &guard,
-                    pair.id,
-                    &format!("local:{rel}"),
-                    local.modified_ms,
-                    local.size,
-                    rel,
-                )?;
-                transferred_bytes += local.size;
+                check()?;
+                let listing = backend
+                    .list_folder(&pair.phone_root_id, parent.as_deref())
+                    .await?;
+                let added = listing
+                    .entries
+                    .iter()
+                    .find(|x| x.name == upload && !x.is_dir)
+                    .context("Upload name changed")?;
+                ensure!(
+                    backend.digest(&pair.phone_root_id, &added.id).await? == pc,
+                    "Uploaded content differs"
+                );
+                if r.is_none() {
+                    record.phone.clone_from(&pc);
+                } else {
+                    let path = sibling(&upload);
+                    reserved.insert(path.clone());
+                    artifact = Some((path, String::new(), pc.clone()));
+                    report.conflicts_kept += 1;
+                }
+                total += local.size;
                 report.uploaded_to_phone += 1;
             }
-            events.send(AppEvent::Backup(report.summary(), false));
         }
+        let mut guard = lock()?;
+        ready(&guard, pair, stop)?;
+        let tx = guard.transaction()?;
+        checkpoint(&tx, pair.id, rel, &record.pc, &record.phone)?;
+        if let Some((path, left, right)) = artifact {
+            checkpoint(&tx, pair.id, &path, &left, &right)?;
+            tx.execute(
+                "DELETE FROM sync_pending WHERE pair=?1 AND rel=?2",
+                params![pair.id, rel],
+            )?;
+        }
+        tx.commit()?;
+        events.send(AppEvent::Backup(report.summary(), false));
     }
-
     Ok(report)
+}
+
+pub fn can_sync(
+    pair: &SyncPair,
+    caps: &nexrelay_protocol::Features,
+    network: Option<&TransportKind>,
+) -> bool {
+    !pair.paused
+        && !pair.phone_root_id.is_empty()
+        && caps.browse
+        && caps.sync_v2
+        && caps.sync_digest
+        && (pair.direction == "Phone -> PC" || caps.browse_write)
+        && (pair.network_pref != "direct"
+            || matches!(
+                network,
+                Some(TransportKind::Hotspot | TransportKind::LocalNetwork)
+            ))
 }
 
 async fn backup(
@@ -1099,8 +1154,7 @@ async fn backup(
     events: Events,
 ) -> Result<SyncReport> {
     if pair.network_pref == "direct"
-        && let Some(ip) = hint
-        && classify_transport(ip) == TransportKind::LocalWifi
+        && hint.is_none_or(|ip| classify_transport(ip) == TransportKind::LocalWifi)
     {
         bail!(
             "Network preference is set to Direct Hotspot / Ethernet only (current link is Wi-Fi)"
@@ -1108,6 +1162,26 @@ async fn backup(
     }
     let db = std::sync::Mutex::new(storage::open_db(&base)?);
     let identity: Identity = storage::read_credential("identity")?.context("missing identity")?;
+    let caps: nexrelay_protocol::Features =
+        trusted::query(&identity, &peer, hint, &Share::Capabilities).await?;
+    ensure!(
+        can_sync(&pair, &caps, hint.map(classify_transport).as_ref()),
+        "Phone sync permissions unavailable or peer needs an update"
+    );
+    let (roots, addr) = trusted::list_roots(&identity, &peer, hint).await?;
+    let std::net::SocketAddr::V4(addr) = addr else {
+        bail!("IPv4 required")
+    };
+    let hint = Some(*addr.ip());
+    ensure!(
+        can_sync(&pair, &caps, Some(&classify_transport(*addr.ip()))),
+        "Network preference changed"
+    );
+    ensure!(
+        roots.iter().any(|root| root.id == pair.phone_root_id
+            && (pair.direction == "Phone -> PC" || root.writable)),
+        "Grant access to this folder on the phone"
+    );
     let backend = QuicSyncBackend {
         identity,
         peer,
@@ -1149,20 +1223,9 @@ fn copies_versions_without_overwriting_and_rejects_traversal() -> Result<()> {
     assert!(publish(&src, folder, "../other").is_err());
     assert!(publish(&src, folder, "C:stream").is_err());
     let db = storage::open_db(folder)?;
-    let mut entry = RemoteEntry {
-        id: "abc".into(),
-        name: "original.txt".into(),
-        is_dir: false,
-        size: 8,
-        modified_ms: Some(123),
-    };
-    db.execute(
-        "INSERT INTO backup VALUES(1,'abc',123,8,?1)",
-        [dest.file_name().unwrap().to_string_lossy()],
-    )?;
-    assert!(current(&db, 1, &entry, folder)?);
-    entry.modified_ms = Some(124);
-    assert!(!current(&db, 1, &entry, folder)?);
+    checkpoint(&db, 1, "original.txt", "a", "b")?;
+    assert_eq!(baselines(&db, 1)?["original.txt"].phone, "b");
+    assert!(baselines(&db, 2)?.is_empty());
     Ok(())
 }
 
@@ -1170,10 +1233,14 @@ fn copies_versions_without_overwriting_and_rejects_traversal() -> Result<()> {
 struct LocalMockBackend {
     phone_root: PathBuf,
     revoked: AtomicBool,
+    lose_receipt: AtomicBool,
 }
 
 #[cfg(test)]
 impl SyncPeerBackend for LocalMockBackend {
+    fn digest<'a>(&'a self, _: &'a str, id: &'a str) -> BoxFut<'a, Result<String>> {
+        Box::pin(async move { sha256_file_hex(&self.phone_root.join(id)) })
+    }
     fn list_folder<'a>(
         &'a self,
         root_id: &'a str,
@@ -1281,6 +1348,10 @@ impl SyncPeerBackend for LocalMockBackend {
                 None => self.phone_root.clone(),
             };
             fs::copy(source, base.join(name))?;
+            ensure!(
+                !self.lose_receipt.swap(false, Ordering::Relaxed),
+                "Lost receipt"
+            );
             Ok(())
         })
     }
@@ -1327,6 +1398,7 @@ async fn two_way_sync_conflicts_exclusions_versions_and_revocation() -> Result<(
     let backend = LocalMockBackend {
         phone_root: phone_dir.clone(),
         revoked: AtomicBool::new(false),
+        lose_receipt: AtomicBool::new(false),
     };
     let (tx, _rx) = std::sync::mpsc::channel();
     let events = Events(tx, eframe::egui::Context::default());
@@ -1349,6 +1421,9 @@ async fn two_way_sync_conflicts_exclusions_versions_and_revocation() -> Result<(
         b"phone-version-different-len"
     );
 
+    let second = run_sync_with_backend(&backend, &db, &pair, &stop, &events).await?;
+    assert_eq!((second.copied_to_pc, second.uploaded_to_phone), (0, 0));
+    assert!(!phone_dir.join("shared (1).txt").exists());
     // Safe deletion: removing sub/shot.png from phone moves PC copy into .nexrelay-versions/.trash & restores cleanly.
     fs::remove_file(phone_dir.join("sub/shot.png"))?;
     let report2 = run_sync_with_backend(&backend, &db, &pair, &stop, &events).await?;
@@ -1366,6 +1441,100 @@ async fn two_way_sync_conflicts_exclusions_versions_and_revocation() -> Result<(
         run_sync_with_backend(&backend, &db, &pair, &stop, &events)
             .await
             .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn equal_size_edits_conflicts_restart_and_permissions() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let pc = tmp.path().join("pc");
+    let phone = tmp.path().join("phone");
+    fs::create_dir(&pc)?;
+    fs::create_dir(&phone)?;
+    let path = pc.join("same.txt");
+    let other = phone.join("same.txt");
+    fs::write(&path, b"base")?;
+    fs::write(&other, b"base")?;
+    let conn = storage::open_db(tmp.path())?;
+    storage::insert_sync_pair_with_options(
+        &conn,
+        pc.to_str().unwrap(),
+        "root",
+        "files",
+        "Two-way",
+        "Keep both",
+        "",
+        10,
+        "any",
+        true,
+    )?;
+    let mut pair = storage::list_sync_pairs(&conn)?.remove(0);
+    let mut caps = nexrelay_protocol::Features {
+        browse: true,
+        sync_v2: true,
+        sync_digest: true,
+        ..Default::default()
+    };
+    assert!(!can_sync(&pair, &caps, None));
+    caps.browse_write = true;
+    assert!(can_sync(&pair, &caps, None));
+    pair.network_pref = "direct".into();
+    assert!(!can_sync(&pair, &caps, Some(&TransportKind::LocalWifi)));
+    assert!(!can_sync(&pair, &caps, None));
+    assert!(can_sync(&pair, &caps, Some(&TransportKind::Hotspot)));
+    pair.paused = true;
+    assert!(!can_sync(&pair, &caps, Some(&TransportKind::Hotspot)));
+    pair.paused = false;
+    let backend = LocalMockBackend {
+        phone_root: phone.clone(),
+        revoked: AtomicBool::new(false),
+        lose_receipt: AtomicBool::new(false),
+    };
+    let events = Events(
+        std::sync::mpsc::channel().0,
+        eframe::egui::Context::default(),
+    );
+    let stop = AtomicBool::new(false);
+    let db = std::sync::Mutex::new(conn);
+    run_sync_with_backend(&backend, &db, &pair, &stop, &events).await?;
+    let timestamp = fs::metadata(&other)?.modified()?;
+    fs::write(&other, b"edit")?;
+    fs::File::options()
+        .write(true)
+        .open(&other)?
+        .set_modified(timestamp)?;
+    run_sync_with_backend(&backend, &db, &pair, &stop, &events).await?;
+    assert_eq!(fs::read(&path)?, b"edit");
+    fs::write(&path, b"mine")?;
+    fs::write(&other, b"them")?;
+    run_sync_with_backend(&backend, &db, &pair, &stop, &events).await?;
+    assert_eq!(fs::read(&path)?, b"mine");
+    assert_eq!(fs::read(pc.join("same (1).txt"))?, b"them");
+    drop(db);
+    let db = std::sync::Mutex::new(storage::open_db(tmp.path())?);
+    let report = run_sync_with_backend(&backend, &db, &pair, &stop, &events).await?;
+    assert_eq!((report.copied_to_pc, report.uploaded_to_phone), (0, 0));
+    fs::write(&path, b"next")?;
+    fs::remove_file(&other)?;
+    let report = run_sync_with_backend(&backend, &db, &pair, &stop, &events).await?;
+    assert_eq!(report.trashed, 0);
+    assert_eq!(fs::read(&other)?, b"next");
+    fs::write(&path, b"more")?;
+    backend.lose_receipt.store(true, Ordering::Relaxed);
+    assert!(
+        run_sync_with_backend(&backend, &db, &pair, &stop, &events)
+            .await
+            .is_err()
+    );
+    drop(db);
+    let db = std::sync::Mutex::new(storage::open_db(tmp.path())?);
+    assert_eq!(fs::read(phone.join("same (conflict 1).txt"))?, b"more");
+    assert_eq!(
+        run_sync_with_backend(&backend, &db, &pair, &stop, &events)
+            .await?
+            .uploaded_to_phone,
+        0
     );
     Ok(())
 }

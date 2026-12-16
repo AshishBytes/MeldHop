@@ -47,6 +47,9 @@ pub struct PeerPermissions {
     pub allow_browse_write: bool,
     pub allow_media_controls: bool,
     pub allow_remote_control: bool,
+    pub allow_phone_status: bool,
+    pub allow_phone_contacts: bool,
+    pub allow_phone_calls: bool,
     pub allow_phone_notifications: bool,
 }
 
@@ -57,6 +60,9 @@ impl Default for PeerPermissions {
             allow_browse_write: false,
             allow_media_controls: true,
             allow_remote_control: false,
+            allow_phone_status: false,
+            allow_phone_contacts: false,
+            allow_phone_calls: false,
             allow_phone_notifications: false,
         }
     }
@@ -76,6 +82,9 @@ pub fn read_peer_permissions(db: &Connection) -> Result<PeerPermissions> {
         allow_browse_write: flag("perm_browse_write", defaults.allow_browse_write)?,
         allow_media_controls: flag("perm_media_controls", defaults.allow_media_controls)?,
         allow_remote_control: flag("perm_remote_control", defaults.allow_remote_control)?,
+        allow_phone_status: flag("perm_phone_status", false)?,
+        allow_phone_contacts: flag("perm_phone_contacts", false)?,
+        allow_phone_calls: flag("perm_phone_calls", false)?,
         allow_phone_notifications: flag(
             "perm_phone_notifications",
             defaults.allow_phone_notifications,
@@ -89,6 +98,9 @@ pub fn write_peer_permissions(db: &Connection, perms: &PeerPermissions) -> Resul
     put("perm_browse_write", perms.allow_browse_write)?;
     put("perm_media_controls", perms.allow_media_controls)?;
     put("perm_remote_control", perms.allow_remote_control)?;
+    put("perm_phone_status", perms.allow_phone_status)?;
+    put("perm_phone_calls", perms.allow_phone_calls)?;
+    put("perm_phone_contacts", perms.allow_phone_contacts)?;
     put("perm_phone_notifications", perms.allow_phone_notifications)?;
     Ok(())
 }
@@ -96,8 +108,8 @@ pub fn write_peer_permissions(db: &Connection, perms: &PeerPermissions) -> Resul
 pub fn reset_peer_scope_on_forget(db: &Connection) -> Result<()> {
     db.execute_batch(
         "DELETE FROM settings WHERE key IN (
-            'shared_clipboard','manual_peer_ip','phone_status','remote_control',
-            'perm_browse','perm_browse_write','perm_media_controls','perm_remote_control','perm_phone_notifications'
+            'auto_sync','shared_clipboard','manual_peer_ip','phone_status','remote_control',
+            'perm_browse','perm_browse_write','perm_media_controls','perm_remote_control','perm_phone_status','perm_phone_calls','perm_phone_contacts','perm_phone_notifications'
         );
         DELETE FROM shared_roots;
         DELETE FROM root_nodes;
@@ -362,6 +374,12 @@ pub fn open_db(root: &Path) -> Result<Connection> {
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS clip_pins(clip INTEGER PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS sync_pending(
+            pair INTEGER NOT NULL, rel TEXT NOT NULL, pc TEXT NOT NULL, phone TEXT NOT NULL,
+            sibling TEXT NOT NULL, upload INTEGER NOT NULL, PRIMARY KEY(pair,rel));
+        CREATE TABLE IF NOT EXISTS sync_content(
+            pair INTEGER NOT NULL, rel TEXT NOT NULL, pc TEXT NOT NULL, phone TEXT NOT NULL,
+            PRIMARY KEY(pair,rel));
         CREATE TABLE IF NOT EXISTS backup(pair INTEGER, token TEXT, modified INTEGER,size INTEGER,local TEXT,PRIMARY KEY(pair,token));
         CREATE TABLE IF NOT EXISTS flags(item INTEGER PRIMARY KEY, pinned INTEGER DEFAULT 0, saved INTEGER DEFAULT 0, hidden INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS trusted(id TEXT PRIMARY KEY);
@@ -796,6 +814,8 @@ pub fn set_sync_pair_paused(db: &Connection, id: i64, paused: bool) -> Result<()
 }
 
 pub fn delete_sync_pair(db: &Connection, id: i64) -> Result<()> {
+    db.execute("DELETE FROM sync_pending WHERE pair=?1", [id])?;
+    db.execute("DELETE FROM sync_content WHERE pair=?1", [id])?;
     db.execute("DELETE FROM backup WHERE pair=?1", [id])?;
     db.execute("DELETE FROM sync_pairs WHERE id = ?1", params![id])?;
     Ok(())
@@ -1197,8 +1217,14 @@ fn two_peer_permissions_and_forget_isolation() -> Result<()> {
             allow_media_controls: false,
             allow_remote_control: true,
             allow_phone_notifications: true,
+            allow_phone_contacts: true,
+            ..Default::default()
         },
     )?;
+    let grants = read_peer_permissions(&db_a)?;
+    assert!(grants.allow_phone_contacts && grants.allow_phone_notifications);
+    assert!(!grants.allow_phone_status && !grants.allow_phone_calls);
+    assert_eq!(read_peer_permissions(&db_b)?, PeerPermissions::default());
     assert!(!read_peer_permissions(&db_a)?.allow_browse);
     assert!(read_peer_permissions(&db_a)?.allow_remote_control);
     assert!(read_peer_permissions(&db_b)?.allow_browse);

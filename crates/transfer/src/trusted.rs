@@ -370,6 +370,21 @@ impl IncomingShare {
                     )
                     .await?;
                 }
+                Share::DownloadPartial {
+                    bytes_done,
+                    ref sha256_hex,
+                    ..
+                } => {
+                    crate::store_payload(
+                        &mut self.stream,
+                        destination.context("missing destination")?,
+                        nexrelay_protocol::STREAM_LIMIT,
+                        Some((bytes_done, sha256_hex)),
+                        cancel,
+                        progress.as_ref(),
+                    )
+                    .await?;
+                }
                 Share::UploadFile { .. } => {
                     crate::store_file_bounded(
                         &mut self.stream,
@@ -576,13 +591,29 @@ async fn send_share_with_options(
         write_frame(&mut request, item).await?;
         if matches!(
             item,
-            Share::File { .. } | Share::UploadFile { .. } | Share::ClipboardImage { .. }
+            Share::File { .. }
+                | Share::DownloadPartial { .. }
+                | Share::UploadFile { .. }
+                | Share::ClipboardImage { .. }
         ) {
             let mut file = File::open(source.context("missing source")?).await?;
             let metadata = file.metadata().await?;
             ensure!(metadata.is_file(), "source must be a regular file");
             let size = metadata.len();
-            if matches!(item, Share::File { .. }) {
+            if let Share::DownloadPartial {
+                bytes_done,
+                sha256_hex,
+                ..
+            } = item
+            {
+                let path = source.context("missing source")?.to_owned();
+                ensure!(
+                    tokio::task::spawn_blocking(move || crate::sha256_file_hex(&path)).await??
+                        == *sha256_hex,
+                    "Partial content changed"
+                );
+                ensure!(*bytes_done == size, "partial length changed");
+            } else if matches!(item, Share::File { .. }) {
                 check_size(size)?;
             } else if matches!(item, Share::ClipboardImage { .. }) {
                 ensure!(

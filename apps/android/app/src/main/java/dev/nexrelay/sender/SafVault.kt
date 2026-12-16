@@ -108,7 +108,8 @@ class SafVault(private val context: Context, private val owner: String) {
             DocumentsContract.Document.COLUMN_SIZE,
             DocumentsContract.Document.COLUMN_LAST_MODIFIED
         )
-        context.contentResolver.query(childrenUri, projection, null, null, null)?.use { c ->
+        checkNotNull(context.contentResolver.query(childrenUri, projection, null, null, null)).use { c ->
+            check(!c.extras.getBoolean(DocumentsContract.EXTRA_LOADING) && !c.extras.containsKey(DocumentsContract.EXTRA_ERROR))
             val idxId = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
             val idxName = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
             val idxMime = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
@@ -250,6 +251,26 @@ class SafVault(private val context: Context, private val owner: String) {
         } finally {
             tempFile.delete()
         }
+    }
+
+    fun digest(rootId: String, fileId: String, authorize: () -> Unit): String {
+        val root = listRoots().first { it.id == rootId }
+        val uri = DocumentsContract.buildDocumentUriUsingTree(root.uri, fileId)
+        val hash = java.security.MessageDigest.getInstance("SHA-256")
+        checkNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+            val buf = ByteArray(65536)
+            var size = 0L
+            while (true) {
+                authorize()
+                check(grants.getString(rootId, null) == owner)
+                val n = input.read(buf)
+                if (n < 0) break
+                size += n
+                require(size <= 64L * 1024 * 1024 * 1024)
+                hash.update(buf, 0, n)
+            }
+        }
+        return hash.digest().joinToString("") { "%02x".format(it) }
     }
 
     fun stagePullFile(rootId: String, fileId: String): String {
