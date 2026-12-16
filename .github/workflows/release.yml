@@ -542,9 +542,14 @@ jobs:
           VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           set -euo pipefail
+          EXTRA_ARGS=()
+          if [[ "$TAG" == *-* ]]; then
+            EXTRA_ARGS+=(--prerelease)
+          fi
           gh release create "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --draft \
+            "${EXTRA_ARGS[@]}" \
             --title "MeldHop ${VERSION}" \
             --notes-file release-body.md \
             dist/*
@@ -579,9 +584,13 @@ jobs:
         with:
           subject-path: dist/*
 
-      - name: Publish release as Latest
+      - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.preflight.outputs.tag }}
         run: |
-          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          if [[ "$TAG" == *-* ]]; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
+          else
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          fi

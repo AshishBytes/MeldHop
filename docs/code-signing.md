@@ -1,6 +1,6 @@
 # Code Signing & Binary Verification
 
-This document describes the cryptographic signing status, verification steps, and certificate fingerprints for official MeldHop (formerly NexRelay) releases published on [GitHub Releases](https://github.com/AshishBytes/NexRelay-rs/releases).
+This document describes the cryptographic signing status, verification steps, and certificate fingerprints for official MeldHop (formerly NexRelay) releases published on [GitHub Releases](https://github.com/AshishBytes/MeldHop/releases).
 
 ## Signing Status by Platform
 
@@ -63,8 +63,8 @@ Always verify integrity against the release checksums and GitHub build provenanc
    Every `v0.2.0+` release generates SLSA build provenance attestations directly from GitHub Actions (`actions/attest-build-provenance`):
 
    ```powershell
-   gh attestation verify meldhop-windows-x64-<tag>-setup.exe -R AshishBytes/NexRelay-rs
-   gh attestation verify meldhop-android-<tag>.apk -R AshishBytes/NexRelay-rs
+   gh attestation verify meldhop-windows-x64-<tag>-setup.exe -R AshishBytes/MeldHop
+   gh attestation verify meldhop-android-<tag>.apk -R AshishBytes/MeldHop
    ```
 
 ## Future Windows Signing Path

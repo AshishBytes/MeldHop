@@ -39,7 +39,7 @@ MeldHop is built for **offline, peer-to-peer transfer between nearby trusted dev
 
 Please report suspected vulnerabilities privately using either method:
 
-1. **GitHub Private Vulnerability Reporting (Preferred):** [Open a Private Security Advisory](https://github.com/AshishBytes/NexRelay-rs/security/advisories/new).
+1. **GitHub Private Vulnerability Reporting (Preferred):** [Open a Private Security Advisory](https://github.com/AshishBytes/MeldHop/security/advisories/new).
 2. **Maintainer Contact:** Contact Ashish Singh via GitHub (`@AshishBytes`, `75130408+AshishBytes@users.noreply.github.com`) with `[MeldHop Security]` in the subject line.
 
 ### What to Include

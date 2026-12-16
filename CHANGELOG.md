@@ -7,9 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0-beta] - 2026-12-16
+
 ### Changed
-- **Rebranded to MeldHop ("Your devices. One workspace."):** Updated application display names, Rust packages (`meldhop`, `meldhop-desktop`, `meldhop-protocol`, `meldhop-transfer`, `meldhop-android`), binaries, installers, documentation, and icons while preserving upgrade compatibility (`dev.nexrelay.sender` Android ID, keystore alias, wire ALPNs/mDNS identifiers, Inno Setup `AppId`, and idempotent data/credential migrations).
-- **UI/UX Redesign & Modularization:** Added Light/Dark/Follow System theme modes, 4 primary destinations (`Workspace`, `Files`, `Remote`, `Devices`) + Settings, modern desktop & Android components, and File Explorer grid/list views.
+- **Rebranded to MeldHop ("Your devices. One workspace."):** Updated application display names, Rust packages (`meldhop`, `meldhop-desktop`, `meldhop-protocol`, `meldhop-transfer`, `meldhop-android`), binaries, installers, GitHub links, documentation, and connected-`M` brand icons while preserving upgrade compatibility (`dev.nexrelay.sender` Android ID, keystore alias, wire ALPNs/mDNS identifiers, Inno Setup `AppId`, and idempotent data/credential migrations).
+- **UI/UX Redesign & Modularization:** Added Light, Dark, and Follow System theme modes, 4 primary destinations (`Workspace`, `Files`, `Remote`, `Devices`) + Settings, modern desktop & Android components, File Explorer grid/list views, and modularized desktop (`apps/desktop/src/app/`) and Android UI sources.
+
+### Added
+- **Unified Remote & Feature Completion:** Dedicated Remote views on desktop and Android (`Wireless touchpad`, `Media & volume`, `Presentation`, `Keyboard & apps`, `Screen preview`, and confirmed PC power controls), Windows `Share::FileDigest` support, runtime `powrprof.dll` loading, and clean Android JNI permission-rejection handling.
 
 ## [0.2.0] - 2026-12-12
 

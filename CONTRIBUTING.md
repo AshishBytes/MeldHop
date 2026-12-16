@@ -127,7 +127,7 @@ Maintainers ship releases via [`.github/workflows/release.yml`](.github/workflow
 ## Reporting Issues & Asking Questions
 
 - **Bugs & Feature Requests:** Open an issue using the structured forms under GitHub Issues. Redact any IPv4 addresses or private identifiers if desired, and never attach invitation QR strings or secret keys.
-- **General Questions & Design Ideas:** Join or start a thread in [GitHub Discussions](https://github.com/AshishBytes/NexRelay-rs/discussions) (also linked from our issue chooser and [website](https://ashishbytes.github.io/NexRelay-rs/)).
+- **General Questions & Design Ideas:** Join or start a thread in [GitHub Discussions](https://github.com/AshishBytes/MeldHop/discussions) (also linked from our issue chooser and [website](https://ashishbytes.github.io/MeldHop/)).
 - **Security Vulnerabilities:** Do not file public issues; follow [SECURITY.md](SECURITY.md) or submit a private security advisory.
 
 ## License

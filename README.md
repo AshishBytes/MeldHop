@@ -8,13 +8,13 @@
 
 Share files, screenshots, notes, links, and clipboard items directly between your phone and PC without accounts, DNS, internet access, or third-party servers.
 
-[![Release](https://img.shields.io/github/v/release/AshishBytes/NexRelay-rs?include_prereleases&style=flat-square&color=2563eb)](https://github.com/AshishBytes/NexRelay-rs/releases)
-[![Downloads](https://img.shields.io/github/downloads/AshishBytes/NexRelay-rs/total?style=flat-square&color=2563eb)](https://github.com/AshishBytes/NexRelay-rs/releases)
-[![CI](https://img.shields.io/github/actions/workflow/status/AshishBytes/NexRelay-rs/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/AshishBytes/NexRelay-rs/actions/workflows/ci.yml)
-[![Platforms](https://img.shields.io/badge/platform-Android%20%7C%20Windows-2563eb?style=flat-square)](https://github.com/AshishBytes/NexRelay-rs)
+[![Release](https://img.shields.io/github/v/release/AshishBytes/MeldHop?include_prereleases&style=flat-square&color=2563eb)](https://github.com/AshishBytes/MeldHop/releases)
+[![Downloads](https://img.shields.io/github/downloads/AshishBytes/MeldHop/total?style=flat-square&color=2563eb)](https://github.com/AshishBytes/MeldHop/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/AshishBytes/MeldHop/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/AshishBytes/MeldHop/actions/workflows/ci.yml)
+[![Platforms](https://img.shields.io/badge/platform-Android%20%7C%20Windows-2563eb?style=flat-square)](https://github.com/AshishBytes/MeldHop)
 [![License](https://img.shields.io/badge/license-MIT-2563eb?style=flat-square)](LICENSE)
 
-[Download](#installation) · [Features](#features) · [Usage](#usage) · [Website](https://ashishbytes.github.io/NexRelay-rs/) · [Building from source](#building-from-source) · [Architecture](#architecture)
+[Download](#installation) · [Features](#features) · [Usage](#usage) · [Website](https://ashishbytes.github.io/MeldHop/) · [Building from source](#building-from-source) · [Architecture](#architecture)
 
 </div>
 
@@ -93,7 +93,7 @@ Traditional sharing uploads your data to third-party servers, waits for sync, an
 
 ## Installation
 
-Prebuilt releases, installers, portable archives, and checksums are published on [GitHub Releases](https://github.com/AshishBytes/NexRelay-rs/releases). Asset filenames use the `v`-prefixed release tag (`<tag>`, for example `v0.2.0`).
+Prebuilt releases, installers, portable archives, and checksums are published on [GitHub Releases](https://github.com/AshishBytes/MeldHop/releases). Asset filenames use the `v`-prefixed release tag (`<tag>`, for example `v0.2.0`).
 
 ### Which file do I download?
 
@@ -144,8 +144,8 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 
 **GitHub CLI build provenance attestation (`v0.2.0+`):**
 ```powershell
-gh attestation verify meldhop-windows-x64-<tag>-setup.exe -R AshishBytes/NexRelay-rs
-gh attestation verify meldhop-android-<tag>.apk -R AshishBytes/NexRelay-rs
+gh attestation verify meldhop-windows-x64-<tag>-setup.exe -R AshishBytes/MeldHop
+gh attestation verify meldhop-android-<tag>.apk -R AshishBytes/MeldHop
 ```
 
 ---
@@ -351,11 +351,11 @@ See [docs/roadmap.md](docs/roadmap.md) for verification logs and device check re
 
 ## Contributing
 
-Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md) before opening a pull request, or join [GitHub Discussions](https://github.com/AshishBytes/NexRelay-rs/discussions) to share ideas and questions.
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md) before opening a pull request, or join [GitHub Discussions](https://github.com/AshishBytes/MeldHop/discussions) to share ideas and questions.
 
 ```powershell
-git clone https://github.com/AshishBytes/NexRelay-rs.git
-cd NexRelay-rs
+git clone https://github.com/AshishBytes/MeldHop.git
+cd MeldHop
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo fmt --all -- --check
@@ -379,6 +379,6 @@ This project is licensed under the **MIT License** - see [LICENSE](LICENSE) for 
 
 <div align="center">
 
-Built with Rust · [Website](https://ashishbytes.github.io/NexRelay-rs/) · [Back to top](#meldhop)
+Built with Rust · [Website](https://ashishbytes.github.io/MeldHop/) · [Back to top](#meldhop)
 
 </div>

@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: GitHub Discussions
-    url: https://github.com/AshishBytes/NexRelay-rs/discussions
+    url: https://github.com/AshishBytes/MeldHop/discussions
     about: Ask questions, share setup feedback, or discuss architecture and roadmap ideas.
   - name: Security Policy & Private Reporting
-    url: https://github.com/AshishBytes/NexRelay-rs/security/advisories/new
+    url: https://github.com/AshishBytes/MeldHop/security/advisories/new
     about: Report security vulnerabilities privately without creating a public issue.

@@ -3,13 +3,13 @@ resolver = "3"
 members = ["crates/protocol", "crates/transfer", "apps/cli", "apps/android/native", "apps/desktop"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0-beta"
 edition = "2024"
 publish = false
 license = "MIT"
 authors = ["Ashish Singh"]
-repository = "https://github.com/AshishBytes/NexRelay-rs"
-homepage = "https://github.com/AshishBytes/NexRelay-rs"
+repository = "https://github.com/AshishBytes/MeldHop"
+homepage = "https://github.com/AshishBytes/MeldHop"
 description = "MeldHop — Your devices. One workspace. Private, offline-first personal device ecosystem connecting phones and computers"
 
 [workspace.dependencies]
