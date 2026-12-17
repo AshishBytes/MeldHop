@@ -1,0 +1,26 @@
+name: Meld product checks
+on:
+  push:
+  pull_request:
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  metadata:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          node <<'NODE'
+          const p=require('./meld.json')
+          const assert=require('node:assert/strict')
+          assert.equal(p.name,'MeldHop')
+          assert.ok(p.steps.length && p.summary && p.platform && p.category)
+          assert.match(p.path,/^[/#][a-z-]+$/)
+          NODE
+
