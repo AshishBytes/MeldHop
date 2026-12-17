@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-18
+
+### Changed
+- **Native UI/UX Redesign & Appearance System:** Refreshed Windows desktop and Android screens with bundled Geist, Space Grotesk, and Space Mono fonts, streamlined navigation (`Workspace`, `Files`, `Devices`, and `Settings`, with `Remote` launched from `Devices`), Light/Dark/Follow System theme modes, 7 accent presets, and local custom theme management (`AppearanceTest`).
+- **Landing Page & Ecosystem:** Registered MeldHop in the Meld family (`meld.json` + CI metadata validation) and refined `site/index.html` with interactive previews.
+
+### Fixed
+- **Beta QA & Stability:** Hardened revoked-root browsing and delayed listing guards, remote control session lifecycle and frame filtering, UDP port conflict retry, download handoff URL validation, denied-file error redaction, reachability probe invalidation, crash-safe legacy migration recovery, and Windows `VERSIONINFO` resource metadata.
+
 ## [0.3.0-beta] - 2026-12-16
 
 ### Changed

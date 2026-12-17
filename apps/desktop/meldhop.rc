@@ -17,12 +17,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "AshishBytes"
             VALUE "FileDescription", "MeldHop - Your devices. One workspace."
-            VALUE "FileVersion", "0.3.0-beta"
+            VALUE "FileVersion", "0.3.0"
             VALUE "InternalName", "meldhop-desktop"
             VALUE "LegalCopyright", "Copyright (c) AshishBytes. MIT License."
             VALUE "OriginalFilename", "meldhop-desktop.exe"
             VALUE "ProductName", "MeldHop"
-            VALUE "ProductVersion", "0.3.0-beta"
+            VALUE "ProductVersion", "0.3.0"
         END
     END
     BLOCK "VarFileInfo"

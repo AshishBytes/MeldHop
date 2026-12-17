@@ -1207,7 +1207,7 @@ dependencies = [
 
 [[package]]
 name = "meldhop"
-version = "0.3.0-beta"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "meldhop-protocol",
@@ -1220,7 +1220,7 @@ dependencies = [
 
 [[package]]
 name = "meldhop-android"
-version = "0.3.0-beta"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "jni 0.21.1",
@@ -1232,7 +1232,7 @@ dependencies = [
 
 [[package]]
 name = "meldhop-desktop"
-version = "0.3.0-beta"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -1255,7 +1255,7 @@ dependencies = [
 
 [[package]]
 name = "meldhop-protocol"
-version = "0.3.0-beta"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -1264,7 +1264,7 @@ dependencies = [
 
 [[package]]
 name = "meldhop-transfer"
-version = "0.3.0-beta"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "mdns-sd",
