@@ -123,9 +123,19 @@ class RemoteScreen(
             )
             addView(top)
 
-            if (statusMessage.isNotBlank()) {
+            val idleHint = if (sid == null && pendingPeer == null) {
+                val lower = statusMessage.lowercase()
+                if (lower.contains("denied") || lower.contains("expired") || lower.contains("ended") || lower.contains("failed")) {
+                    statusMessage
+                } else {
+                    ""
+                }
+            } else {
+                statusMessage
+            }
+            if (idleHint.isNotBlank()) {
                 addView(TextView(activity).apply {
-                    text = statusMessage
+                    text = idleHint
                     textSize = 12.5f
                     setTextColor(theme.accent)
                     setPadding(0, d(6), 0, 0)

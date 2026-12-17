@@ -222,6 +222,7 @@ pub fn apply_visuals(ctx: &egui::Context, p: &Palette) {
     visuals.faint_bg_color = p.elevated;
     visuals.extreme_bg_color = p.surface;
     visuals.override_text_color = Some(p.text_primary);
+    visuals.weak_text_color = Some(p.text_muted);
     visuals.selection.bg_fill = p.primary;
     visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
     visuals.window_stroke = Stroke::new(1.0_f32, p.border);

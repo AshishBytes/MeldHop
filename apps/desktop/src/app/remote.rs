@@ -5,7 +5,6 @@ impl MeldHopApp {
         let p = self.palette;
         let online = self.is_peer_online();
         let peer_name = self.peer_label().to_string();
-        let incoming_session = crate::device::active_session_info();
 
         components::header_bar_frame(&p).show(ui, |ui| {
             ui.set_min_height(34.0);
@@ -64,11 +63,6 @@ impl MeldHopApp {
                                 self.events(ctx),
                             );
                         }
-                    }
-                    if incoming_session.is_some()
-                        && components::danger_button(ui, &p, "End incoming PC control").clicked()
-                    {
-                        crate::device::revoke_session();
                     }
                 });
             });

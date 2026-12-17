@@ -396,7 +396,7 @@ impl MeldHopApp {
                 .corner_radius(CornerRadius::same(12))
                 .inner_margin(Margin::symmetric(12, 9))
                 .show(ui, |ui| {
-                    ui.vertical(|ui| {
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.set_max_width(max_bubble_w);
 
                         // Image preview thumbnail

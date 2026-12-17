@@ -70,12 +70,13 @@ class FilesScreen(
             }
             btn.isSelected = subTab == sub
             btn.minimumHeight = d(48)
+            btn.setPadding(d(12), btn.paddingTop, d(12), btn.paddingBottom)
             if (btn.isSelected) btn.post {
                 btn.requestRectangleOnScreen(android.graphics.Rect(0, 0, btn.width, btn.height), true)
             }
             segRow.addView(btn, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { rightMargin = d(8) })
+            ).apply { rightMargin = d(6) })
         }
         segScroll.addView(segRow)
         container.addView(segScroll, LinearLayout.LayoutParams(

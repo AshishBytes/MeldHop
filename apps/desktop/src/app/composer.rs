@@ -103,12 +103,22 @@ impl MeldHopApp {
                 // Clean single-row bottom composer: [+] [Clipboard] [Input...] [Send]
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.menu_button(
-                        RichText::new("+")
-                            .size(16.0)
-                            .color(p.text_primary)
-                            .family(semibold()),
-                        |ui| {
+                    let attach_id = ui.make_persistent_id("composer_attach_popup");
+                    let attach_open = egui::Popup::is_id_open(ctx, attach_id);
+                    let attach_btn = components::icon_button(
+                        ui,
+                        &p,
+                        theme::IconKind::Plus,
+                        attach_open,
+                        "Attach files, folder, or clipboard",
+                    );
+                    if attach_btn.clicked() {
+                        egui::Popup::toggle_id(ctx, attach_id);
+                    }
+                    egui::Popup::from_toggle_button_response(&attach_btn)
+                        .id(attach_id)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                        .show(|ui| {
                             if ui.button("Attach file(s)…").clicked() {
                                 if let Some(files) = rfd::FileDialog::new().pick_files() {
                                     self.queue_paths(&files);
@@ -125,10 +135,7 @@ impl MeldHopApp {
                                 self.open_clipboard_modal();
                                 ui.close();
                             }
-                        },
-                    )
-                    .response
-                    .on_hover_text("Attach files, folder, or clipboard");
+                        });
 
                     if components::icon_button(
                         ui,
@@ -154,11 +161,14 @@ impl MeldHopApp {
                                 egui::TextEdit::multiline(&mut self.compose_text)
                                     .desired_width(input_w - 20.0)
                                     .frame(false)
-                                    .hint_text(if self.peer.is_some() {
-                                        "Write a message, paste a link or image (Enter to send)"
-                                    } else {
-                                        "Pair a device under Devices to send messages or files"
-                                    })
+                                    .hint_text(
+                                        RichText::new(if self.peer.is_some() {
+                                            "Write a message, paste a link or image (Enter to send)"
+                                        } else {
+                                            "Pair a device under Devices to send messages or files"
+                                        })
+                                        .color(p.text_muted),
+                                    )
                                     .desired_rows(1),
                             )
                         })
