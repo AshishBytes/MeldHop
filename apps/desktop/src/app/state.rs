@@ -163,7 +163,7 @@ pub struct PreviewModal {
 pub struct StatusBadge {
     pub text: String,
     pub bg: Color32,
-    pub border: Color32,
+
     pub dot: Color32,
     pub text_color: Color32,
     pub sidebar_sub: String,
@@ -174,7 +174,15 @@ pub struct MeldHopApp {
     pub(super) peers: Vec<Peer>,
     pub root: PathBuf,
     pub db: Connection,
-    pub theme_mode: ThemeMode,
+    pub appearance: Appearance,
+    // The device catalog is independent of the active conversation.
+    theme_catalog: Option<Connection>,
+    pub custom_hex: String,
+    pub theme_name: String,
+    pub renaming: Option<usize>,
+    pub theme_error: String,
+    pub show_custom: bool,
+    pub show_themes: bool,
     pub palette: Palette,
     pub theme_applied: bool,
     pub sidebar_collapsed: bool,
@@ -210,7 +218,7 @@ pub struct MeldHopApp {
     pub(super) last_iface_sig: Vec<(String, Ipv4Addr)>,
     pub(super) event_tx: mpsc::Sender<AppEvent>,
     pub(super) event_rx: mpsc::Receiver<AppEvent>,
-    pub(super) adding_device: bool,
+    pub(crate) adding_device: bool,
     pub(super) pairing_ip_input: String,
     pub(super) local_ifaces: Vec<LocalInterface>,
     pub(super) qr: Option<egui::TextureHandle>,
@@ -336,8 +344,7 @@ impl Startup {
 
     pub(crate) fn apply_result(&mut self, result: Result<MeldHopApp>) {
         match result {
-            Ok(mut app) => {
-                app.mark_theme_applied();
+            Ok(app) => {
                 self.workspace = Some(app);
             }
             Err(error) => {
@@ -353,31 +360,32 @@ impl eframe::App for Startup {
         if let Some(app) = &mut self.workspace {
             return eframe::App::update(app, ctx, frame);
         }
-        let palette = Palette::resolve(ThemeMode::System);
-        theme::apply_visuals(ctx, &palette);
+        let palette = Accent::Cobalt.palette(ThemeMode::System.is_dark());
+        if ctx.style().visuals.panel_fill != palette.surface {
+            apply_visuals(ctx, &palette);
+        }
+        conversations::title_bar(ctx, palette, None);
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(palette.bg))
+            .frame(egui::Frame::new().fill(palette.surface))
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(ui.available_height() * 0.33);
                     ui.label(
                         RichText::new("MeldHop could not open your workspace")
-                            .size(18.0)
-                            .color(palette.text_primary)
-                            .family(semibold())
-                            .strong(),
+                            .role(Type::HeadlineMd)
+                            .color(palette.on_surface),
                     );
-                    ui.add_space(10.0);
+                    ui.add_space(MD);
                     ui.label(
                         RichText::new(if self.secure_storage_error {
                             "Windows Credential Manager is unavailable. Restore access and retry to load your paired devices."
                         } else {
                             "Check that your local data folder is accessible, then retry."
                         })
-                        .size(13.0)
-                        .color(palette.text_secondary),
+                        .role(Type::BodyMd)
+                        .color(palette.on_surface_variant),
                     );
-                    ui.add_space(16.0);
+                    ui.add_space(LG);
                     if components::primary_button(ui, &palette, true, "Retry").clicked() {
                         self.retry();
                     }
@@ -387,21 +395,25 @@ impl eframe::App for Startup {
 }
 
 impl MeldHopApp {
-    pub fn mark_theme_applied(&mut self) {
-        self.theme_applied = true;
-    }
-
     pub fn apply_theme(&mut self, ctx: &egui::Context, mode: ThemeMode) {
-        self.theme_mode = mode;
-        self.palette = Palette::resolve(mode);
-        theme::apply_visuals(ctx, &self.palette);
-        let _ = storage::set_setting(&self.db, "theme_mode", mode.as_str());
+        self.appearance.mode = mode;
+        let next = self.appearance.accent.palette(mode.is_dark());
+        if !self.theme_applied || self.palette != next {
+            self.palette = next;
+            apply_visuals(ctx, &self.palette);
+            self.theme_applied = true;
+        }
+        if let Err(e) = self
+            .appearance
+            .save(self.theme_catalog.as_ref().unwrap_or(&self.db))
+        {
+            self.theme_error = format!("Could not save appearance. {e}");
+        }
     }
 
     pub(super) fn reload_workspace(&mut self, ctx: &egui::Context) {
         let tray_enabled = self.tray_enabled;
         let tray = self.tray.take();
-        let theme_mode = self.theme_mode;
         self.invalidate_sync_connection();
         self.stop_listener();
         self.stop_pairing();
@@ -409,9 +421,8 @@ impl MeldHopApp {
             Ok(mut next) => {
                 next.tray_enabled = tray_enabled;
                 next.tray = tray;
-                next.theme_mode = theme_mode;
-                next.palette = Palette::resolve(theme_mode);
-                theme::apply_visuals(ctx, &next.palette);
+                next.appearance = self.appearance.clone();
+                next.palette = self.palette;
                 next.theme_applied = true;
                 *self = next;
                 self.ensure_listener(ctx);
@@ -461,6 +472,9 @@ impl MeldHopApp {
             })
             .and_then(|s| s.parse().ok());
         let mut app = Self::from_profile(runtime, root, peer, peers, peer_hint_ip)?;
+        app.appearance = Appearance::load(&catalog, app.appearance.mode)?;
+        app.palette = app.appearance.accent.palette(app.appearance.mode.is_dark());
+        app.theme_catalog = Some(catalog);
         app.tray_enabled = true;
         Ok(app)
     }
@@ -481,9 +495,13 @@ impl MeldHopApp {
         let peer_permissions = storage::read_peer_permissions(&db)?;
         let shared_clipboard =
             storage::get_setting(&db, "shared_clipboard")?.as_deref() == Some("true");
-        let theme_mode =
-            ThemeMode::from_setting(storage::get_setting(&db, "theme_mode")?.as_deref());
-        let palette = Palette::resolve(theme_mode);
+        let legacy = match storage::get_setting(&db, "theme_mode")?.as_deref() {
+            Some("dark") => ThemeMode::Dark,
+            Some("light") => ThemeMode::Light,
+            _ => ThemeMode::System,
+        };
+        let appearance = Appearance::load(&db, legacy)?;
+        let palette = appearance.accent.palette(appearance.mode.is_dark());
 
         let local_ifaces = net::local_interfaces();
         let mut last_iface_sig: Vec<(String, Ipv4Addr)> = local_ifaces
@@ -527,7 +545,14 @@ impl MeldHopApp {
             peers,
             root,
             db,
-            theme_mode,
+            appearance,
+            theme_catalog: None,
+            theme_name: String::new(),
+            custom_hex: String::new(),
+            renaming: None,
+            theme_error: String::new(),
+            show_custom: false,
+            show_themes: false,
             palette,
             theme_applied: false,
             sidebar_collapsed: false,
@@ -594,7 +619,7 @@ impl MeldHopApp {
             clipboard_modal: None,
             clipboard_submitted_at: None,
             copied_to_pc_toast: None,
-            devices_details_open: false,
+            devices_details_open: true,
             copy_feedback: None,
             shared_clipboard,
             last_clipboard_seen: initial_clip,
@@ -764,10 +789,9 @@ impl MeldHopApp {
         if self.peer.is_none() {
             return StatusBadge {
                 text: "No device".into(),
-                bg: p.pill,
-                border: p.border,
-                dot: p.text_muted,
-                text_color: p.text_secondary,
+                bg: p.surface_container,
+                dot: p.on_surface_variant,
+                text_color: p.on_surface_variant,
                 sidebar_sub: "Not paired".into(),
             };
         }
@@ -775,7 +799,7 @@ impl MeldHopApp {
             .reachable_transport
             .as_ref()
             .map(|t| t.label())
-            .unwrap_or("Local Wi-Fi");
+            .unwrap_or("Reachable");
         let text = match self.reachable_rtt_ms {
             Some(ms) => format!("{transport} · {ms} ms"),
             None => transport.to_string(),
@@ -783,20 +807,23 @@ impl MeldHopApp {
         if self.is_peer_online() {
             return StatusBadge {
                 text,
-                bg: p.success_bg,
-                border: p.success_border,
+                bg: p.success_container,
                 dot: p.success,
                 text_color: p.success,
                 sidebar_sub: format!("{transport} · Online"),
             };
         }
         StatusBadge {
-            text: if self.listening { "Offline" } else { "Paused" }.into(),
-            bg: p.warning_bg,
-            border: p.warning_border,
+            text: "Offline".into(),
+            bg: p.on_warning,
             dot: p.warning,
             text_color: p.warning,
-            sidebar_sub: "Offline".into(),
+            sidebar_sub: if self.listening {
+                "Offline"
+            } else {
+                "Listening paused"
+            }
+            .into(),
         }
     }
 
@@ -868,10 +895,10 @@ impl MeldHopApp {
                 AppEvent::Qr(qr) => {
                     let width = qr.width();
                     let side = width + 8;
-                    let mut pixels = vec![Color32::WHITE; side * side];
+                    let mut pixels = vec![QR_PAPER; side * side];
                     for (i, color) in qr.into_colors().into_iter().enumerate() {
                         if color == qrcode::Color::Dark {
-                            pixels[(i / width + 4) * side + i % width + 4] = Color32::BLACK;
+                            pixels[(i / width + 4) * side + i % width + 4] = QR_INK;
                         }
                     }
                     self.qr = Some(ctx.load_texture(
@@ -1252,14 +1279,17 @@ impl MeldHopApp {
         let p = &self.palette;
         let msg = self.error_banner.clone();
         egui::Frame::new()
-            .fill(p.error_bg)
-            .stroke(Stroke::new(1.0_f32, p.error_border))
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::symmetric(12, 8))
+            .fill(p.error_container)
+            .corner_radius(CornerRadius::same(R_CARD))
+            .inner_margin(Margin::symmetric(MD as i8, SM as i8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(msg).size(12.5).color(p.error));
+                    ui.label(
+                        RichText::new(msg)
+                            .role(Type::BodySm)
+                            .color(p.on_error_container),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if components::secondary_button(ui, p, "Dismiss").clicked() {
                             self.error_banner.clear();
@@ -1273,15 +1303,13 @@ impl MeldHopApp {
 impl eframe::App for MeldHopApp {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         if !self.theme_applied {
-            theme::configure_ui(ctx);
-            self.palette = Palette::resolve(self.theme_mode);
-            theme::apply_visuals(ctx, &self.palette);
+            apply_visuals(ctx, &self.palette);
             self.theme_applied = true;
-        } else if self.theme_mode == ThemeMode::System {
-            let sys_dark = ThemeMode::System.is_dark();
-            if sys_dark != self.palette.is_dark {
-                self.palette = Palette::resolve(ThemeMode::System);
-                theme::apply_visuals(ctx, &self.palette);
+        } else if self.appearance.mode == ThemeMode::System {
+            let dark = ThemeMode::System.is_dark();
+            if dark != self.palette.is_dark {
+                self.palette = self.appearance.accent.palette(dark);
+                apply_visuals(ctx, &self.palette);
             }
         }
 
@@ -1448,14 +1476,15 @@ impl eframe::App for MeldHopApp {
 impl MeldHopApp {
     pub fn render_panels(&mut self, ctx: &egui::Context) {
         let p = self.palette;
+        conversations::title_bar(ctx, p, Some(self));
         let incoming_session = crate::device::active_session_info();
         if incoming_session.is_some() || self.remote_client_session_id.is_some() {
             egui::TopBottomPanel::top("remote_control_active_banner")
+                .show_separator_line(false)
                 .frame(
                     egui::Frame::new()
-                        .fill(p.soft_primary_bg)
-                        .stroke(Stroke::new(1.0_f32, p.primary))
-                        .inner_margin(Margin::symmetric(16, 6)),
+                        .fill(p.surface_container)
+                        .inner_margin(Margin::symmetric(LG as i8, SM as i8)),
                 )
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
@@ -1469,13 +1498,7 @@ impl MeldHopApp {
                             (None, Some(_)) => format!("Controlling {}", self.peer_label()),
                             (None, None) => unreachable!(),
                         };
-                        ui.label(
-                            RichText::new(summary)
-                                .size(12.5)
-                                .color(p.accent_text)
-                                .family(semibold())
-                                .strong(),
-                        );
+                        ui.label(RichText::new(summary).role(Type::LabelMd).color(p.primary));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if components::danger_button(ui, &p, "Disconnect remote").clicked() {
                                 crate::device::revoke_session();
@@ -1505,7 +1528,11 @@ impl MeldHopApp {
         }
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(p.bg).inner_margin(Margin::ZERO))
+            .frame(
+                egui::Frame::new()
+                    .fill(p.surface)
+                    .inner_margin(Margin::ZERO),
+            )
             .show(ctx, |ui| match self.tab {
                 NavTab::Workspace => self.render_workspace_body(ui, ctx),
                 NavTab::Files => self.render_files(ui, ctx),
@@ -1528,7 +1555,7 @@ impl MeldHopApp {
                 ui.label(
                     "Stops transfers and revokes shared folders. Local history stays on this PC.",
                 );
-                ui.add_space(10.0);
+                ui.add_space(MD);
                 ui.horizontal(|ui| {
                     if components::secondary_button(ui, &p, "Cancel").clicked() {
                         self.confirm_forget = false;
@@ -1559,7 +1586,7 @@ impl MeldHopApp {
                     "Allow {} to run {action:?} once?",
                     self.peer_label()
                 ));
-                ui.add_space(10.0);
+                ui.add_space(MD);
                 ui.horizontal(|ui| {
                     if components::secondary_button(ui, &p, "Deny").clicked()
                         || ctx.input(|i| i.key_pressed(egui::Key::Escape))
@@ -1593,7 +1620,7 @@ impl MeldHopApp {
                 ui.label(format!(
                     "Allow {pname} to view screen previews and send touchpad, keyboard, shortcut, and app-launch inputs until you click Disconnect?"
                 ));
-                ui.add_space(10.0);
+                ui.add_space(MD);
                 ui.horizontal(|ui| {
                     if components::secondary_button(ui, &p, "Deny").clicked()
                         || ctx.input(|i| i.key_pressed(egui::Key::Escape))
@@ -1628,7 +1655,7 @@ impl MeldHopApp {
                     "{} requested power action: '{op}'. Execute on this PC?",
                     self.peer_label()
                 ));
-                ui.add_space(10.0);
+                ui.add_space(MD);
                 ui.horizontal(|ui| {
                     if components::secondary_button(ui, &p, "Cancel").clicked()
                         || ctx.input(|i| i.key_pressed(egui::Key::Escape))
@@ -1651,26 +1678,25 @@ impl MeldHopApp {
             let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
             let mut restored_msg: Option<Result<PathBuf>> = None;
             egui::Modal::new(egui::Id::new("sync_versions_modal")).show(ctx, |ui| {
-                ui.set_width(520.0);
+                ui.set_width(DIALOG);
                 ui.heading("Archived & safely deleted versions");
                 ui.label(
                     RichText::new(folder.display().to_string())
-                        .size(12.0)
-                        .color(p.text_muted),
+                        .role(Type::BodySm)
+                        .color(p.on_surface_variant),
                 );
-                ui.add_space(6.0);
+                ui.add_space(SM);
                 if entries.is_empty() {
                     ui.label("No archived or safely trashed versions in .meldhop-versions yet.");
                 } else {
                     egui::ScrollArea::vertical()
-                        .max_height(260.0)
+                        .max_height(PREVIEW_WIDTH)
                         .show(ui, |ui| {
                             for ver in &entries {
                                 egui::Frame::new()
-                                    .fill(p.bg)
-                                    .stroke(Stroke::new(1.0_f32, p.border))
-                                    .corner_radius(CornerRadius::same(8))
-                                    .inner_margin(Margin::same(8))
+                                    .fill(p.surface)
+                                    .corner_radius(CornerRadius::same(R_CHIP))
+                                    .inner_margin(Margin::same(SM as i8))
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
                                             let kind_tag =
@@ -1698,11 +1724,11 @@ impl MeldHopApp {
                                             );
                                         });
                                     });
-                                ui.add_space(4.0);
+                                ui.add_space(XS);
                             }
                         });
                 }
-                ui.add_space(6.0);
+                ui.add_space(SM);
                 if components::secondary_button(ui, &p, "Close").clicked() {
                     close = true;
                 }
@@ -1729,11 +1755,11 @@ impl MeldHopApp {
             let mut action = None;
             egui::Modal::new(egui::Id::new("rename_remote_entry")).show(ctx, |ui| {
                 ui.heading(format!("Rename {}", entry.name));
-                ui.add(egui::TextEdit::singleline(&mut name_buf).desired_width(280.0));
+                ui.add(egui::TextEdit::singleline(&mut name_buf).desired_width(FIELD));
                 if let Some((_, _, orig)) = &mut self.rename_entry_modal {
                     *orig = name_buf.clone();
                 }
-                ui.add_space(8.0);
+                ui.add_space(SM);
                 ui.horizontal(|ui| {
                     if components::secondary_button(ui, &p, "Cancel").clicked()
                         || ctx.input(|i| i.key_pressed(egui::Key::Escape))
@@ -1783,7 +1809,7 @@ impl MeldHopApp {
                         entries.len()
                     )
                 });
-                ui.add_space(8.0);
+                ui.add_space(SM);
                 ui.horizontal(|ui| {
                     if components::secondary_button(ui, &p, "Cancel").clicked()
                         || ctx.input(|i| i.key_pressed(egui::Key::Escape))
@@ -1824,7 +1850,7 @@ impl MeldHopApp {
         if let Some(entry) = self.props_entry_modal.clone() {
             let mut close = false;
             egui::Modal::new(egui::Id::new("props_remote_entry")).show(ctx, |ui| {
-                ui.set_width(340.0);
+                ui.set_width(SMALL_DIALOG);
                 ui.heading("Properties");
                 ui.label(format!("Name: {}", entry.name));
                 ui.label(format!(
@@ -1840,10 +1866,10 @@ impl MeldHopApp {
                 }
                 ui.label(
                     RichText::new(format!("ID: {}", entry.id))
-                        .size(11.5)
-                        .color(p.text_muted),
+                        .role(Type::BodySm)
+                        .color(p.on_surface_variant),
                 );
-                ui.add_space(8.0);
+                ui.add_space(SM);
                 if components::secondary_button(ui, &p, "Close").clicked()
                     || ctx.input(|i| i.key_pressed(egui::Key::Escape))
                 {

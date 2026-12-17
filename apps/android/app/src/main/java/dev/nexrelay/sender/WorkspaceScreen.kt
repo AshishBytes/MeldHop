@@ -2,8 +2,6 @@ package dev.nexrelay.sender
 
 import android.app.Activity
 import android.graphics.Bitmap
-import android.graphics.Color
-import android.graphics.Typeface
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
@@ -53,7 +51,7 @@ class WorkspaceScreen(
 
     fun render(
         container: LinearLayout,
-        theme: MeldTheme,
+        theme: ColorScheme,
         searchQuery: String,
         selectedCategory: String,
         searchExpanded: Boolean,
@@ -64,23 +62,22 @@ class WorkspaceScreen(
         searchEdit = null
 
         if (engine.peerJson == null) {
-            container.addView(UiKit.surfaceCard(activity, theme, radiusDp = 16) {
+            container.addView(UiKit.surfaceCard(activity, theme) {
                 addView(TextView(activity).apply {
                     text = "Welcome to MeldHop"
-                    textSize = 16f
-                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    setTextColor(theme.textPrimary)
+                    role(Type.TitleMd)
+                    setTextColor(theme.onSurface)
                 })
                 addView(TextView(activity).apply {
                     text = "Pair your Windows PC once under Devices to share notes, photos, files, clipboard, and remote controls offline."
-                    textSize = 13.5f
-                    setTextColor(theme.textMuted)
-                    setPadding(0, d(6), 0, d(12))
+                    role(Type.BodyMd)
+                    setTextColor(theme.onSurfaceVariant)
+                    setPadding(0, d(Dimen.sm), 0, d(Dimen.md))
                 })
                 addView(UiKit.primaryButton(activity, theme, "Add device") { cb.onOpenDevices() })
             }, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = d(12) })
+            ).apply { bottomMargin = d(Dimen.md) })
         }
 
         if (searchExpanded) {
@@ -89,12 +86,12 @@ class WorkspaceScreen(
                 setText(searchQuery)
                 setSelection(text.length)
                 minLines = 1
-                minimumHeight = d(48)
-                textSize = 14f
-                setTextColor(theme.textPrimary)
-                setHintTextColor(theme.textMuted)
-                background = UiDraw.card(activity, theme.surface, theme.borderStrong, 14)
-                setPadding(d(14), d(10), d(14), d(10))
+                minimumHeight = d(Dimen.target)
+                role(Type.BodyMd)
+                setTextColor(theme.onSurface)
+                setHintTextColor(theme.onSurfaceVariant)
+                background = UiDraw.card(activity, theme.surface, theme.outlineVariant, Dimen.card)
+                setPadding(d(Dimen.lg), d(Dimen.md), d(Dimen.lg), d(Dimen.md))
                 addTextChangedListener(object : TextWatcher {
                     override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
                     override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
@@ -107,7 +104,7 @@ class WorkspaceScreen(
             searchEdit = edit
             container.addView(edit, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = d(8) })
+            ).apply { bottomMargin = d(Dimen.sm) })
         }
 
         if (filtersExpanded || engine.chats().size > 1) {
@@ -124,13 +121,13 @@ class WorkspaceScreen(
                         activity,
                         theme,
                         "Chats (${engine.chats().size})",
-                        bg = theme.primarySoftBg,
-                        border = theme.primarySoftBorder,
-                        fg = theme.accent
+                        bg = theme.surfaceContainerLow,
+                        border = theme.outlineVariant,
+                        fg = theme.primary
                     ) { cb.onChooseChat() },
                     LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { rightMargin = d(8) }
+                    ).apply { rightMargin = d(Dimen.sm) }
                 )
             }
             if (filtersExpanded) {
@@ -140,13 +137,13 @@ class WorkspaceScreen(
                     }
                     chipRow.addView(chip, LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { rightMargin = d(6) })
+                    ).apply { rightMargin = d(Dimen.sm) })
                 }
             }
             chipScroll.addView(chipRow)
             container.addView(chipScroll, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = d(8) })
+            ).apply { bottomMargin = d(Dimen.sm) })
         }
 
         val host = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -155,7 +152,7 @@ class WorkspaceScreen(
         refreshTimelineOnly(theme, searchQuery, selectedCategory)
     }
 
-    fun refreshTimelineOnly(theme: MeldTheme, searchQuery: String, selectedCategory: String) {
+    fun refreshTimelineOnly(theme: ColorScheme, searchQuery: String, selectedCategory: String) {
         val host = timelineHost ?: return
         val d = { v: Int -> UiDraw.dp(activity, v) }
         host.removeAllViews()
@@ -178,15 +175,15 @@ class WorkspaceScreen(
         }
 
         if (filtered.isEmpty()) {
-            host.addView(UiKit.surfaceCard(activity, theme, radiusDp = 16) {
+            host.addView(UiKit.surfaceCard(activity, theme) {
                 addView(TextView(activity).apply {
                     text = if (allItems.isEmpty()) {
-                        "No messages yet. Write a note or tap + to share files, photos, or clipboard items."
+                        "No messages yet. Write a note or choose a sharing option below."
                     } else {
                         "No messages match this filter."
                     }
-                    textSize = 13.5f
-                    setTextColor(theme.textMuted)
+                    role(Type.BodyMd)
+                    setTextColor(theme.onSurfaceVariant)
                 })
             })
             return
@@ -197,24 +194,24 @@ class WorkspaceScreen(
             val latestPin = pinned.first()
             host.addView(UiKit.surfaceCard(
                 activity, theme,
-                bg = theme.primarySoftBg,
-                stroke = theme.primarySoftBorder,
-                radiusDp = 12,
-                padH = 12,
-                padV = 8
+                bg = theme.surfaceContainerLow,
+                stroke = theme.outlineVariant,
+                radiusDp = Dimen.bubble,
+                padH = Dimen.md,
+                padV = Dimen.sm
             ) {
                 addView(TextView(activity).apply {
                     text = "Pinned · ${UiKit.clippedTitle(latestPin.title, 70)}"
-                    textSize = 12.5f
-                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    setTextColor(theme.accent)
+                    role(Type.LabelMd)
+                    setTextColor(theme.primary)
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                 })
+                minimumHeight = d(Dimen.target)
                 setOnClickListener { cb.onMessageActions(latestPin) }
             }, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = d(10) })
+            ).apply { bottomMargin = d(Dimen.md) })
         }
 
         // Chronological chat flow (oldest top -> newest near composer)
@@ -232,15 +229,14 @@ class WorkspaceScreen(
                 val pillWrap = LinearLayout(activity).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER
-                    setPadding(0, d(6), 0, d(8))
+                    setPadding(0, d(Dimen.sm), 0, d(Dimen.sm))
                 }
                 pillWrap.addView(TextView(activity).apply {
                     text = dateLabel
-                    textSize = 11f
-                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    setTextColor(theme.textMuted)
-                    background = UiDraw.pill(activity, theme.elevated, 99, theme.border)
-                    setPadding(d(12), d(4), d(12), d(4))
+                    role(Type.LabelMd)
+                    setTextColor(theme.onSurfaceVariant)
+                    background = UiDraw.pill(activity, theme.surfaceContainer, Dimen.full, theme.outlineVariant)
+                    setPadding(d(Dimen.md), d(Dimen.xs), d(Dimen.md), d(Dimen.xs))
                 })
                 host.addView(pillWrap)
             }
@@ -252,7 +248,7 @@ class WorkspaceScreen(
 
     private fun buildMessageBubble(
         item: InboxStore.InboxItem,
-        theme: MeldTheme,
+        theme: ColorScheme,
         groupedWithPrev: Boolean
     ): View {
         val d = { v: Int -> UiDraw.dp(activity, v) }
@@ -266,16 +262,23 @@ class WorkspaceScreen(
         val thumbPath = localPath ?: engine.store.thumbFileFor(item.id).takeIf { it.exists() }?.absolutePath
         val peer = item.sender.ifBlank { cb.peerDisplayName() }
 
-        val (bubbleBg, bubbleBorder) = when {
-            isFailed -> theme.warningBg to theme.warningBorder
-            isSent -> theme.outBubbleBg to theme.outBubbleBorder
-            else -> theme.inBubbleBg to theme.inBubbleBorder
+        val bubbleBg = when {
+            isFailed -> theme.errorContainer
+            isSent -> theme.primaryContainer
+            else -> theme.surfaceContainerLow
         }
+        val body = when {
+            isFailed -> theme.onErrorContainer
+            isSent -> theme.onPrimaryContainer
+            else -> theme.onSurface
+        }
+        val detail = if (isSent || isFailed) body else theme.onSurfaceVariant
+        val link = if (isSent || isFailed) body else theme.primary
 
         val bubble = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = UiDraw.card(activity, bubbleBg, bubbleBorder, 16)
-            setPadding(d(12), d(9), d(12), d(9))
+            background = UiDraw.card(activity, bubbleBg, theme.outlineVariant, Dimen.bubble)
+            setPadding(d(Dimen.md), d(Dimen.sm), d(Dimen.md), d(Dimen.sm))
             setOnLongClickListener {
                 cb.onMessageActions(item)
                 true
@@ -289,26 +292,25 @@ class WorkspaceScreen(
             val bmp = cb.loadThumb(thumbPath)
             if (bmp != null) {
                 val frame = FrameLayout(activity).apply {
-                    background = UiDraw.card(activity, theme.thumbBg, theme.border, 12)
-                    setPadding(d(4), d(4), d(4), d(4))
+                    background = UiDraw.card(activity, theme.surfaceContainer, theme.outlineVariant, Dimen.bubble)
+                    setPadding(d(Dimen.xs), d(Dimen.xs), d(Dimen.xs), d(Dimen.xs))
                 }
                 frame.addView(ImageView(activity).apply {
                     contentDescription = item.title
                     setImageBitmap(bmp)
                     scaleType = ImageView.ScaleType.CENTER_CROP
                     clipToOutline = true
-                    outlineProvider = UiDraw.roundedOutline(activity, 10)
+                    outlineProvider = UiDraw.roundedOutline(activity, Dimen.bubble)
                     setOnClickListener { cb.showImagePreview(item, thumbPath, localPath) }
-                }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, d(148)))
+                }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, d(Dimen.mediaThumb)))
                 bubble.addView(frame, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = d(6) })
+                ).apply { bottomMargin = d(Dimen.sm) })
             }
             bubble.addView(TextView(activity).apply {
                 text = item.title
-                textSize = 13.5f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(theme.textPrimary)
+                role(Type.LabelLg)
+                setTextColor(body)
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
             })
@@ -319,27 +321,24 @@ class WorkspaceScreen(
             }
             row.addView(TextView(activity).apply {
                 text = UiKit.fileTypeBadge(item.title, item.kind)
-                textSize = 10f
-                typeface = Typeface.SANS_SERIF
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(theme.accent)
+                role(Type.LabelMd)
+                setTextColor(theme.primary)
                 gravity = Gravity.CENTER
-                background = UiDraw.card(activity, theme.primarySoftBg, theme.primarySoftBorder, 8)
-            }, LinearLayout.LayoutParams(d(38), d(34)).apply { rightMargin = d(10) })
+                background = UiDraw.card(activity, theme.surfaceContainerLow, theme.outlineVariant, Dimen.chip)
+            }, LinearLayout.LayoutParams(d(Dimen.mark), d(Dimen.mark)).apply { rightMargin = d(Dimen.md) })
             val col = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
             col.addView(TextView(activity).apply {
                 text = item.title
-                textSize = 13.5f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(theme.textPrimary)
+                role(Type.LabelLg)
+                setTextColor(body)
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
             })
             item.sizeBytes?.let { sz ->
                 col.addView(TextView(activity).apply {
                     text = engine.formatBytes(sz)
-                    textSize = 11.5f
-                    setTextColor(theme.textMuted)
+                    role(Type.BodySm)
+                    setTextColor(detail)
                 })
             }
             row.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -347,23 +346,23 @@ class WorkspaceScreen(
         } else {
             if (item.kind == "clipboard") {
                 bubble.addView(
-                    UiKit.badge(activity, "Clipboard", theme.primarySoftBg, theme.accent, theme.primarySoftBorder),
+                    UiKit.badge(activity, "Clipboard", theme.surfaceContainerLow, theme.primary, theme.outlineVariant),
                     LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = d(4) }
+                    ).apply { bottomMargin = d(Dimen.xs) }
                 )
             }
             bubble.addView(TextView(activity).apply {
                 text = item.title
-                textSize = 14.5f
-                setTextColor(if (isLink) theme.accent else theme.textPrimary)
+                role(Type.BodyMd)
+                setTextColor(if (isLink) link else body)
                 if (isLink) {
                     paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
                     setOnClickListener { cb.openValidatedLink(item.title) }
                 } else {
                     autoLinkMask = Linkify.WEB_URLS
                     linksClickable = true
-                    setLinkTextColor(theme.accent)
+                    setLinkTextColor(link)
                 }
             })
         }
@@ -372,34 +371,35 @@ class WorkspaceScreen(
         if (isSending || isAwaiting) {
             val bar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
                 max = 100
-                isIndeterminate = isAwaiting || engine.activeTotal <= 0L
+                visibility = if (isAwaiting || engine.activeTotal <= 0L) View.GONE else View.VISIBLE
+                progressTintList = android.content.res.ColorStateList.valueOf(link)
                 progress = if (engine.activeTotal > 0L) {
                     ((engine.activeTransferred * 100L) / engine.activeTotal).toInt().coerceIn(0, 100)
                 } else 0
             }
             bubble.addView(bar, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, d(5)
-            ).apply { topMargin = d(6) })
+                LinearLayout.LayoutParams.MATCH_PARENT, d(Dimen.xs)
+            ).apply { topMargin = d(Dimen.sm) })
             if (isAwaiting) {
                 bubble.addView(TextView(activity).apply {
                     text = "Confirming receipt on $peer…"
-                    textSize = 11.5f
-                    setTextColor(theme.accent)
-                    setPadding(0, d(3), 0, 0)
+                    role(Type.BodySm)
+                    setTextColor(detail)
+                    setPadding(0, d(Dimen.xs), 0, 0)
                 })
             }
         } else if (isFailed && !item.statusDetail.isNullOrBlank()) {
             bubble.addView(TextView(activity).apply {
                 text = item.statusDetail
-                textSize = 11.5f
-                setTextColor(theme.warning)
-                setPadding(0, d(4), 0, 0)
+                role(Type.BodySm)
+                setTextColor(body)
+                setPadding(0, d(Dimen.xs), 0, 0)
             })
         }
 
         // Inline action chips only when directly needed
-        val actionChips = UiFlowLayout(activity, d(6), d(6)).apply {
-            setPadding(0, d(6), 0, 0)
+        val actionChips = UiFlowLayout(activity, d(Dimen.sm), d(Dimen.sm)).apply {
+            setPadding(0, d(Dimen.sm), 0, 0)
         }
         if (queued) {
             actionChips.addView(UiKit.compactChip(activity, theme, "Cancel") {
@@ -409,13 +409,13 @@ class WorkspaceScreen(
         if (isFailed && engine.canRetryItem(item)) {
             actionChips.addView(UiKit.compactChip(
                 activity, theme, "Retry",
-                bg = theme.primary, border = theme.primary, fg = Color.WHITE
+                bg = theme.primaryContainer, border = theme.primaryContainer, fg = theme.onPrimaryContainer
             ) { engine.retryFailedItem(item) })
         }
         if (localPath != null) {
             actionChips.addView(UiKit.compactChip(
                 activity, theme, "Open",
-                bg = theme.primarySoftBg, border = theme.primarySoftBorder, fg = theme.accent
+                bg = theme.surfaceContainerLow, border = theme.outlineVariant, fg = theme.primary
             ) { cb.openLocalFile(localPath, item.title) })
             actionChips.addView(UiKit.compactChip(activity, theme, "Save") {
                 cb.exportToDownloads(localPath, item.title)
@@ -427,7 +427,7 @@ class WorkspaceScreen(
         } else if (isLink) {
             actionChips.addView(UiKit.compactChip(
                 activity, theme, "Open link",
-                bg = theme.primarySoftBg, border = theme.primarySoftBorder, fg = theme.accent
+                bg = theme.surfaceContainerLow, border = theme.outlineVariant, fg = theme.primary
             ) { cb.openValidatedLink(item.title) })
         }
         if (actionChips.childCount > 0) {
@@ -438,37 +438,32 @@ class WorkspaceScreen(
         val metaRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, d(4), 0, 0)
+            setPadding(0, d(Dimen.xs), 0, 0)
         }
         val statusSuffix = when {
             isSending -> " · Sending…"
             isAwaiting -> " · Confirming…"
             queued -> " · Queued"
             isFailed -> if (item.statusDetail?.contains("cancel", true) == true) " · Cancelled" else " · Failed"
-            isSent -> " · ✓✓"
+            isSent && item.receipt in setOf("delivered", "confirmed") -> " · Delivered"
             else -> ""
         }
         val isSaved = engine.store.getPref("saved_${item.id}") == "true"
-        val savedPrefix = if (isSaved) "★ " else ""
-        val metaColor = when {
-            isFailed -> theme.warning
-            isSending || isAwaiting -> theme.accent
-            isSent && !queued -> theme.success
-            else -> theme.textMuted
-        }
+        val savedPrefix = if (isSaved) "Saved · " else ""
         metaRow.addView(TextView(activity).apply {
             text = "$savedPrefix${UiKit.formatTimeShort(item.arrived)}$statusSuffix"
-            textSize = 10.5f
-            setTextColor(metaColor)
+            role(Type.BodySm)
+            setTextColor(detail)
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         if (!isSending && !isAwaiting) {
             metaRow.addView(TextView(activity).apply {
                 text = "···"
                 contentDescription = "Message actions"
-                textSize = 13f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(theme.textMuted)
-                setPadding(d(8), d(2), d(2), d(2))
+                role(Type.LabelLg)
+                setTextColor(detail)
+                minimumHeight = d(Dimen.target)
+                minimumWidth = d(Dimen.target)
+                gravity = Gravity.CENTER
                 setOnClickListener { cb.onMessageActions(item) }
             })
         }
@@ -478,11 +473,11 @@ class WorkspaceScreen(
             orientation = LinearLayout.HORIZONTAL
             gravity = if (isSent) Gravity.END else Gravity.START
             val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                if (isSent) leftMargin = d(42) else rightMargin = d(42)
-                topMargin = if (groupedWithPrev) d(2) else d(6)
-                bottomMargin = d(2)
+                if (isSent) leftMargin = d(Dimen.mark) else rightMargin = d(Dimen.mark)
+                topMargin = if (groupedWithPrev) d(Dimen.xs) else d(Dimen.sm)
+                bottomMargin = d(Dimen.xs)
             }
             addView(bubble, lp)
         }

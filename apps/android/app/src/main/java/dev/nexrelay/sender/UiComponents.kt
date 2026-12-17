@@ -3,13 +3,11 @@ package dev.nexrelay.sender
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
-import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.text.TextUtils
 import android.util.AttributeSet
@@ -49,17 +47,17 @@ enum class AppIcon {
 
 class BrandMarkDrawable(private val sizePx: Int) : Drawable() {
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#2563EB")
+        color = ColorScheme.brand
         style = Paint.Style.FILL
     }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
+        color = ColorScheme.brandInk
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
     private val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#93C5FD")
+        color = ColorScheme.brandDetail
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
@@ -289,12 +287,12 @@ class UiFlowLayout(
 object UiKit {
     fun surfaceCard(
         ctx: Context,
-        theme: MeldTheme,
-        bg: Int = theme.surface,
-        stroke: Int? = theme.border,
-        radiusDp: Int = 14,
-        padH: Int = 14,
-        padV: Int = 12,
+        theme: ColorScheme,
+        bg: Int = theme.surfaceContainerLow,
+        stroke: Int? = theme.outlineVariant,
+        radiusDp: Int = Dimen.card,
+        padH: Int = Dimen.page,
+        padV: Int = Dimen.md,
         block: LinearLayout.() -> Unit
     ): LinearLayout {
         val d = { v: Int -> UiDraw.dp(ctx, v) }
@@ -306,23 +304,22 @@ object UiKit {
         }
     }
 
-    fun sectionHeader(ctx: Context, theme: MeldTheme, title: String, subtitle: String? = null): View {
+    fun sectionHeader(ctx: Context, theme: ColorScheme, title: String, subtitle: String? = null): View {
         val d = { v: Int -> UiDraw.dp(ctx, v) }
         return LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(d(2), d(2), d(2), d(6))
+            setPadding(d(Dimen.xs), d(Dimen.xs), d(Dimen.xs), d(Dimen.sm))
             addView(TextView(ctx).apply {
                 text = title
-                textSize = 15f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(theme.textPrimary)
+                role(Type.TitleMd)
+                setTextColor(theme.onSurface)
             })
             if (!subtitle.isNullOrBlank()) {
                 addView(TextView(ctx).apply {
                     text = subtitle
-                    textSize = 12.5f
-                    setTextColor(theme.textMuted)
-                    setPadding(0, d(2), 0, 0)
+                    role(Type.BodySm)
+                    setTextColor(theme.onSurfaceVariant)
+                    setPadding(0, d(Dimen.xs), 0, 0)
                 })
             }
         }
@@ -332,17 +329,16 @@ object UiKit {
         val d = { v: Int -> UiDraw.dp(ctx, v) }
         return TextView(ctx).apply {
             text = label
-            textSize = 11f
-            setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+            role(Type.LabelMd)
             setTextColor(fg)
-            background = UiDraw.pill(ctx, bg, 8, border)
-            setPadding(d(8), d(3), d(8), d(3))
+            background = UiDraw.pill(ctx, bg, Dimen.full, border)
+            setPadding(d(Dimen.sm), d(Dimen.xs), d(Dimen.sm), d(Dimen.xs))
         }
     }
 
     fun primaryButton(
         ctx: Context,
-        theme: MeldTheme,
+        theme: ColorScheme,
         label: String,
         enabled: Boolean = true,
         onClick: () -> Unit
@@ -352,22 +348,23 @@ object UiKit {
             text = label
             isAllCaps = false
             isEnabled = enabled
-            textSize = 13.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(if (enabled) Color.WHITE else theme.textMuted)
-            background = UiDraw.pill(ctx, if (enabled) theme.primary else theme.disabledBg, 10)
-            minimumHeight = d(48)
-            minHeight = d(48)
+            role(Type.LabelLg)
+            setTextColor(if (enabled) theme.onPrimaryContainer else theme.onSurfaceVariant)
+            background = UiDraw.pill(ctx, if (enabled) theme.primaryContainer else theme.surfaceContainerHighest, Dimen.full)
+            minimumHeight = d(Dimen.target)
+            minHeight = d(Dimen.target)
             minWidth = 0
-            stateListAnimator = null
-            setPadding(d(11), d(7), d(11), d(7))
+            setPadding(d(Dimen.md), d(Dimen.sm), d(Dimen.md), d(Dimen.sm))
+            minimumWidth = d(Dimen.target)
+            isFocusable = true
+            Motion.press(this)
             setOnClickListener { onClick() }
         }
     }
 
     fun tonalButton(
         ctx: Context,
-        theme: MeldTheme,
+        theme: ColorScheme,
         label: String,
         enabled: Boolean = true,
         onClick: () -> Unit
@@ -377,31 +374,32 @@ object UiKit {
             text = label
             isAllCaps = false
             isEnabled = enabled
-            textSize = 13f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(if (enabled) theme.accent else theme.textMuted)
+            role(Type.LabelLg)
+            setTextColor(if (enabled) theme.onSecondaryContainer else theme.onSurfaceVariant)
             background = UiDraw.card(
                 ctx,
-                if (enabled) theme.primarySoftBg else theme.disabledBg,
-                if (enabled) theme.primarySoftBorder else null,
-                10
+                if (enabled) theme.secondaryContainer else theme.surfaceContainerHighest,
+                if (enabled) theme.outlineVariant else null,
+                Dimen.chip
             )
-            minimumHeight = d(48)
-            minHeight = d(48)
+            minimumHeight = d(Dimen.target)
+            minHeight = d(Dimen.target)
             minWidth = 0
-            stateListAnimator = null
-            setPadding(d(12), d(8), d(12), d(8))
+            setPadding(d(Dimen.md), d(Dimen.sm), d(Dimen.md), d(Dimen.sm))
+            minimumWidth = d(Dimen.target)
+            isFocusable = true
+            Motion.press(this)
             setOnClickListener { onClick() }
         }
     }
 
     fun secondaryButton(
         ctx: Context,
-        theme: MeldTheme,
+        theme: ColorScheme,
         label: String,
-        bg: Int = theme.elevated,
-        stroke: Int = theme.border,
-        fg: Int = theme.textPrimary,
+        bg: Int = theme.surfaceContainerLow,
+        stroke: Int = theme.outlineVariant,
+        fg: Int = theme.onSurface,
         enabled: Boolean = true,
         onClick: () -> Unit
     ): Button {
@@ -410,32 +408,33 @@ object UiKit {
             text = label
             isAllCaps = false
             isEnabled = enabled
-            textSize = 13f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(if (enabled) fg else theme.textMuted)
-            background = UiDraw.card(ctx, if (enabled) bg else theme.disabledBg, stroke, 10)
-            minimumHeight = d(48)
-            minHeight = d(48)
+            role(Type.LabelLg)
+            setTextColor(if (enabled) fg else theme.onSurfaceVariant)
+            background = UiDraw.card(ctx, if (enabled) bg else theme.surfaceContainerHighest, stroke, Dimen.bubble)
+            minimumHeight = d(Dimen.target)
+            minHeight = d(Dimen.target)
             minWidth = 0
-            stateListAnimator = null
-            setPadding(d(12), d(8), d(12), d(8))
+            setPadding(d(Dimen.md), d(Dimen.sm), d(Dimen.md), d(Dimen.sm))
+            minimumWidth = d(Dimen.target)
+            isFocusable = true
+            Motion.press(this)
             setOnClickListener { onClick() }
         }
     }
 
-    fun dangerButton(ctx: Context, theme: MeldTheme, label: String, onClick: () -> Unit): Button {
+    fun dangerButton(ctx: Context, theme: ColorScheme, label: String, onClick: () -> Unit): Button {
         return secondaryButton(
             ctx, theme, label,
-            bg = theme.errorBg,
-            stroke = theme.errorBorder,
-            fg = theme.error,
+            bg = theme.errorContainer,
+            stroke = theme.outlineVariant,
+            fg = theme.onErrorContainer,
             onClick = onClick
         )
     }
 
     fun filterPill(
         ctx: Context,
-        theme: MeldTheme,
+        theme: ColorScheme,
         label: String,
         selected: Boolean,
         onClick: () -> Unit
@@ -443,75 +442,83 @@ object UiKit {
         val d = { v: Int -> UiDraw.dp(ctx, v) }
         return TextView(ctx).apply {
             text = label
-            minimumHeight = d(48)
+            setSingleLine()
+            isSelected = selected
+            minimumHeight = d(Dimen.target)
             gravity = Gravity.CENTER
-            textSize = 12.5f
-            typeface = if (selected) Typeface.create("sans-serif-medium", Typeface.BOLD) else Typeface.SANS_SERIF
-            setTextColor(if (selected) Color.WHITE else theme.textSecondary)
+            role(Type.LabelMd)
+            setTextColor(if (selected) theme.onPrimaryContainer else theme.onSurfaceVariant)
             background = UiDraw.pill(
                 ctx,
-                bg = if (selected) theme.primary else theme.surface,
-                radiusDp = 18,
-                stroke = if (selected) theme.primary else theme.border
+                bg = if (selected) theme.primaryContainer else theme.surfaceContainerLow,
+                radiusDp = Dimen.chip,
+                stroke = theme.outlineVariant
             )
-            setPadding(d(11), d(7), d(11), d(7))
+            setPadding(d(Dimen.md), d(Dimen.sm), d(Dimen.md), d(Dimen.sm))
+            minimumWidth = d(Dimen.target)
+            isFocusable = true
+            Motion.press(this)
             setOnClickListener { onClick() }
         }
     }
 
     fun compactChip(
         ctx: Context,
-        theme: MeldTheme,
+        theme: ColorScheme,
         label: String,
-        bg: Int = theme.elevated,
-        border: Int = theme.border,
-        fg: Int = theme.textPrimary,
+        bg: Int = theme.surfaceContainerLow,
+        border: Int = theme.outlineVariant,
+        fg: Int = theme.onSurface,
         onClick: () -> Unit
     ): TextView {
         val d = { v: Int -> UiDraw.dp(ctx, v) }
         return TextView(ctx).apply {
             text = label
-            textSize = 12f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            role(Type.LabelMd)
             setTextColor(fg)
-            background = UiDraw.pill(ctx, bg, 16, border)
-            setPadding(d(12), d(7), d(12), d(7))
-            minimumHeight = d(48)
+            background = UiDraw.card(ctx, bg, border, Dimen.chip)
+            setPadding(d(Dimen.md), d(Dimen.sm), d(Dimen.md), d(Dimen.sm))
+            minimumHeight = d(Dimen.target)
             gravity = Gravity.CENTER
+            minimumWidth = d(Dimen.target)
+            isFocusable = true
+            Motion.press(this)
             setOnClickListener { onClick() }
         }
     }
 
     fun iconButton(
         ctx: Context,
-        theme: MeldTheme,
+        theme: ColorScheme,
         icon: AppIcon,
         tooltip: String,
         active: Boolean = false,
         onClick: () -> Unit
     ): ImageButton {
         val d = { v: Int -> UiDraw.dp(ctx, v) }
-        val tint = if (active) theme.accent else theme.textSecondary
+        val tint = if (active) theme.primary else theme.onSurfaceVariant
         return ImageButton(ctx).apply {
             contentDescription = tooltip
-            setImageDrawable(VectorIconDrawable(icon, tint, d(20)))
+            setImageDrawable(VectorIconDrawable(icon, tint, d(Dimen.icon)))
             scaleType = ImageView.ScaleType.CENTER
             background = UiDraw.pill(
                 ctx,
-                if (active) theme.primarySoftBg else Color.TRANSPARENT,
-                12,
-                if (active) theme.primarySoftBorder else null
+                if (active) theme.surfaceContainerLow else ColorScheme.clear,
+                Dimen.chip,
+                if (active) theme.outlineVariant else null
             )
-            minimumWidth = d(48)
-            minimumHeight = d(48)
-            setPadding(d(10), d(10), d(10), d(10))
+            minimumHeight = d(Dimen.target)
+            setPadding(d(Dimen.md), d(Dimen.md), d(Dimen.md), d(Dimen.md))
+            minimumWidth = d(Dimen.target)
+            isFocusable = true
+            Motion.press(this)
             setOnClickListener { onClick() }
         }
     }
 
     fun switchRow(
         ctx: Context,
-        theme: MeldTheme,
+        theme: ColorScheme,
         title: String,
         subtitle: String? = null,
         checked: Boolean,
@@ -522,48 +529,39 @@ object UiKit {
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = d(48)
-            alpha = if (enabled) 1f else 0.52f
-            setPadding(d(2), d(6), d(2), d(6))
+            minimumHeight = d(Dimen.target)
+            isEnabled = enabled
+            setPadding(d(Dimen.xs), d(Dimen.sm), d(Dimen.xs), d(Dimen.sm))
         }
-        val textCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        textCol.addView(TextView(ctx).apply {
+        val label = TextView(ctx).apply {
             text = title
-            textSize = 14f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(theme.textPrimary)
-        })
-        if (!subtitle.isNullOrBlank()) {
-            textCol.addView(TextView(ctx).apply {
-                text = subtitle
-                textSize = 12f
-                setTextColor(theme.textMuted)
-                setPadding(0, d(2), 0, 0)
-            })
+            role(Type.BodyMd)
+            setSingleLine()
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(if (enabled) theme.onSurface else theme.onSurfaceVariant)
         }
-        val offThumb = if (theme.dark) Color.parseColor("#CBD5E1") else Color.WHITE
-        val offTrack = if (theme.dark) Color.parseColor("#475569") else Color.parseColor("#CBD5E1")
         val sw = Switch(ctx).apply {
-            contentDescription = title
+            contentDescription = listOfNotNull(title, subtitle).joinToString(". ")
             isChecked = checked
             isEnabled = enabled
-            minimumWidth = d(48)
-            minimumHeight = d(48)
+            minimumWidth = d(Dimen.target)
+            minimumHeight = d(Dimen.target)
             thumbTintList = ColorStateList(
                 arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(theme.primary, offThumb)
+                intArrayOf(theme.onPrimaryContainer, theme.onSurfaceVariant)
             )
             trackTintList = ColorStateList(
                 arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(theme.primarySoftBorder, offTrack)
+                intArrayOf(theme.primaryContainer, theme.surfaceContainer)
             )
             setOnCheckedChangeListener { _, isChecked -> if (enabled) onToggle(isChecked) }
         }
+        Motion.press(sw)
         row.setOnClickListener {
             if (enabled) sw.toggle()
         }
-        row.addView(textCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            rightMargin = d(12)
+        row.addView(label, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            rightMargin = d(Dimen.md)
         })
         row.addView(sw)
         return row
@@ -571,11 +569,11 @@ object UiKit {
 
     fun inputField(
         ctx: Context,
-        theme: MeldTheme,
+        theme: ColorScheme,
         hintText: String,
         initialText: String,
         minLinesCount: Int = 1,
-        bg: Int = theme.bg,
+        bg: Int = theme.surface,
         onChanged: (String) -> Unit
     ): EditText {
         val d = { v: Int -> UiDraw.dp(ctx, v) }
@@ -584,12 +582,12 @@ object UiKit {
             setText(initialText)
             minLines = minLinesCount
             maxLines = 4
-            minimumHeight = d(48)
-            textSize = 14f
-            setTextColor(theme.textPrimary)
-            setHintTextColor(theme.textMuted)
-            background = UiDraw.card(ctx, bg, theme.borderStrong, 12)
-            setPadding(d(12), d(10), d(12), d(10))
+            minimumHeight = d(Dimen.target)
+            role(Type.BodyMd)
+            setTextColor(theme.onSurface)
+            setHintTextColor(theme.onSurfaceVariant)
+            background = UiDraw.field(ctx, theme, bg)
+            setPadding(d(Dimen.md), d(Dimen.md), d(Dimen.md), d(Dimen.md))
             addTextChangedListener(object : android.text.TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
                 override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}

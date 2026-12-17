@@ -3,8 +3,6 @@ package dev.nexrelay.sender
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipboardManager
-import android.graphics.Color
-import android.graphics.Typeface
 import android.net.Uri
 import android.text.TextUtils
 import android.view.Gravity
@@ -22,7 +20,7 @@ import java.io.File
 
 enum class FilesSubTab(val label: String) {
     THIS_DEVICE("This device"),
-    PAIRED_DEVICE("Paired device"),
+    PAIRED_DEVICE("Paired PC"),
     FOLDER_SYNC("Folder sync"),
     DOWNLOADS("Downloads")
 }
@@ -51,7 +49,7 @@ class FilesScreen(
 
     fun render(
         container: LinearLayout,
-        theme: MeldTheme,
+        theme: ColorScheme,
         subTab: FilesSubTab,
         dlUrlDraft: String,
         dlNameDraft: String
@@ -69,19 +67,19 @@ class FilesScreen(
                 cb.onSubTabChanged(sub)
             }
             btn.isSelected = subTab == sub
-            btn.minimumHeight = d(48)
-            btn.setPadding(d(12), btn.paddingTop, d(12), btn.paddingBottom)
+            btn.minimumHeight = d(Dimen.target)
+            btn.setPadding(d(Dimen.md), btn.paddingTop, d(Dimen.md), btn.paddingBottom)
             if (btn.isSelected) btn.post {
                 btn.requestRectangleOnScreen(android.graphics.Rect(0, 0, btn.width, btn.height), true)
             }
             segRow.addView(btn, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { rightMargin = d(6) })
+            ).apply { rightMargin = d(Dimen.sm) })
         }
         segScroll.addView(segRow)
         container.addView(segScroll, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = d(12) })
+        ).apply { bottomMargin = d(Dimen.md) })
 
         when (subTab) {
             FilesSubTab.THIS_DEVICE -> renderThisDevice(container, theme)
@@ -91,12 +89,12 @@ class FilesScreen(
         }
     }
 
-    private fun renderPairedDevice(container: LinearLayout, theme: MeldTheme) {
+    private fun renderPairedDevice(container: LinearLayout, theme: ColorScheme) {
         val d = { v: Int -> UiDraw.dp(activity, v) }
         val online = engine.deviceStateLabel().startsWith("Reachable")
         val browseOk = online && (engine.peerFeatures?.optBoolean("browse", false) ?: true)
 
-        container.addView(UiKit.surfaceCard(activity, theme, radiusDp = 16) {
+        container.addView(UiKit.surfaceCard(activity, theme) {
             addView(UiKit.sectionHeader(
                 activity, theme,
                 "${cb.peerDisplayName()} shared folders",
@@ -107,43 +105,42 @@ class FilesScreen(
                 browsePc(theme = theme)
             }, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = d(8) })
+            ).apply { topMargin = d(Dimen.sm) })
         }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = d(12) })
+        ).apply { bottomMargin = d(Dimen.md) })
     }
 
-    private fun renderThisDevice(container: LinearLayout, theme: MeldTheme) {
+    private fun renderThisDevice(container: LinearLayout, theme: ColorScheme) {
         val d = { v: Int -> UiDraw.dp(activity, v) }
         container.addView(UiKit.sectionHeader(
             activity, theme, "Shared folders",
             "Grant your paired PC access only to selected folders. Revoke anytime."
         ))
-        container.addView(UiKit.surfaceCard(activity, theme, radiusDp = 16) {
-            addView(UiKit.tonalButton(activity, theme, "+ Choose local folder") {
+        container.addView(UiKit.surfaceCard(activity, theme) {
+            addView(UiKit.tonalButton(activity, theme, "Grant folder access") {
                 cb.launchTreePicker(null, false)
             })
         }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = d(10) })
+        ).apply { bottomMargin = d(Dimen.md) })
 
         val activeRoots = engine.saf.listRoots()
         val activeIds = activeRoots.map { it.id }.toSet()
         sessionRevokedRoots.removeAll { it.id in activeIds }
 
         for (r in activeRoots) {
-            container.addView(UiKit.surfaceCard(activity, theme, radiusDp = 14) {
+            container.addView(UiKit.surfaceCard(activity, theme) {
                 val top = LinearLayout(activity).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                 }
                 top.addView(TextView(activity).apply {
                     text = r.name
-                    textSize = 15f
-                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    setTextColor(theme.textPrimary)
-                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = d(8) })
-                top.addView(UiKit.badge(activity, "Shared", theme.successBg, theme.success, theme.successBorder))
+                    role(Type.TitleMd)
+                    setTextColor(theme.onSurface)
+                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = d(Dimen.sm) })
+                top.addView(UiKit.badge(activity, "Shared", theme.surfaceContainerLow, theme.primary, theme.outlineVariant))
                 addView(top)
 
                 addView(UiKit.switchRow(
@@ -166,34 +163,33 @@ class FilesScreen(
                     cb.requestReRender()
                 }, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = d(4) })
+                ).apply { topMargin = d(Dimen.xs) })
             }, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = d(10) })
+            ).apply { bottomMargin = d(Dimen.md) })
         }
 
         for (r in sessionRevokedRoots) {
-            container.addView(UiKit.surfaceCard(activity, theme, radiusDp = 14) {
+            container.addView(UiKit.surfaceCard(activity, theme) {
                 val top = LinearLayout(activity).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                 }
                 top.addView(TextView(activity).apply {
                     text = r.name
-                    textSize = 15f
-                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    setTextColor(theme.textPrimary)
-                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = d(8) })
-                top.addView(UiKit.badge(activity, "Revoked", theme.warningBg, theme.warning, theme.warningBorder))
+                    role(Type.TitleMd)
+                    setTextColor(theme.onSurface)
+                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = d(Dimen.sm) })
+                top.addView(UiKit.badge(activity, "Revoked", theme.onWarning, theme.warning, theme.outlineVariant))
                 addView(top)
                 addView(UiKit.primaryButton(activity, theme, "Grant again") {
                     cb.launchTreePicker(r.uri, false)
                 }, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = d(8) })
+                ).apply { topMargin = d(Dimen.sm) })
             }, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = d(10) })
+            ).apply { bottomMargin = d(Dimen.md) })
         }
 
         val receivedFiles = engine.store.listInbox().filter {
@@ -201,42 +197,41 @@ class FilesScreen(
         }
         container.addView(UiKit.sectionHeader(activity, theme, "Received files (${receivedFiles.size})"))
         if (receivedFiles.isEmpty()) {
-            container.addView(UiKit.surfaceCard(activity, theme, radiusDp = 14) {
+            container.addView(UiKit.surfaceCard(activity, theme) {
                 addView(TextView(activity).apply {
                     text = "No received files stored on this phone yet."
-                    textSize = 13.5f
-                    setTextColor(theme.textMuted)
+                    role(Type.BodyMd)
+                    setTextColor(theme.onSurfaceVariant)
                 })
             })
         } else {
-            container.addView(UiKit.surfaceCard(activity, theme, radiusDp = 14) {
+            container.addView(UiKit.surfaceCard(activity, theme) {
                 for (rf in receivedFiles.take(15)) {
                     val filePath = rf.filePath ?: continue
                     val row = LinearLayout(activity).apply {
                         orientation = LinearLayout.VERTICAL
-                        background = UiDraw.card(activity, theme.bg, theme.border, 10)
-                        setPadding(d(10), d(8), d(10), d(8))
+                        background = UiDraw.card(activity, theme.surfaceContainerLow, theme.outlineVariant, Dimen.bubble)
+                        setPadding(d(Dimen.md), d(Dimen.sm), d(Dimen.md), d(Dimen.sm))
                     }
                     row.addView(TextView(activity).apply {
                         text = rf.title
-                        textSize = 13.5f
-                        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                        setTextColor(theme.textPrimary)
+                        role(Type.LabelLg)
+                        setTextColor(theme.onSurface)
                         maxLines = 1
                         ellipsize = TextUtils.TruncateAt.END
                     })
                     val sizePart = rf.sizeBytes?.let { "${engine.formatBytes(it)} · " } ?: ""
                     row.addView(TextView(activity).apply {
                         text = "$sizePart${rf.arrived}"
-                        textSize = 11.5f
-                        setTextColor(theme.textMuted)
-                        setPadding(0, d(2), 0, d(6))
+                        role(Type.BodySm)
+                        setTextColor(theme.onSurfaceVariant)
+                        setPadding(0, d(Dimen.xs), 0, d(Dimen.sm))
                     })
-                    val btnRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                    val btnRow = UiFlowLayout(activity, d(Dimen.sm), d(Dimen.xs))
                     btnRow.addView(UiKit.secondaryButton(activity, theme, "Open") {
                         cb.openLocalFile(filePath, rf.title)
                     }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                        rightMargin = d(8)
+                        rightMargin = d(Dimen.sm)
                     })
                     btnRow.addView(UiKit.tonalButton(activity, theme, "Save to Downloads") {
                         cb.exportToDownloads(filePath, rf.title)
@@ -244,50 +239,48 @@ class FilesScreen(
                     row.addView(btnRow)
                     addView(row, LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = d(8) })
+                    ).apply { bottomMargin = d(Dimen.sm) })
                 }
             })
         }
     }
 
-    private fun renderFolderSync(container: LinearLayout, theme: MeldTheme) {
+    private fun renderFolderSync(container: LinearLayout, theme: ColorScheme) {
         val d = { v: Int -> UiDraw.dp(activity, v) }
         container.addView(UiKit.surfaceCard(
             activity, theme,
-            bg = theme.primarySoftBg,
-            stroke = theme.primarySoftBorder,
-            radiusDp = 14
+            bg = theme.surfaceContainerLow,
+            stroke = theme.outlineVariant,
+            radiusDp = Dimen.card
         ) {
             addView(TextView(activity).apply {
-                text = "Folder sync engine runs from Windows"
-                textSize = 14.5f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(theme.accent)
+                text = "Folder sync runs on Windows"
+                role(Type.LabelLg)
+                setTextColor(theme.primary)
             })
             addView(TextView(activity).apply {
                 text = "Grant your phone folder under This device, then select and enable automatic sync on Windows under Files -> Folder sync."
-                textSize = 12.5f
-                setTextColor(theme.textSecondary)
-                setPadding(0, d(4), 0, 0)
+                role(Type.BodySm)
+                setTextColor(theme.onSurfaceVariant)
+                setPadding(0, d(Dimen.xs), 0, 0)
             })
         }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = d(12) })
+        ).apply { bottomMargin = d(Dimen.md) })
 
         val roots = engine.saf.listRoots()
-        container.addView(UiKit.surfaceCard(activity, theme, radiusDp = 14) {
+        container.addView(UiKit.surfaceCard(activity, theme) {
             addView(TextView(activity).apply {
                 text = "Phone sync preference"
-                textSize = 15f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(theme.textPrimary)
+                role(Type.TitleMd)
+                setTextColor(theme.onSurface)
             })
             if (roots.isEmpty()) {
                 addView(TextView(activity).apply {
                     text = "Grant a local folder under This device first."
-                    textSize = 13f
-                    setTextColor(theme.textMuted)
-                    setPadding(0, d(6), 0, d(10))
+                    role(Type.BodyMd)
+                    setTextColor(theme.onSurfaceVariant)
+                    setPadding(0, d(Dimen.sm), 0, d(Dimen.md))
                 })
                 addView(UiKit.secondaryButton(activity, theme, "Go to This device") {
                     cb.onSubTabChanged(FilesSubTab.THIS_DEVICE)
@@ -297,17 +290,19 @@ class FilesScreen(
                     object : ArrayAdapter<String>(activity, android.R.layout.simple_spinner_item, items) {
                         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                             val tv = super.getView(position, convertView, parent) as TextView
-                            tv.setTextColor(theme.textPrimary)
-                            tv.textSize = 14f
-                            tv.setPadding(d(10), d(10), d(10), d(10))
+                            tv.minimumHeight = d(Dimen.target)
+                            tv.setTextColor(theme.onSurface)
+                            tv.role(Type.BodyMd)
+                            tv.setPadding(d(Dimen.md), d(Dimen.md), d(Dimen.md), d(Dimen.md))
                             return tv
                         }
                         override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View {
                             val tv = super.getDropDownView(position, convertView, parent) as TextView
+                            tv.minimumHeight = d(Dimen.target)
                             tv.setBackgroundColor(theme.surface)
-                            tv.setTextColor(theme.textPrimary)
-                            tv.textSize = 14f
-                            tv.setPadding(d(14), d(12), d(14), d(12))
+                            tv.setTextColor(theme.onSurface)
+                            tv.role(Type.BodyMd)
+                            tv.setPadding(d(Dimen.lg), d(Dimen.md), d(Dimen.lg), d(Dimen.md))
                             return tv
                         }
                     }
@@ -316,24 +311,23 @@ class FilesScreen(
                 val policies = listOf("Keep both", "Keep newer", "Keep phone", "Keep PC")
 
                 val rootSpin = Spinner(activity).apply {
-                    background = UiDraw.card(activity, theme.bg, theme.borderStrong, 10)
+                    background = UiDraw.card(activity, theme.surface, theme.outlineVariant, Dimen.bubble)
                     adapter = spinnerAdapter(roots.map { it.name })
                 }
                 val dirSpin = Spinner(activity).apply {
-                    background = UiDraw.card(activity, theme.bg, theme.borderStrong, 10)
+                    background = UiDraw.card(activity, theme.surface, theme.outlineVariant, Dimen.bubble)
                     adapter = spinnerAdapter(dirs)
                 }
                 val policySpin = Spinner(activity).apply {
-                    background = UiDraw.card(activity, theme.bg, theme.borderStrong, 10)
+                    background = UiDraw.card(activity, theme.surface, theme.outlineVariant, Dimen.bubble)
                     adapter = spinnerAdapter(policies)
                 }
                 for ((lbl, spin) in listOf("Phone folder" to rootSpin, "Direction" to dirSpin, "Conflict policy" to policySpin)) {
                     addView(TextView(activity).apply {
                         text = lbl
-                        textSize = 12f
-                        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                        setTextColor(theme.textSecondary)
-                        setPadding(0, d(10), 0, d(4))
+                        role(Type.LabelMd)
+                        setTextColor(theme.onSurfaceVariant)
+                        setPadding(0, d(Dimen.md), 0, d(Dimen.xs))
                     })
                     addView(spin)
                 }
@@ -346,31 +340,30 @@ class FilesScreen(
                     cb.requestReRender()
                 }, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = d(12) })
+                ).apply { topMargin = d(Dimen.md) })
             }
         }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = d(12) })
+        ).apply { bottomMargin = d(Dimen.md) })
 
         for (p in engine.store.listSyncPairs()) {
-            container.addView(UiKit.surfaceCard(activity, theme, radiusDp = 14) {
+            container.addView(UiKit.surfaceCard(activity, theme) {
                 addView(TextView(activity).apply {
                     text = "${p.phoneFolderName} (${p.direction})"
-                    textSize = 14.5f
-                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    setTextColor(theme.textPrimary)
+                    role(Type.LabelLg)
+                    setTextColor(theme.onSurface)
                 })
                 addView(TextView(activity).apply {
                     text = "Conflict: ${p.conflictPolicy} · ${if (p.paused) "Paused" else "Ready"}"
-                    textSize = 12f
-                    setTextColor(theme.textMuted)
-                    setPadding(0, d(2), 0, d(8))
+                    role(Type.BodySm)
+                    setTextColor(theme.onSurfaceVariant)
+                    setPadding(0, d(Dimen.xs), 0, d(Dimen.sm))
                 })
                 val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
                 row.addView(UiKit.secondaryButton(activity, theme, if (p.paused) "Resume" else "Pause") {
                     engine.store.setSyncPairPaused(p.id, !p.paused)
                     cb.requestReRender()
-                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = d(8) })
+                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = d(Dimen.sm) })
                 row.addView(UiKit.dangerButton(activity, theme, "Remove") {
                     engine.store.deleteSyncPair(p.id)
                     cb.requestReRender()
@@ -378,13 +371,13 @@ class FilesScreen(
                 addView(row)
             }, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = d(10) })
+            ).apply { bottomMargin = d(Dimen.md) })
         }
     }
 
     private fun renderDownloads(
         container: LinearLayout,
-        theme: MeldTheme,
+        theme: ColorScheme,
         dlUrlDraft: String,
         dlNameDraft: String
     ) {
@@ -392,7 +385,7 @@ class FilesScreen(
         var urlVal = dlUrlDraft
         var nameVal = dlNameDraft
 
-        container.addView(UiKit.surfaceCard(activity, theme, radiusDp = 14) {
+        container.addView(UiKit.surfaceCard(activity, theme) {
             addView(UiKit.sectionHeader(
                 activity, theme,
                 "Download link handoff",
@@ -411,10 +404,10 @@ class FilesScreen(
             nameEdit.contentDescription = "Download filename"
             addView(urlEdit, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = d(8) })
+            ).apply { bottomMargin = d(Dimen.sm) })
             addView(nameEdit, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = d(10) })
+            ).apply { bottomMargin = d(Dimen.md) })
 
             val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
             row.addView(UiKit.secondaryButton(activity, theme, "Paste") {
@@ -425,7 +418,7 @@ class FilesScreen(
                     cb.requestReRender()
                 }
             }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                rightMargin = d(8)
+                rightMargin = d(Dimen.sm)
             })
             row.addView(UiKit.primaryButton(activity, theme, "Send download link") {
                 val url = urlVal.trim()
@@ -453,37 +446,36 @@ class FilesScreen(
             addView(row)
         }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = d(12) })
+        ).apply { bottomMargin = d(Dimen.md) })
 
         val handoffs = engine.store.listDownloadHandoffs()
         container.addView(UiKit.sectionHeader(activity, theme, "Downloads (${handoffs.size})"))
         if (handoffs.isEmpty()) {
-            container.addView(UiKit.surfaceCard(activity, theme, radiusDp = 14) {
+            container.addView(UiKit.surfaceCard(activity, theme) {
                 addView(TextView(activity).apply {
                     text = "No cross-device downloads or handoffs yet."
-                    textSize = 13.5f
-                    setTextColor(theme.textMuted)
+                    role(Type.BodyMd)
+                    setTextColor(theme.onSurfaceVariant)
                 })
             })
         } else {
             for (dl in handoffs) {
-                container.addView(UiKit.surfaceCard(activity, theme, radiusDp = 14) {
+                container.addView(UiKit.surfaceCard(activity, theme) {
                     addView(TextView(activity).apply {
                         text = dl.filename ?: dl.url
-                        textSize = 14.5f
-                        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                        setTextColor(theme.textPrimary)
+                        role(Type.LabelLg)
+                        setTextColor(theme.onSurface)
                         maxLines = 1
                         ellipsize = TextUtils.TruncateAt.END
                     })
                     val dirLabel = if (dl.direction == "sent") "To ${cb.peerDisplayName()}" else "From ${cb.peerDisplayName()}"
                     addView(TextView(activity).apply {
                         text = "$dirLabel · ${dl.createdAt}\n${dl.url}"
-                        textSize = 12f
-                        setTextColor(theme.textMuted)
-                        setPadding(0, d(3), 0, d(8))
+                        role(Type.BodySm)
+                        setTextColor(theme.onSurfaceVariant)
+                        setPadding(0, d(Dimen.xs), 0, d(Dimen.sm))
                     })
-                    val actions = UiFlowLayout(activity, d(8), d(6))
+                    val actions = UiFlowLayout(activity, d(Dimen.sm), d(Dimen.sm))
                     actions.addView(UiKit.primaryButton(activity, theme, "Open browser") {
                         cb.openValidatedLink(dl.url)
                     })
@@ -533,7 +525,7 @@ class FilesScreen(
                     addView(actions)
                 }, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = d(10) })
+                ).apply { bottomMargin = d(Dimen.md) })
             }
         }
     }
@@ -543,7 +535,7 @@ class FilesScreen(
         folder: String? = null,
         title: String = "${cb.peerDisplayName()} folders",
         rootWritable: Boolean = false,
-        theme: MeldTheme
+        theme: ColorScheme
     ) {
         val d = { v: Int -> UiDraw.dp(activity, v) }
         val request = JSONObject().put("kind", if (root == null) "ListRoots" else "ListFolder")
@@ -560,7 +552,7 @@ class FilesScreen(
             val pcWriteOk = rootWritable && (engine.peerFeatures?.optBoolean("browse_write", false) == true)
             val box = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(d(12), d(8), d(12), d(8))
+                setPadding(d(Dimen.md), d(Dimen.sm), d(Dimen.md), d(Dimen.sm))
             }
             if (root != null) {
                 val free = obj.optLong("free_bytes", -1L)
@@ -568,9 +560,9 @@ class FilesScreen(
                 if (free >= 0 && total > 0) {
                     box.addView(TextView(activity).apply {
                         text = "${engine.formatBytes(free)} free of ${engine.formatBytes(total)}"
-                        textSize = 11.5f
-                        setTextColor(theme.textMuted)
-                        setPadding(0, 0, 0, d(6))
+                        role(Type.BodySm)
+                        setTextColor(theme.onSurfaceVariant)
+                        setPadding(0, 0, 0, d(Dimen.sm))
                     })
                 }
             }
@@ -604,9 +596,9 @@ class FilesScreen(
                 if (filtered.isEmpty()) {
                     listHost.addView(TextView(activity).apply {
                         text = "No matching items."
-                        textSize = 13f
-                        setTextColor(theme.textMuted)
-                        setPadding(d(8), d(12), d(8), d(12))
+                        role(Type.BodyMd)
+                        setTextColor(theme.onSurfaceVariant)
+                        setPadding(d(Dimen.sm), d(Dimen.md), d(Dimen.sm), d(Dimen.md))
                     })
                     return
                 }
@@ -618,8 +610,8 @@ class FilesScreen(
                     val row = LinearLayout(activity).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
-                        minimumHeight = d(48)
-                        setPadding(d(6), d(6), d(6), d(6))
+                        minimumHeight = d(Dimen.target)
+                        setPadding(d(Dimen.sm), d(Dimen.sm), d(Dimen.sm), d(Dimen.sm))
                     }
                     row.addView(TextView(activity).apply {
                         text = when {
@@ -630,8 +622,8 @@ class FilesScreen(
                             isDir -> "$name ›"
                             else -> "$name · ${engine.formatBytes(node.optLong("size"))}"
                         }
-                        textSize = 13.5f
-                        setTextColor(theme.textPrimary)
+                        role(Type.BodyMd)
+                        setTextColor(theme.onSurface)
                         setOnClickListener {
                             dlg.dismiss()
                             if (root == null) browsePc(id, null, name, rw, theme)
@@ -685,7 +677,7 @@ class FilesScreen(
                                     }
                                 }.show()
                         })
-                        row.addView(UiKit.compactChip(activity, theme, "Del", bg = theme.errorBg, border = theme.errorBorder, fg = theme.error) {
+                        row.addView(UiKit.compactChip(activity, theme, "Del", bg = theme.errorContainer, border = theme.outlineVariant, fg = theme.onErrorContainer) {
                             UiDraw.themedAlertBuilder(activity, theme).setTitle("Delete $name?")
                                 .setMessage("Permanently remove '$name' from PC?")
                                 .setNegativeButton("Cancel", null)
@@ -706,12 +698,12 @@ class FilesScreen(
             bar.addView(UiKit.compactChip(activity, theme, "Sort: $browseSort") {
                 browseSort = when (browseSort) { "Name" -> "Size"; "Size" -> "Date"; else -> "Name" }
                 dlg.dismiss(); browsePc(root, folder, title, rootWritable, theme)
-            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = d(4) })
+            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = d(Dimen.xs) })
             if (root != null) {
                 bar.addView(UiKit.compactChip(activity, theme, "Filter: $browseFilter") {
                     browseFilter = when (browseFilter) { "All" -> "Folders"; "Folders" -> "Files"; else -> "All" }
                     dlg.dismiss(); browsePc(root, folder, title, rootWritable, theme)
-                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = d(4) })
+                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = d(Dimen.xs) })
                 if (pcWriteOk) {
                     bar.addView(UiKit.compactChip(activity, theme, "+ Folder") {
                         var fn = ""
@@ -733,10 +725,10 @@ class FilesScreen(
                 }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             }
             box.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = d(6); bottomMargin = d(6)
+                topMargin = d(Dimen.sm); bottomMargin = d(Dimen.sm)
             })
             box.addView(ScrollView(activity).apply { addView(listHost) }, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, d(320)
+                LinearLayout.LayoutParams.MATCH_PARENT, d(Dimen.browser)
             ))
             populateList()
             dlg = UiDraw.themedAlertBuilder(activity, theme).setTitle(title).setView(box).setNegativeButton("Close", null).create()

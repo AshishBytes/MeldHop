@@ -5,8 +5,6 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
-import android.graphics.Color
-import android.graphics.Typeface
 import android.text.TextUtils
 import android.view.Gravity
 import android.widget.LinearLayout
@@ -23,6 +21,7 @@ data class DevicesCallbacks(
     val copyText: (String) -> Unit,
     val requestReRender: () -> Unit,
     val recreateActivity: () -> Unit,
+    val onOpenRemote: () -> Unit,
     val onManualIpDraftChanged: (String) -> Unit
 )
 
@@ -34,7 +33,7 @@ class DevicesScreen(
     var connectionDetailsExpanded = false
     var clipboardHistoryExpanded = false
 
-    fun render(container: LinearLayout, theme: MeldTheme, manualIpDraft: String) {
+    fun render(container: LinearLayout, theme: ColorScheme, manualIpDraft: String) {
         val d = { v: Int -> UiDraw.dp(activity, v) }
         container.removeAllViews()
 
@@ -44,22 +43,16 @@ class DevicesScreen(
 
         // 1. Device overview FIRST
         if (engine.peerJson != null) {
-            container.addView(UiKit.surfaceCard(
-                activity, theme,
-                bg = if (isReachable) theme.primarySoftBg else theme.surface,
-                stroke = if (isReachable) theme.primarySoftBorder else theme.border,
-                radiusDp = 16
-            ) {
+            container.addView(UiKit.surfaceCard(activity, theme) {
                 val topRow = LinearLayout(activity).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                 }
                 topRow.addView(TextView(activity).apply {
                     text = peerName
-                    textSize = 18f
-                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    setTextColor(theme.textPrimary)
-                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = d(8) })
+                    role(Type.HeadlineMd)
+                    setTextColor(theme.onSurface)
+                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = d(Dimen.sm) })
                 topRow.addView(UiKit.badge(
                     activity,
                     when {
@@ -68,29 +61,33 @@ class DevicesScreen(
                         else -> "Offline"
                     },
                     when {
-                        isReachable -> theme.successBg
-                        else -> theme.warningBg
+                        isReachable -> theme.successContainer
+                        else -> theme.onWarning
                     },
                     when {
                         isReachable -> theme.success
                         else -> theme.warning
                     },
-                    when {
-                        isReachable -> theme.successBorder
-                        else -> theme.warningBorder
-                    }
+                    theme.outlineVariant
                 ))
                 addView(topRow)
                 addView(TextView(activity).apply {
                     text = if (isReachable) {
-                        "Paired device · Auto-reconnects over Wi-Fi or local hotspot"
-                    } else {
-                        "Paired device · History readable offline · Tap Reconnect when on same network"
-                    }
-                    textSize = 12.5f
-                    setTextColor(theme.textSecondary)
-                    setPadding(0, d(4), 0, d(12))
+                        val transport = engine.deviceStateLabel().substringAfter("Reachable · ")
+                        transport + engine.reachableRttMs?.let { " · $it ms" }.orEmpty()
+                    } else "History is available offline"
+                    role(Type.BodySm)
+                    setTextColor(theme.onSurfaceVariant)
                 })
+                val identity = listOfNotNull(engine.reachableIp, engine.peerFingerprint.takeIf { it.isNotBlank() })
+                if (identity.isNotEmpty()) {
+                    addView(TextView(activity).apply {
+                        text = identity.joinToString(" · ")
+                        role(Type.MonoSm)
+                        setTextColor(theme.onSurfaceVariant)
+                        setPadding(0, d(Dimen.xs), 0, d(Dimen.md))
+                    })
+                }
 
                 val btnRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
                 btnRow.addView(UiKit.primaryButton(
@@ -99,7 +96,7 @@ class DevicesScreen(
                 ) {
                     engine.ensureListenerStarted()
                     engine.probePeer()
-                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = d(8) })
+                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = d(Dimen.sm) })
 
                 btnRow.addView(UiKit.dangerButton(activity, theme, "Forget") {
                     UiDraw.themedAlertBuilder(activity, theme)
@@ -123,31 +120,30 @@ class DevicesScreen(
                             }.show()
                     }, LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { topMargin = d(8) })
+                    ).apply { topMargin = d(Dimen.sm) })
                 }
             }, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = d(12) })
+            ).apply { bottomMargin = d(Dimen.md) })
         } else {
             container.addView(UiKit.surfaceCard(
                 activity, theme,
-                bg = theme.primarySoftBg,
-                stroke = theme.primarySoftBorder,
-                radiusDp = 16
+                bg = theme.surfaceContainerLow,
+                stroke = theme.outlineVariant,
+                radiusDp = Dimen.card
             ) {
                 addView(TextView(activity).apply {
                     text = "Pair a computer"
-                    textSize = 17f
-                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    setTextColor(theme.textPrimary)
+                    role(Type.TitleMd)
+                    setTextColor(theme.onSurface)
                 })
                 addView(TextView(activity).apply {
-                    text = "On Windows MeldHop, open Devices -> + Add device -> Show pairing QR, then scan it here."
-                    textSize = 13f
-                    setTextColor(theme.textSecondary)
-                    setPadding(0, d(4), 0, d(12))
+                    text = "In MeldHop on Windows, open Devices, choose Add device and select Show pairing QR."
+                    role(Type.BodyMd)
+                    setTextColor(theme.onSurfaceVariant)
+                    setPadding(0, d(Dimen.xs), 0, d(Dimen.md))
                 })
-                addView(UiKit.primaryButton(activity, theme, "+ Scan pairing QR") {
+                addView(UiKit.primaryButton(activity, theme, "Scan pairing QR") {
                     cb.launchQrScanner()
                 })
                 val chats = engine.chats()
@@ -162,25 +158,28 @@ class DevicesScreen(
                             }.show()
                     }, LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { topMargin = d(8) })
+                    ).apply { topMargin = d(Dimen.sm) })
                 }
             }, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = d(12) })
+            ).apply { bottomMargin = d(Dimen.md) })
         }
+
+        container.addView(UiKit.tonalButton(activity, theme, "Remote control") { cb.onOpenRemote() },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { bottomMargin = d(Dimen.md) })
 
         // 2. Permissions card (only when paired, organized with M3 Switch rows)
         if (engine.peerJson != null) {
-            container.addView(UiKit.surfaceCard(activity, theme, radiusDp = 16) {
+            container.addView(UiKit.surfaceCard(activity, theme) {
                 addView(UiKit.sectionHeader(
                     activity, theme,
-                    "Permissions for $peerName",
-                    "Scoped to this device certificate and enforced immediately."
+                    "Permissions for $peerName"
                 ))
                 val browseEnabled = engine.isPermEnabled("perm_browse", true)
                 addView(UiKit.switchRow(
                     activity, theme,
-                    "Allow folder browsing",
+                    "Folder browsing",
                     "Let $peerName view shared folders under Files.",
                     browseEnabled
                 ) { next ->
@@ -192,7 +191,7 @@ class DevicesScreen(
                 val writeEnabled = browseEnabled && engine.isPermEnabled("perm_browse_write", false)
                 addView(UiKit.switchRow(
                     activity, theme,
-                    "Allow folder writes",
+                    "Folder writes",
                     "Create, rename, move, upload or delete inside writable shared folders.",
                     writeEnabled,
                     enabled = browseEnabled
@@ -203,7 +202,7 @@ class DevicesScreen(
 
                 addView(UiKit.switchRow(
                     activity, theme,
-                    "Allow media & ring controls",
+                    "Media & ring controls",
                     null,
                     engine.isPermEnabled("perm_media_controls", true)
                 ) { next ->
@@ -213,7 +212,7 @@ class DevicesScreen(
 
                 addView(UiKit.switchRow(
                     activity, theme,
-                    "Allow interactive remote control",
+                    "Interactive remote control",
                     "Foreground window preview, scroll and navigation while approved.",
                     engine.isPermEnabled("perm_remote_control", false)
                 ) { next ->
@@ -222,18 +221,17 @@ class DevicesScreen(
                 })
             }, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = d(12) })
+            ).apply { bottomMargin = d(Dimen.md) })
 
             // 3. Phone integration & Notifications
-            container.addView(UiKit.surfaceCard(activity, theme, radiusDp = 16) {
+            container.addView(UiKit.surfaceCard(activity, theme) {
                 addView(UiKit.sectionHeader(
                     activity, theme,
-                    "Phone integration & notifications",
-                    "OTPs and sensitive passcodes are masked and blocked from history and logs."
+                    "Phone integration"
                 ))
                 addView(UiKit.switchRow(
                     activity, theme,
-                    "Battery, network & storage telemetry",
+                    "Battery & storage status",
                     null,
                     engine.store.getPref("phone_status") == "true"
                 ) { next ->
@@ -243,7 +241,7 @@ class DevicesScreen(
 
                 addView(UiKit.switchRow(
                     activity, theme,
-                    "Masked notifications & Do Not Disturb",
+                    "Masked notifications & DND",
                     null,
                     engine.isPermEnabled("perm_notifications", false)
                 ) { next ->
@@ -253,7 +251,7 @@ class DevicesScreen(
 
                 addView(UiKit.switchRow(
                     activity, theme,
-                    "Share contacts directory",
+                    "Contacts",
                     null,
                     engine.isPermEnabled("perm_contacts", false)
                 ) { next ->
@@ -266,7 +264,7 @@ class DevicesScreen(
 
                 addView(UiKit.switchRow(
                     activity, theme,
-                    "Share call history & active call state",
+                    "Calls & history",
                     null,
                     engine.isPermEnabled("perm_calls", false)
                 ) { next ->
@@ -283,14 +281,14 @@ class DevicesScreen(
                     showNotifFiltersDialog(theme)
                 }, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = d(6) })
+                ).apply { topMargin = d(Dimen.sm) })
             }, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = d(12) })
+            ).apply { bottomMargin = d(Dimen.md) })
         }
 
         // 4. Connection details & manual fallback
-        container.addView(UiKit.surfaceCard(activity, theme, radiusDp = 16) {
+        container.addView(UiKit.surfaceCard(activity, theme) {
             val row = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -298,17 +296,16 @@ class DevicesScreen(
             val col = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
             col.addView(TextView(activity).apply {
                 text = "Connection & endpoints"
-                textSize = 15f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(theme.textPrimary)
+                role(Type.TitleMd)
+                setTextColor(theme.onSurface)
             })
-            val ipSummary = engine.reachableIp?.let { "$it:46272" } ?: "Automatic discovery"
+            val ipSummary = engine.reachableIp?.let { "$it:46272" }
             col.addView(TextView(activity).apply {
-                text = "QUIC + mTLS 1.3 · $ipSummary"
-                textSize = 12f
-                setTextColor(theme.textMuted)
+                text = ipSummary ?: "Automatic discovery"
+                role(if (ipSummary == null) Type.BodySm else Type.MonoSm)
+                setTextColor(theme.onSurfaceVariant)
             })
-            row.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = d(8) })
+            row.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = d(Dimen.sm) })
             row.addView(UiKit.secondaryButton(
                 activity, theme,
                 if (connectionDetailsExpanded) "Hide" else "Show"
@@ -321,28 +318,42 @@ class DevicesScreen(
             if (connectionDetailsExpanded) {
                 val detailsBox = LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL
-                    background = UiDraw.card(activity, theme.bg, theme.border, 12)
-                    setPadding(d(12), d(10), d(12), d(10))
+                    background = UiDraw.card(activity, theme.surface, theme.outlineVariant, Dimen.bubble)
+                    setPadding(d(Dimen.md), d(Dimen.md), d(Dimen.md), d(Dimen.md))
                 }
                 if (engine.peerJson != null) {
                     val transportStr = if (engine.reachableIp != null) {
                         NetworkStatus.classifyPeerTransport(activity, engine.reachableIp)
                     } else "Discovering"
-                    val ipStr = engine.reachableIp?.let { "$it:46272" } ?: "Not verified yet"
-                    val rttStr = engine.reachableRttMs?.let { "$it ms" } ?: "—"
-                    val errStr = if (engine.probeError.isNotBlank()) "\nLast check: ${engine.probeError}" else ""
+                    val rtt = engine.reachableRttMs?.let { " · $it ms" }.orEmpty()
                     detailsBox.addView(TextView(activity).apply {
-                        text = "Endpoint · $ipStr\nTransport · $transportStr\nLatency · $rttStr\nFingerprint · ${engine.peerFingerprint}$errStr"
-                        textSize = 12f
-                        setTextColor(theme.textSecondary)
-                        setPadding(0, 0, 0, d(8))
+                        text = "QUIC / mTLS 1.3 · $transportStr$rtt"
+                        role(Type.BodySm)
+                        setTextColor(theme.onSurface)
                     })
+                    if (engine.probeError.isNotBlank()) {
+                        detailsBox.addView(TextView(activity).apply {
+                            text = engine.probeError
+                            role(Type.BodySm)
+                            setTextColor(theme.error)
+                        })
+                    }
+                    if (engine.peerFingerprint.isNotBlank()) {
+                        detailsBox.addView(UiKit.sectionHeader(activity, theme, "SHA-256"))
+                        detailsBox.addView(TextView(activity).apply {
+                            text = engine.peerFingerprint
+                            role(Type.MonoSm)
+                            setTextColor(theme.onSurfaceVariant)
+                        })
+                    }
                 }
+                detailsBox.addView(UiKit.sectionHeader(activity, theme, "This phone’s IPv4 addresses"))
                 detailsBox.addView(TextView(activity).apply {
-                    text = "This phone IPv4s: ${netInfo.ipv4Addresses.ifEmpty { listOf("None detected") }.joinToString(", ")}"
-                    textSize = 12f
-                    setTextColor(theme.textMuted)
-                    setPadding(0, 0, 0, d(8))
+                    val addresses = netInfo.ipv4Addresses.map { it.substringBefore(" ") }
+                    text = addresses.ifEmpty { listOf("None detected") }.joinToString(", ")
+                    role(if (addresses.isEmpty()) Type.BodySm else Type.MonoSm)
+                    setTextColor(theme.onSurfaceVariant)
+                    setPadding(0, 0, 0, d(Dimen.sm))
                 })
                 if (engine.peerJson != null) {
                     var ipDraft = manualIpDraft
@@ -357,24 +368,24 @@ class DevicesScreen(
                         engine.probePeer()
                     }, LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { topMargin = d(8) })
+                    ).apply { topMargin = d(Dimen.sm) })
                 }
                 detailsBox.addView(TextView(activity).apply {
-                    text = "Planned extension transports (inactive): Bluetooth, Wi-Fi Direct, tethered ADB, opt-in encrypted relay."
-                    textSize = 11.5f
-                    setTextColor(theme.textMuted)
-                    setPadding(0, d(10), 0, 0)
+                    text = "Bluetooth, Wi-Fi Direct, USB and encrypted relay are planned."
+                    role(Type.BodySm)
+                    setTextColor(theme.onSurfaceVariant)
+                    setPadding(0, d(Dimen.md), 0, 0)
                 })
                 addView(detailsBox, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = d(10) })
+                ).apply { topMargin = d(Dimen.md) })
             }
         }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = d(12) })
+        ).apply { bottomMargin = d(Dimen.md) })
 
         // 5. Clipboard Sync & History
-        container.addView(UiKit.surfaceCard(activity, theme, radiusDp = 16) {
+        container.addView(UiKit.surfaceCard(activity, theme) {
             addView(UiKit.sectionHeader(
                 activity, theme,
                 "Clipboard sync & history",
@@ -391,11 +402,11 @@ class DevicesScreen(
             })
             val row = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
-                setPadding(0, d(6), 0, 0)
+                setPadding(0, d(Dimen.sm), 0, 0)
             }
             row.addView(UiKit.tonalButton(activity, theme, "Share clipboard") {
                 cb.openClipboardReviewModal()
-            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = d(8) })
+            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = d(Dimen.sm) })
 
             val entries = engine.store.listClipboard()
             row.addView(UiKit.secondaryButton(
@@ -413,28 +424,28 @@ class DevicesScreen(
                     cb.requestReRender()
                 }, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = d(8) })
+                ).apply { topMargin = d(Dimen.sm) })
                 for (e in entries.take(15)) {
                     val card = LinearLayout(activity).apply {
                         orientation = LinearLayout.VERTICAL
-                        background = UiDraw.card(activity, theme.bg, theme.border, 10)
-                        setPadding(d(10), d(8), d(10), d(8))
+                        background = UiDraw.card(activity, theme.surface, theme.outlineVariant, Dimen.bubble)
+                        setPadding(d(Dimen.md), d(Dimen.sm), d(Dimen.md), d(Dimen.sm))
                     }
                     card.addView(TextView(activity).apply {
                         text = e.text
-                        textSize = 13f
-                        setTextColor(theme.textPrimary)
+                        role(Type.BodyMd)
+                        setTextColor(theme.onSurface)
                         maxLines = 3
                         ellipsize = TextUtils.TruncateAt.END
                     })
                     val dirText = if (e.direction == "sent") "To $peerName" else "From $peerName"
                     card.addView(TextView(activity).apply {
                         text = "$dirText · ${e.createdAt}"
-                        textSize = 11f
-                        setTextColor(theme.textMuted)
-                        setPadding(0, d(2), 0, d(6))
+                        role(Type.BodySm)
+                        setTextColor(theme.onSurfaceVariant)
+                        setPadding(0, d(Dimen.xs), 0, d(Dimen.sm))
                     })
-                    val btns = UiFlowLayout(activity, d(6), d(6))
+                    val btns = UiFlowLayout(activity, d(Dimen.sm), d(Dimen.sm))
                     if (e.filePath != null) {
                         btns.addView(UiKit.compactChip(activity, theme, "Open") { cb.openLocalFile(e.filePath, e.text) })
                         btns.addView(UiKit.compactChip(activity, theme, "Copy") {
@@ -464,24 +475,24 @@ class DevicesScreen(
                     card.addView(btns)
                     addView(card, LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { topMargin = d(8) })
+                    ).apply { topMargin = d(Dimen.sm) })
                 }
             }
         })
     }
 
-    private fun showNotifFiltersDialog(theme: MeldTheme) {
+    private fun showNotifFiltersDialog(theme: ColorScheme) {
         val d = { v: Int -> UiDraw.dp(activity, v) }
         val box = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(d(14), d(8), d(14), d(8))
+            setPadding(d(Dimen.lg), d(Dimen.sm), d(Dimen.lg), d(Dimen.sm))
         }
         var pkgs = engine.getBlockedNotifPackages()
         box.addView(TextView(activity).apply {
             text = "Blocked notification packages (comma-separated). OTPs and sensitive passcodes are always filtered."
-            textSize = 12f
-            setTextColor(theme.textMuted)
-            setPadding(0, 0, 0, d(8))
+            role(Type.BodySm)
+            setTextColor(theme.onSurfaceVariant)
+            setPadding(0, 0, 0, d(Dimen.sm))
         })
         box.addView(UiKit.inputField(activity, theme, "e.g. com.example.auth", pkgs, bg = theme.surface) {
             pkgs = it
@@ -490,7 +501,7 @@ class DevicesScreen(
             runCatching { activity.startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")) }
         }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = d(10) })
+        ).apply { topMargin = d(Dimen.md) })
 
         UiDraw.themedAlertBuilder(activity, theme)
             .setTitle("Notification privacy")

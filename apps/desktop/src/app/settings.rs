@@ -1,56 +1,225 @@
 use super::*;
 
 impl MeldHopApp {
+    fn appearance_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let p = self.palette;
+        let before = self.appearance.clone();
+        components::section_heading(ui, &p, "Appearance", None);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Mode").role(Type::LabelLg));
+            for mode in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark] {
+                if components::filter_pill(ui, &p, self.appearance.mode == mode, mode.label())
+                    .clicked()
+                {
+                    self.appearance.mode = mode;
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Accent").role(Type::LabelLg));
+            for (accent, name) in PRESETS {
+                let selected = accent == self.appearance.accent;
+                let (rect, response) =
+                    ui.allocate_exact_size(Vec2::splat(SECTION), egui::Sense::click());
+                let swatch = accent.palette(false);
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, name)
+                });
+                ui.painter().circle_filled(
+                    rect.center(),
+                    if response.hovered() { LG } else { MD },
+                    swatch.primary_container,
+                );
+                if selected {
+                    paint_icon(
+                        ui.painter(),
+                        rect.shrink(XS),
+                        IconKind::Check,
+                        swatch.on_primary_container,
+                    );
+                }
+                if response.has_focus() {
+                    ui.painter()
+                        .circle_stroke(rect.center(), LG, Stroke::new(FOCUS, p.primary));
+                }
+                if response
+                    .on_hover_text(name)
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    self.appearance.accent = accent;
+                    self.show_custom = false;
+                    self.theme_error.clear();
+                }
+            }
+            let custom = matches!(self.appearance.accent, Accent::Custom(_));
+            if components::filter_pill(ui, &p, custom || self.show_custom, "Custom").clicked() {
+                self.show_custom = !self.show_custom;
+                self.theme_error.clear();
+                if let Accent::Custom(value) = self.appearance.accent {
+                    self.custom_hex = format!("#{value:06X}");
+                }
+            }
+            let name = match self.appearance.accent {
+                Accent::Custom(v) => format!("#{v:06X}"),
+                preset => format!("{preset:?}"),
+            };
+            ui.label(
+                RichText::new(name)
+                    .role(Type::LabelMd)
+                    .color(p.on_surface_variant),
+            );
+        });
+        if self.show_custom {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.custom_hex)
+                        .hint_text("#8054DB")
+                        .desired_width(HEX_WIDTH),
+                );
+                if components::primary_button(ui, &p, true, "Apply").clicked() {
+                    match Accent::parse(&self.custom_hex) {
+                        Ok(accent) => {
+                            self.appearance.accent = accent;
+                            self.theme_error.clear();
+                        }
+                        Err(msg) => self.theme_error = msg.into(),
+                    }
+                }
+                ui.label(
+                    RichText::new("Lightness adjusts for text and button contrast.")
+                        .role(Type::BodySm)
+                        .color(p.on_surface_variant),
+                );
+            });
+        }
+        if components::secondary_button(
+            ui,
+            &p,
+            &format!(
+                "Saved themes  ·  {} / {MAX_THEMES}",
+                self.appearance.saved.len()
+            ),
+        )
+        .clicked()
+        {
+            self.show_themes = !self.show_themes;
+            self.theme_error.clear();
+        }
+        let visible = ctx.animate_bool_with_time_and_easing(
+            ui.id().with("saved_themes"),
+            self.show_themes,
+            if self.show_themes { ENTER } else { EXIT },
+            egui::emath::easing::quadratic_out,
+        );
+        if visible > 0. {
+            ui.scope(|ui| {
+                ui.set_opacity(visible);
+                if !self.show_themes {
+                    ui.disable();
+                }
+                if components::filter_pill(
+                    ui,
+                    &p,
+                    self.appearance.mode == ThemeMode::System
+                        && self.appearance.accent == Accent::Cobalt,
+                    "Default · System · Cobalt",
+                )
+                .clicked()
+                {
+                    self.appearance.mode = ThemeMode::System;
+                    self.appearance.accent = Accent::Cobalt;
+                    self.show_custom = false;
+                }
+                for (i, t) in before.saved.iter().enumerate() {
+                    ui.horizontal_wrapped(|ui| {
+                        if components::filter_pill(
+                            ui,
+                            &p,
+                            t.mode == self.appearance.mode && t.accent == self.appearance.accent,
+                            &t.name,
+                        )
+                        .clicked()
+                        {
+                            self.appearance.mode = t.mode;
+                            self.appearance.accent = t.accent;
+                            self.show_custom = false;
+                        }
+                        if components::secondary_button(ui, &p, "Rename").clicked() {
+                            self.renaming = Some(i);
+                            self.theme_name.clone_from(&t.name);
+                        }
+                        if components::danger_button(ui, &p, "Delete").clicked() {
+                            self.appearance.saved.remove(i);
+                            self.renaming = None;
+                            self.theme_name.clear();
+                        }
+                    });
+                }
+                if self.renaming.is_some() || self.appearance.saved.len() < MAX_THEMES {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.theme_name)
+                                .hint_text("Theme name")
+                                .char_limit(32),
+                        );
+                        let label = if self.renaming.is_some() {
+                            "Save name"
+                        } else {
+                            "Save current theme"
+                        };
+                        if components::primary_button(ui, &p, true, label).clicked() {
+                            match self.appearance.set_name(&self.theme_name, self.renaming) {
+                                Ok(()) => {
+                                    self.theme_name.clear();
+                                    self.renaming = None;
+                                    self.theme_error.clear();
+                                }
+                                Err(e) => self.theme_error = e.into(),
+                            }
+                        }
+                        if self.renaming.is_some()
+                            && components::secondary_button(ui, &p, "Cancel").clicked()
+                        {
+                            self.renaming = None;
+                            self.theme_name.clear();
+                            self.theme_error.clear();
+                        }
+                    });
+                }
+            });
+        }
+        if self.appearance != before {
+            self.theme_error.clear();
+            self.apply_theme(ctx, self.appearance.mode);
+        }
+        if !self.theme_error.is_empty() {
+            ui.label(
+                RichText::new(&self.theme_error)
+                    .color(p.error)
+                    .role(Type::BodySm),
+            );
+        }
+    }
+
     pub(super) fn render_settings(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let p = self.palette;
 
-        components::header_bar_frame(&p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.set_min_height(34.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Settings")
-                        .size(16.0)
-                        .color(p.text_primary)
-                        .family(semibold())
-                        .strong(),
-                );
-            });
-        });
-        components::draw_bottom_border(ui, &p);
-
-        egui::Frame::new()
-            .fill(p.bg)
-            .inner_margin(Margin::same(24))
+        components::stream(ui, |ui| {
+            egui::Frame::new()
+            .fill(p.surface)
+            .inner_margin(Margin::same(XL as i8))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("settings_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        // Appearance
-                        components::surface_card(&p).show(ui, |ui| {
+                        ui.label(RichText::new("Settings").role(Type::HeadlineLg));
+                        components::surface_card(&p).show(ui,|ui|{
                             ui.set_width(ui.available_width());
-                            components::section_heading(
-                                ui,
-                                &p,
-                                "Appearance",
-                                Some("Choose Light, Dark, or Follow Windows system theme."),
-                            );
-                            ui.add_space(10.0);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                for mode in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark] {
-                                    let active = self.theme_mode == mode;
-                                    if components::filter_pill(ui, &p, active, mode.label()).clicked()
-                                    {
-                                        self.apply_theme(ctx, mode);
-                                    }
-                                }
-                            });
+                            self.appearance_section(ui,ctx);
                         });
-
-                        ui.add_space(12.0);
-
+                        ui.add_space(SM);
                         // Windows Startup & System Tray
                         components::surface_card(&p).show(ui, |ui| {
                             ui.set_width(ui.available_width());
@@ -60,7 +229,7 @@ impl MeldHopApp {
                                 "Windows integration",
                                 Some("Background listener, system tray, and sign-in startup behavior."),
                             );
-                            ui.add_space(10.0);
+                            ui.add_space(MD);
                             if components::toggle_switch(
                                 ui,
                                 &p,
@@ -73,7 +242,7 @@ impl MeldHopApp {
                                 self.start_with_windows = crate::system::is_startup_enabled();
                                 self.error_banner = e.to_string();
                             }
-                            ui.add_space(6.0);
+                            ui.add_space(SM);
                             if components::toggle_switch(
                                 ui,
                                 &p,
@@ -89,7 +258,7 @@ impl MeldHopApp {
                             }
                         });
 
-                        ui.add_space(12.0);
+                        ui.add_space(MD);
 
                         // Clipboard preferences
                         components::surface_card(&p).show(ui, |ui| {
@@ -100,7 +269,7 @@ impl MeldHopApp {
                                 "Clipboard",
                                 Some("Automatic sharing is off by default; OTPs and sensitive tokens are always excluded."),
                             );
-                            ui.add_space(10.0);
+                            ui.add_space(MD);
                             if components::toggle_switch(
                                 ui,
                                 &p,
@@ -123,7 +292,7 @@ impl MeldHopApp {
                             }
                         });
 
-                        ui.add_space(12.0);
+                        ui.add_space(MD);
 
                         // Storage & Portable status
                         components::surface_card(&p).show(ui, |ui| {
@@ -134,7 +303,7 @@ impl MeldHopApp {
                                 "Storage & workspace",
                                 None,
                             );
-                            ui.add_space(8.0);
+                            ui.add_space(SM);
                             let exe_portable = std::env::current_exe()
                                 .ok()
                                 .and_then(|e| e.parent().map(|dir| dir.join("portable.txt").is_file()))
@@ -148,63 +317,70 @@ impl MeldHopApp {
                                         "Installed (%LOCALAPPDATA%\\MeldHop)"
                                     }
                                 ))
-                                .size(12.5)
-                                .color(p.text_primary),
+                                .role(Type::BodySm)
+                                .color(p.on_surface),
                             );
                             ui.label(
                                 RichText::new(format!("Active profile folder: {}", self.root.display()))
-                                    .size(12.0)
-                                    .color(p.text_secondary),
+                                    .role(Type::BodySm)
+                                    .color(p.on_surface_variant),
                             );
                         });
 
-                        ui.add_space(12.0);
+                        ui.add_space(MD);
 
                         // About & Future transports
                         components::surface_card(&p).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 let (mr, _) = ui.allocate_exact_size(
-                                    egui::vec2(34.0, 34.0),
+                                    egui::vec2(SECTION, SECTION),
                                     egui::Sense::hover(),
                                 );
                                 theme::paint_brand_mark(ui.painter(), mr);
-                                ui.add_space(6.0);
+                                ui.add_space(SM);
                                 ui.vertical(|ui| {
                                     ui.label(
                                         RichText::new(format!(
                                             "MeldHop v{}",
                                             env!("CARGO_PKG_VERSION")
                                         ))
-                                        .size(14.5)
-                                        .color(p.text_primary)
-                                        .family(semibold())
-                                        .strong(),
+                                        .role(Type::TitleMd)
+                                        .color(p.on_surface),
                                     );
                                     ui.label(
                                         RichText::new("Your devices. One workspace. Private offline-first QUIC + mTLS 1.3.")
-                                            .size(12.0)
-                                            .color(p.text_secondary),
+                                            .role(Type::BodySm)
+                                            .color(p.on_surface_variant),
                                     );
                                 });
                             });
-                            ui.add_space(10.0);
+                            ui.add_space(MD);
+                            ui.collapsing("Font licenses", |ui| {
+                                for notice in [
+                                    include_str!("../../../../assets/fonts/geist-OFL.txt"),
+                                    include_str!("../../../../assets/fonts/space-grotesk-OFL.txt"),
+                                    include_str!("../../../../assets/fonts/space-mono-OFL.txt"),
+                                ] {
+                                    ui.label(RichText::new(notice).role(Type::BodySm));
+                                }
+                            });
                             ui.label(
-                                RichText::new("Modular future transport extension points (not active):")
-                                    .size(12.0)
-                                    .color(p.text_primary)
-                                    .family(semibold()),
+                                RichText::new("Planned connections")
+                                    .role(Type::LabelMd)
+                                    .color(p.on_surface),
                             );
                             for desc in meldhop_transfer::transports::registered_future_transports()
                             {
                                 ui.label(
                                     RichText::new(format!("• {} — {}", desc.name, desc.note))
-                                        .size(11.5)
-                                        .color(p.text_secondary),
+                                        .role(Type::BodySm)
+                                        .color(p.on_surface_variant),
                                 );
                             }
                         });
                     });
             });
+        });
     }
 }

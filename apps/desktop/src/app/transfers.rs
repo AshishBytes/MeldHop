@@ -700,8 +700,7 @@ impl MeldHopApp {
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
                 let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-                ui.painter()
-                    .rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(120));
+                ui.painter().rect_filled(rect, CornerRadius::ZERO, SCRIM);
                 if resp.clicked() {
                     close = true;
                 }
@@ -717,20 +716,17 @@ impl MeldHopApp {
             .frame(
                 egui::Frame::new()
                     .fill(p.surface)
-                    .stroke(Stroke::new(1.0_f32, p.border))
-                    .corner_radius(CornerRadius::same(16))
-                    .inner_margin(Margin::same(18)),
+                    .corner_radius(CornerRadius::same(R_LG))
+                    .inner_margin(Margin::same(LG as i8)),
             )
             .show(ctx, |ui| {
-                ui.set_width(420.0);
+                ui.set_width(SHEET);
                 ui.label(
                     RichText::new("Send clipboard")
-                        .size(16.0)
-                        .color(p.text_primary)
-                        .family(semibold())
-                        .strong(),
+                        .role(Type::TitleMd)
+                        .color(p.on_surface),
                 );
-                ui.add_space(4.0);
+                ui.add_space(XS);
                 let subtitle = match &draft {
                     ClipboardModalDraft::Text(_) => format!(
                         "Review current clipboard text before sending to {}.",
@@ -741,26 +737,29 @@ impl MeldHopApp {
                         self.peer_label()
                     ),
                 };
-                ui.label(RichText::new(subtitle).size(12.0).color(p.text_secondary));
-                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(subtitle)
+                        .role(Type::BodySm)
+                        .color(p.on_surface_variant),
+                );
+                ui.add_space(MD);
                 egui::Frame::new()
-                    .fill(p.bg)
-                    .stroke(Stroke::new(1.0_f32, p.border_strong))
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(Margin::same(10))
+                    .fill(p.surface)
+                    .corner_radius(CornerRadius::same(R_CARD))
+                    .inner_margin(Margin::same(MD as i8))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         match &draft {
                             ClipboardModalDraft::Text(preview_text) => {
                                 egui::ScrollArea::vertical()
                                     .id_salt("clip_modal_scroll")
-                                    .max_height(160.0)
+                                    .max_height(SHORT_INPUT)
                                     .show(ui, |ui| {
                                         ui.add(
                                             egui::Label::new(
                                                 RichText::new(preview_text)
-                                                    .size(12.5)
-                                                    .color(p.text_primary),
+                                                    .role(Type::BodySm)
+                                                    .color(p.on_surface),
                                             )
                                             .wrap(),
                                         );
@@ -778,13 +777,13 @@ impl MeldHopApp {
                                         "{name} ({width}x{height} PNG · {})",
                                         format_bytes(*size)
                                     ))
-                                    .size(12.5)
-                                    .color(p.text_primary),
+                                    .role(Type::BodySm)
+                                    .color(p.on_surface),
                                 );
                             }
                         }
                     });
-                ui.add_space(12.0);
+                ui.add_space(MD);
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if components::primary_button(ui, &p, self.peer.is_some(), "Send").clicked()
@@ -835,8 +834,7 @@ impl MeldHopApp {
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
                 let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-                ui.painter()
-                    .rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(130));
+                ui.painter().rect_filled(rect, CornerRadius::ZERO, SCRIM);
                 if resp.clicked() {
                     close = true;
                 }
@@ -861,25 +859,26 @@ impl MeldHopApp {
             .frame(
                 egui::Frame::new()
                     .fill(p.surface)
-                    .stroke(Stroke::new(1.0_f32, p.border))
-                    .corner_radius(CornerRadius::same(14))
-                    .inner_margin(Margin::same(16)),
+                    .corner_radius(CornerRadius::same(R_LG))
+                    .inner_margin(Margin::same(LG as i8)),
             )
             .show(ctx, |ui| {
-                let max_w = (screen.width() * 0.78).clamp(320.0, 760.0);
-                let max_h = (screen.height() * 0.62).clamp(200.0, 520.0);
+                let max_w = (screen.width() * 0.78).clamp(QR_SIDE, STREAM);
+                let max_h = (screen.height() * 0.62).clamp(PREVIEW_MIN, DIALOG);
                 ui.set_max_width(max_w);
 
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.label(
                             RichText::new(&title)
-                                .size(15.0)
-                                .color(p.text_primary)
-                                .family(semibold())
-                                .strong(),
+                                .role(Type::TitleMd)
+                                .color(p.on_surface),
                         );
-                        ui.label(RichText::new(&meta).size(11.5).color(p.text_secondary));
+                        ui.label(
+                            RichText::new(&meta)
+                                .role(Type::BodySm)
+                                .color(p.on_surface_variant),
+                        );
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if components::secondary_button(ui, &p, "Close").clicked() {
@@ -888,7 +887,7 @@ impl MeldHopApp {
                     });
                 });
 
-                ui.add_space(10.0);
+                ui.add_space(MD);
 
                 if let Some((tex_id, orig)) = tex_info {
                     let scale = (max_w / orig.x.max(1.0))
@@ -898,20 +897,20 @@ impl MeldHopApp {
                     ui.centered_and_justified(|ui| {
                         ui.add(
                             egui::Image::new((tex_id, display_size))
-                                .corner_radius(CornerRadius::same(8)),
+                                .corner_radius(CornerRadius::same(R_CHIP)),
                         );
                     });
                 } else {
                     ui.label(
                         RichText::new("Preview unavailable for this file.")
-                            .size(13.0)
-                            .color(p.text_secondary),
+                            .role(Type::BodyMd)
+                            .color(p.on_surface_variant),
                     );
                 }
 
-                ui.add_space(12.0);
+                ui.add_space(MD);
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.spacing_mut().item_spacing.x = SM;
                     if path.exists() {
                         if components::primary_button(ui, &p, true, "Open").clicked()
                             && let Err(e) = storage::open_local_file(&path)
@@ -926,8 +925,8 @@ impl MeldHopApp {
                     } else {
                         ui.label(
                             RichText::new("File moved or removed from local storage.")
-                                .size(12.0)
-                                .color(p.text_secondary),
+                                .role(Type::BodySm)
+                                .color(p.on_surface_variant),
                         );
                     }
                 });

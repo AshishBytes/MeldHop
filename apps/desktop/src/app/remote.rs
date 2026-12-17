@@ -7,21 +7,18 @@ impl MeldHopApp {
         let peer_name = self.peer_label().to_string();
 
         components::header_bar_frame(&p).show(ui, |ui| {
-            ui.set_min_height(34.0);
+            ui.set_min_height(SECTION);
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Remote")
-                        .size(16.0)
-                        .color(p.text_primary)
-                        .family(semibold())
-                        .strong(),
+                        .role(Type::HeadlineLg)
+                        .color(p.on_surface),
                 );
                 let badge = self.status_badge();
                 components::pill_badge(
                     ui,
                     &badge.text,
                     badge.bg,
-                    badge.border,
                     badge.text_color,
                     Some(badge.dot),
                 );
@@ -67,15 +64,14 @@ impl MeldHopApp {
                 });
             });
         });
-        components::draw_bottom_border(ui, &p);
 
         egui::Frame::new()
-            .fill(p.bg)
-            .inner_margin(Margin::same(20))
+            .fill(p.surface)
+            .inner_margin(Margin::same(XL as i8))
             .show(ui, |ui| {
                 if !self.error_banner.is_empty() {
                     self.render_error_banner(ui);
-                    ui.add_space(10.0);
+                    ui.add_space(MD);
                 }
 
                 egui::ScrollArea::vertical()
@@ -91,7 +87,7 @@ impl MeldHopApp {
                                     "No device paired",
                                     Some("Pair your Android device under Devices to use Remote control, media controls, and screen preview."),
                                 );
-                                ui.add_space(10.0);
+                                ui.add_space(MD);
                                 if components::primary_button(ui, &p, true, "+ Add device").clicked() {
                                     self.tab = NavTab::Devices;
                                     self.adding_device = true;
@@ -103,16 +99,16 @@ impl MeldHopApp {
 
                         if !online {
                             egui::Frame::new()
-                                .fill(p.warning_bg)
-                                .stroke(Stroke::new(1.0_f32, p.warning_border))
-                                .corner_radius(CornerRadius::same(10))
-                                .inner_margin(Margin::symmetric(14, 10))
+                                .fill(p.on_warning)
+
+                                .corner_radius(CornerRadius::same(R_CARD))
+                                .inner_margin(Margin::symmetric(LG as i8, MD as i8))
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     ui.horizontal(|ui| {
                                         ui.label(
                                             RichText::new(format!("{peer_name} is offline. Remote controls require an active local connection."))
-                                                .size(12.5)
+                                                .role(Type::BodySm)
                                                 .color(p.warning),
                                         );
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -127,7 +123,7 @@ impl MeldHopApp {
                                         });
                                     });
                                 });
-                            ui.add_space(12.0);
+                            ui.add_space(MD);
                         }
 
                         let caps = self.peer_features.as_ref();
@@ -142,8 +138,8 @@ impl MeldHopApp {
                                 components::surface_card(&p).show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     let head_w = (ui.available_width()
-                                        - if sid_opt.is_some() { 84.0 } else { 0.0 })
-                                    .max(120.0);
+                                        - if sid_opt.is_some() { ROW * 2. + XS } else { 0.0 })
+                                    .max(INPUT_MIN);
                                     ui.horizontal(|ui| {
                                         ui.allocate_ui_with_layout(
                                             egui::vec2(head_w, 0.0),
@@ -176,7 +172,7 @@ impl MeldHopApp {
                                             },
                                         );
                                     });
-                                    ui.add_space(10.0);
+                                    ui.add_space(MD);
 
                                     if let Some(tex) = &self.remote_screen_tex {
                                         let sized =
@@ -184,21 +180,21 @@ impl MeldHopApp {
                                         ui.centered_and_justified(|ui| {
                                             ui.add(
                                                 egui::Image::new(sized)
-                                                    .max_size(egui::vec2(300.0, 380.0))
+                                                    .max_size(REMOTE_PREVIEW)
                                                     .maintain_aspect_ratio(true)
-                                                    .corner_radius(CornerRadius::same(10)),
+                                                    .corner_radius(CornerRadius::same(R_CARD)),
                                             );
                                         });
                                     } else {
                                         let (pad_rect, pad_resp) = ui.allocate_exact_size(
-                                            egui::vec2(ui.available_width(), 190.0),
+                                            egui::vec2(ui.available_width(), TOUCHPAD),
                                             egui::Sense::click_and_drag(),
                                         );
                                         ui.painter().rect(
                                             pad_rect,
-                                            CornerRadius::same(12),
-                                            p.elevated,
-                                            Stroke::new(1.0_f32, p.border_strong),
+                                            CornerRadius::same(R_CARD),
+                                            p.surface_container_high,
+                                            Stroke::NONE,
                                             egui::StrokeKind::Inside,
                                         );
                                         let pad_title = if sid_opt.is_some() {
@@ -210,8 +206,8 @@ impl MeldHopApp {
                                             pad_rect.center(),
                                             egui::Align2::CENTER_CENTER,
                                             pad_title,
-                                            egui::FontId::proportional(12.5),
-                                            p.text_secondary,
+                                            Type::BodySm.font(),
+                                            p.on_surface_variant,
                                         );
                                         if let Some(sid) = sid_opt.as_deref()
                                             && pad_resp.drag_stopped()
@@ -233,7 +229,7 @@ impl MeldHopApp {
                                         }
                                     }
 
-                                    ui.add_space(10.0);
+                                    ui.add_space(MD);
                                     ui.horizontal_wrapped(|ui| {
                                         let sess_ok = sid_opt.is_some();
                                         for (lbl, cmd) in [
@@ -259,11 +255,11 @@ impl MeldHopApp {
                                             }
                                         }
                                     });
-                                    ui.add_space(6.0);
+                                    ui.add_space(SM);
                                     ui.label(
                                         RichText::new("Platform scope: Android restricts background capture and cross-app touch without Accessibility/MediaProjection.")
-                                            .size(11.0)
-                                            .color(p.text_muted),
+                                            .role(Type::BodySm)
+                                            .color(p.on_surface_variant),
                                     );
                                 });
                             });
@@ -279,7 +275,7 @@ impl MeldHopApp {
                                         "Media, volume & device",
                                         Some("Actions require phone confirmation unless authorized."),
                                     );
-                                    ui.add_space(8.0);
+                                    ui.add_space(SM);
                                     let rows = [
                                         [
                                             ("Previous", meldhop_protocol::Action::Previous, media_ok),
@@ -296,7 +292,7 @@ impl MeldHopApp {
                                     ];
                                     for (idx, row_actions) in rows.iter().enumerate() {
                                         ui.horizontal_wrapped(|ui| {
-                                            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                                            ui.spacing_mut().item_spacing = Vec2::splat(SM);
                                             for (name, action, allowed) in row_actions {
                                                 if components::primary_button(ui, &p, *allowed, name)
                                                     .clicked()
@@ -314,20 +310,20 @@ impl MeldHopApp {
                                             }
                                         });
                                         if idx == 0 {
-                                            ui.add_space(6.0);
+                                            ui.add_space(SM);
                                         }
                                     }
                                     if !self.device_response.is_empty() {
-                                        ui.add_space(6.0);
+                                        ui.add_space(SM);
                                         ui.label(
                                             RichText::new(&self.device_response)
-                                                .size(12.0)
-                                                .color(p.accent_text),
+                                                .role(Type::BodySm)
+                                                .color(p.primary),
                                         );
                                     }
                                 });
 
-                                ui.add_space(10.0);
+                                ui.add_space(MD);
 
                                 // Remote Keyboard & App Launcher
                                 components::surface_card(&p).show(ui, |ui| {
@@ -338,13 +334,13 @@ impl MeldHopApp {
                                         "Keyboard & app launcher",
                                         Some("Send text into active phone field or launch supported apps."),
                                     );
-                                    ui.add_space(8.0);
+                                    ui.add_space(SM);
                                     let sess_active = sid_opt.is_some();
                                     ui.horizontal(|ui| {
                                         ui.add(
                                             egui::TextEdit::singleline(&mut self.remote_text_input)
                                                 .hint_text("Type text for phone…")
-                                                .desired_width((ui.available_width() - 108.0).max(120.0)),
+                                                .desired_width((ui.available_width() - (ROW * 2. + SECTION)).max(INPUT_MIN)),
                                         );
                                         if components::primary_button(
                                             ui,
@@ -366,7 +362,7 @@ impl MeldHopApp {
                                             );
                                         }
                                     });
-                                    ui.add_space(8.0);
+                                    ui.add_space(SM);
                                     ui.horizontal_wrapped(|ui| {
                                         for (label, app_id) in [
                                             ("Browser", "browser"),
@@ -393,7 +389,7 @@ impl MeldHopApp {
                                     });
                                 });
 
-                                ui.add_space(10.0);
+                                ui.add_space(MD);
 
                                 // Incoming Windows Host Policy
                                 components::surface_card(&p).show(ui, |ui| {
@@ -404,7 +400,7 @@ impl MeldHopApp {
                                         "Incoming PC control (Android -> Windows)",
                                         Some("Phone touchpad, keyboard, presentation, shortcuts, and confirmed Lock/Sleep/Restart."),
                                     );
-                                    ui.add_space(8.0);
+                                    ui.add_space(SM);
                                     let mut allow = self.peer_permissions.allow_remote_control;
                                     if components::toggle_switch(
                                         ui,

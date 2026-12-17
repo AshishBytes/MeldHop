@@ -1,8 +1,6 @@
 package dev.nexrelay.sender
 
 import android.app.Activity
-import android.graphics.Color
-import android.graphics.Typeface
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
@@ -10,6 +8,7 @@ import android.view.View
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.ImageView
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -19,6 +18,8 @@ class ComposerBar(
     private val onDraftChanged: (String) -> Unit,
     private val onClearStaged: () -> Unit,
     private val onOpenAttachmentMenu: () -> Unit,
+    private val onPickFiles: () -> Unit,
+    private val onOpenDownloads: () -> Unit,
     private val onOpenClipboardModal: () -> Unit,
     private val onSendNote: (String) -> Unit
 ) {
@@ -30,24 +31,22 @@ class ComposerBar(
     private lateinit var attachBtn: ImageButton
     lateinit var editText: EditText
         private set
-    private lateinit var clipboardBtn: ImageButton
     private lateinit var sendBtn: ImageButton
-    private var currentTheme: MeldTheme = MeldTheme.light()
+    private lateinit var currentTheme: ColorScheme
 
-    fun build(theme: MeldTheme, initialDraft: String): LinearLayout {
+    fun build(theme: ColorScheme, initialDraft: String): LinearLayout {
         currentTheme = theme
         val d = { v: Int -> UiDraw.dp(activity, v) }
         rootView = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = UiDraw.topBorder(activity, theme.surface, theme.border)
-            setPadding(d(10), d(6), d(10), d(8))
+            background = UiDraw.topBorder(activity, theme.surface, theme.outlineVariant)
+            setPadding(d(Dimen.page), d(Dimen.sm), d(Dimen.page), d(Dimen.sm))
         }
 
         feedbackView = TextView(activity).apply {
-            textSize = 11.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            role(Type.LabelMd)
             visibility = View.GONE
-            setPadding(d(4), 0, d(4), d(4))
+            setPadding(d(Dimen.xs), 0, d(Dimen.xs), d(Dimen.xs))
         }
         rootView.addView(feedbackView)
 
@@ -55,9 +54,9 @@ class ComposerBar(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
-            setPadding(d(2), 0, d(2), d(6))
+            setPadding(d(Dimen.xs), 0, d(Dimen.xs), d(Dimen.sm))
         }
-        stagedLabel = UiKit.badge(activity, "Shared item ready", theme.primarySoftBg, theme.accent, theme.primarySoftBorder)
+        stagedLabel = UiKit.badge(activity, "Shared item ready", theme.surfaceContainerLow, theme.primary, theme.outlineVariant)
         stagedRow.addView(stagedLabel)
         stagedRow.addView(View(activity), LinearLayout.LayoutParams(0, 0, 1f))
         stagedRow.addView(UiKit.compactChip(activity, theme, "Clear") { onClearStaged() })
@@ -69,20 +68,21 @@ class ComposerBar(
         }
 
         attachBtn = ImageButton(activity).apply {
+            Motion.press(this)
             contentDescription = "Attach files, media, or clipboard"
             scaleType = ImageView.ScaleType.CENTER
-            minimumWidth = d(48)
-            minimumHeight = d(48)
+            minimumWidth = d(Dimen.target)
+            minimumHeight = d(Dimen.target)
             setOnClickListener { onOpenAttachmentMenu() }
         }
         editText = EditText(activity).apply {
-            hint = "Message…"
+            hint = engine.peerName.takeIf { it.isNotBlank() }?.let { "Message $it…" } ?: "Message…"
             setText(initialDraft)
             minLines = 1
             maxLines = 4
-            minimumHeight = d(44)
-            textSize = 14.5f
-            setPadding(d(14), d(9), d(14), d(9))
+            minimumHeight = d(Dimen.target)
+            role(Type.BodyMd)
+            setPadding(d(Dimen.lg), d(Dimen.sm), d(Dimen.lg), d(Dimen.sm))
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
                 override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
@@ -93,18 +93,26 @@ class ComposerBar(
                 }
             })
         }
-        clipboardBtn = ImageButton(activity).apply {
-            contentDescription = "Share clipboard"
-            scaleType = ImageView.ScaleType.CENTER
-            minimumWidth = d(48)
-            minimumHeight = d(48)
-            setOnClickListener { onOpenClipboardModal() }
+        val shortcuts = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        for ((title, action) in listOf(
+            "Files" to onPickFiles, "Clipboard" to onOpenClipboardModal,
+            "Photos" to onPickFiles, "Link" to onOpenDownloads
+        )) {
+            shortcuts.addView(UiKit.compactChip(activity, theme, title, onClick = action),
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                    .apply { marginEnd = d(Dimen.sm) })
         }
+        rootView.addView(HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(shortcuts)
+            setPadding(0, 0, 0, d(Dimen.sm))
+        })
         sendBtn = ImageButton(activity).apply {
+            Motion.press(this)
             contentDescription = "Send message"
             scaleType = ImageView.ScaleType.CENTER
-            minimumWidth = d(48)
-            minimumHeight = d(48)
+            minimumWidth = d(Dimen.target)
+            minimumHeight = d(Dimen.target)
             setOnClickListener {
                 val text = editText.text?.toString()?.trim().orEmpty()
                 if (text.isNotEmpty()) {
@@ -113,29 +121,26 @@ class ComposerBar(
             }
         }
 
-        row.addView(attachBtn, LinearLayout.LayoutParams(d(48), d(48)).apply { rightMargin = d(4) })
+        row.addView(attachBtn, LinearLayout.LayoutParams(d(Dimen.target), d(Dimen.target)).apply { rightMargin = d(Dimen.xs) })
         row.addView(editText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            rightMargin = d(4)
+            rightMargin = d(Dimen.xs)
         })
-        row.addView(clipboardBtn, LinearLayout.LayoutParams(d(48), d(48)).apply { rightMargin = d(4) })
-        row.addView(sendBtn, LinearLayout.LayoutParams(d(48), d(48)))
+        row.addView(sendBtn, LinearLayout.LayoutParams(d(Dimen.target), d(Dimen.target)))
         rootView.addView(row)
 
         applyTheme(theme, initialDraft)
         return rootView
     }
 
-    fun applyTheme(theme: MeldTheme, currentDraft: String) {
+    fun applyTheme(theme: ColorScheme, currentDraft: String) {
         currentTheme = theme
         val d = { v: Int -> UiDraw.dp(activity, v) }
-        rootView.background = UiDraw.topBorder(activity, theme.surface, theme.border)
-        attachBtn.setImageDrawable(VectorIconDrawable(AppIcon.PLUS, theme.textSecondary, d(21)))
-        attachBtn.background = UiDraw.pill(activity, theme.elevated, 24, theme.border)
-        clipboardBtn.setImageDrawable(VectorIconDrawable(AppIcon.CLIPBOARD, theme.textSecondary, d(20)))
-        clipboardBtn.background = UiDraw.pill(activity, Color.TRANSPARENT, 24)
-        editText.setTextColor(theme.textPrimary)
-        editText.setHintTextColor(theme.textMuted)
-        editText.background = UiDraw.card(activity, theme.bg, theme.borderStrong, 22)
+        rootView.background = UiDraw.topBorder(activity, theme.surface, theme.outlineVariant)
+        attachBtn.setImageDrawable(VectorIconDrawable(AppIcon.PLUS, theme.onSurfaceVariant, d(Dimen.icon)))
+        attachBtn.background = UiDraw.pill(activity, theme.surfaceContainer, Dimen.full, theme.outlineVariant)
+        editText.setTextColor(theme.onSurface)
+        editText.setHintTextColor(theme.onSurfaceVariant)
+        editText.background = UiDraw.field(activity, theme, theme.surfaceContainerLow, Dimen.full)
         updateSendStyle(currentDraft)
     }
 
@@ -144,20 +149,20 @@ class ComposerBar(
         val enabled = draft.trim().isNotEmpty()
         sendBtn.background = UiDraw.pill(
             activity,
-            if (enabled) currentTheme.primary else currentTheme.disabledBg,
-            24
+            if (enabled) currentTheme.primaryContainer else currentTheme.surfaceContainerHighest,
+            Dimen.full
         )
         sendBtn.setImageDrawable(
             VectorIconDrawable(
                 AppIcon.SEND,
-                if (enabled) Color.WHITE else currentTheme.textMuted,
-                d(20)
+                if (enabled) currentTheme.onPrimaryContainer else currentTheme.onSurfaceVariant,
+                d(Dimen.icon)
             )
         )
     }
 
     fun updateStatus(
-        theme: MeldTheme,
+        theme: ColorScheme,
         visible: Boolean,
         hasStagedShare: Boolean,
         awaitingNoteConfirm: Boolean,
@@ -168,12 +173,12 @@ class ComposerBar(
         when {
             awaitingNoteConfirm -> {
                 feedbackView.text = "Waiting for receiver confirmation…"
-                feedbackView.setTextColor(theme.accent)
+                feedbackView.setTextColor(theme.primary)
                 feedbackView.visibility = View.VISIBLE
             }
             System.currentTimeMillis() < clipboardSubmittedUntilMs -> {
                 feedbackView.text = "Clipboard submitted"
-                feedbackView.setTextColor(theme.success)
+                feedbackView.setTextColor(theme.primary)
                 feedbackView.visibility = View.VISIBLE
             }
             else -> feedbackView.visibility = View.GONE
@@ -187,7 +192,7 @@ class ComposerBar(
     }
 
     fun showAttachmentSheet(
-        theme: MeldTheme,
+        theme: ColorScheme,
         onPickFiles: () -> Unit,
         onSendClipboard: () -> Unit,
         onPasteToDraft: (String) -> Unit,

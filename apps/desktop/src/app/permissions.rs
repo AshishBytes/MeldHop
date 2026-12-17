@@ -11,7 +11,7 @@ impl MeldHopApp {
                 &format!("Permissions for {}", peer.name),
                 Some("Granular access scoped only to this device certificate."),
             );
-            ui.add_space(10.0);
+            ui.add_space(MD);
             let mut dirty = false;
 
             if components::toggle_switch(
@@ -26,7 +26,7 @@ impl MeldHopApp {
                 }
                 dirty = true;
             }
-            ui.add_space(6.0);
+            ui.add_space(SM);
 
             ui.add_enabled_ui(self.peer_permissions.allow_browse, |ui| {
                 if components::toggle_switch(
@@ -39,7 +39,7 @@ impl MeldHopApp {
                     dirty = true;
                 }
             });
-            ui.add_space(6.0);
+            ui.add_space(SM);
 
             if components::toggle_switch(
                 ui,
@@ -50,7 +50,7 @@ impl MeldHopApp {
             ) {
                 dirty = true;
             }
-            ui.add_space(6.0);
+            ui.add_space(SM);
 
             if components::toggle_switch(
                 ui,
@@ -65,16 +65,13 @@ impl MeldHopApp {
                 dirty = true;
             }
 
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(8.0);
+            ui.add_space(XL);
             ui.label(
                 RichText::new("Phone integration categories")
-                    .size(12.5)
-                    .color(p.text_primary)
-                    .family(semibold()),
+                    .role(Type::LabelMd)
+                    .color(p.on_surface),
             );
-            ui.add_space(6.0);
+            ui.add_space(SM);
 
             dirty |= components::toggle_switch(
                 ui,
@@ -83,7 +80,7 @@ impl MeldHopApp {
                 "Battery, network & storage status",
                 None,
             );
-            ui.add_space(4.0);
+            ui.add_space(XS);
             dirty |= components::toggle_switch(
                 ui,
                 &p,
@@ -91,7 +88,7 @@ impl MeldHopApp {
                 "Masked notifications & Do Not Disturb",
                 Some("OTPs are always blocked from previews, logs, and storage."),
             );
-            ui.add_space(4.0);
+            ui.add_space(XS);
             dirty |= components::toggle_switch(
                 ui,
                 &p,
@@ -99,7 +96,7 @@ impl MeldHopApp {
                 "Contacts directory",
                 None,
             );
-            ui.add_space(4.0);
+            ui.add_space(XS);
             dirty |= components::toggle_switch(
                 ui,
                 &p,

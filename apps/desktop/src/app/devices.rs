@@ -6,20 +6,21 @@ impl MeldHopApp {
         let online = self.is_peer_online();
 
         components::header_bar_frame(&p).show(ui, |ui| {
-            ui.set_min_height(34.0);
+            ui.set_min_height(SECTION);
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Devices")
-                        .size(16.0)
-                        .color(p.text_primary)
-                        .family(semibold())
-                        .strong(),
+                        .role(Type::HeadlineLg)
+                        .color(p.on_surface),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if components::secondary_button(ui, &p, "Remote control").clicked() {
+                        self.tab = NavTab::Remote;
+                    }
                     let label = if self.adding_device {
-                        "Close Add device"
+                        "Back to devices"
                     } else {
-                        "+ Add device"
+                        "Add device"
                     };
                     if components::primary_button(ui, &p, true, label).clicked() {
                         self.adding_device = !self.adding_device;
@@ -32,15 +33,14 @@ impl MeldHopApp {
                 });
             });
         });
-        components::draw_bottom_border(ui, &p);
 
         egui::Frame::new()
-            .fill(p.bg)
-            .inner_margin(Margin::same(22))
+            .fill(p.surface)
+            .inner_margin(Margin::same(XL as i8))
             .show(ui, |ui| {
                 if !self.error_banner.is_empty() {
                     self.render_error_banner(ui);
-                    ui.add_space(10.0);
+                    ui.add_space(MD);
                 }
 
                 egui::ScrollArea::vertical()
@@ -50,34 +50,31 @@ impl MeldHopApp {
                         let badge = self.status_badge();
 
                         if self.adding_device || self.peer.is_none() {
-                            self.render_pairing_panel(ui, ctx);
-                            ui.add_space(14.0);
+                            components::stream(ui, |ui| self.render_pairing_panel(ui, ctx));
+                            return;
                         }
 
                         if let Some(peer) = self.peer.clone() {
                             // Device overview & connection management
                             components::surface_card(&p).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.vertical(|ui| {
                                         ui.horizontal(|ui| {
                                             ui.label(
                                                 RichText::new(&peer.name)
-                                                    .size(17.0)
-                                                    .color(p.text_primary)
-                                                    .family(semibold())
-                                                    .strong(),
+                                                    .role(Type::HeadlineMd)
+                                                    .color(p.on_surface),
                                             );
                                             components::pill_badge(
                                                 ui,
                                                 &badge.text,
                                                 badge.bg,
-                                                badge.border,
                                                 badge.text_color,
                                                 Some(badge.dot),
                                             );
                                         });
-                                        ui.add_space(3.0);
+                                        ui.add_space(XS);
                                         let sub = if online {
                                             "Mutual TLS 1.3 · Auto-reconnects on local Wi-Fi or hotspot"
                                         } else {
@@ -85,8 +82,8 @@ impl MeldHopApp {
                                         };
                                         ui.label(
                                             RichText::new(sub)
-                                                .size(12.0)
-                                                .color(p.text_secondary),
+                                                .role(Type::BodySm)
+                                                .color(p.on_surface_variant),
                                         );
                                     });
 
@@ -128,12 +125,12 @@ impl MeldHopApp {
                                 });
 
                                 if self.peers.len() > 1 {
-                                    ui.add_space(10.0);
+                                    ui.add_space(MD);
                                     ui.horizontal_wrapped(|ui| {
                                         ui.label(
                                             RichText::new("Switch active device:")
-                                                .size(12.0)
-                                                .color(p.text_secondary),
+                                                .role(Type::BodySm)
+                                                .color(p.on_surface_variant),
                                         );
                                         for other in self.peers.clone() {
                                             let current = other.certificate == peer.certificate;
@@ -161,14 +158,22 @@ impl MeldHopApp {
                                 }
                             });
 
-                            ui.add_space(12.0);
+                            ui.add_space(MD);
 
                             // Two-column grid: Phone Integration + Permissions
+                            if ui.available_width()<STREAM {
+                                self.render_advanced_connection_card(ui,ctx);
+                                ui.add_space(MD);
+                                self.render_phone_integration_card(ui, ctx, &peer, online);
+                                ui.add_space(MD);
+                                self.render_permissions_card(ui,&peer);
+                                return;
+                            }
                             ui.columns(2, |cols| {
                                 cols[0].vertical(|ui| {
-                                    self.render_phone_integration_card(ui, ctx, &peer, online);
-                                    ui.add_space(12.0);
                                     self.render_advanced_connection_card(ui, ctx);
+                                    ui.add_space(MD);
+                                    self.render_phone_integration_card(ui, ctx, &peer, online);
                                 });
                                 cols[1].vertical(|ui| {
                                     self.render_permissions_card(ui, &peer);
@@ -191,7 +196,7 @@ impl MeldHopApp {
 
         components::surface_card(&p).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let head_max_w = (ui.available_width() - 88.0).max(100.0);
+            let head_max_w = (ui.available_width() - (ROW * 2. + SM)).max(ROW * 2. + ICON);
             ui.horizontal(|ui| {
                 ui.allocate_ui_with_layout(
                     egui::vec2(head_max_w, 0.0),
@@ -201,18 +206,16 @@ impl MeldHopApp {
                         ui.add(
                             egui::Label::new(
                                 RichText::new("Phone integration")
-                                    .size(14.5)
-                                    .color(p.text_primary)
-                                    .family(semibold())
-                                    .strong(),
+                                    .role(Type::TitleMd)
+                                    .color(p.on_surface),
                             )
                             .wrap(),
                         );
                         ui.add(
                             egui::Label::new(
                                 RichText::new("Battery, storage, DND & masked notifications.")
-                                    .size(12.0)
-                                    .color(p.text_secondary),
+                                    .role(Type::BodySm)
+                                    .color(p.on_surface_variant),
                             )
                             .wrap(),
                         );
@@ -230,7 +233,7 @@ impl MeldHopApp {
                     }
                 });
             });
-            ui.add_space(8.0);
+            ui.add_space(SM);
 
             if let Some(summary) = self.phone_summary.clone()
                 && phone_int_ok
@@ -246,19 +249,19 @@ impl MeldHopApp {
                             format_bytes(t.storage_free_bytes),
                             format_bytes(t.storage_total_bytes),
                         ))
-                        .size(12.5)
-                        .color(p.text_primary),
+                        .role(Type::BodySm)
+                        .color(p.on_surface),
                     );
                 }
                 if let Some(state) = &summary.active_call_state {
                     ui.label(
                         RichText::new(format!("Active call: {state}"))
-                            .size(12.0)
-                            .color(p.accent_text),
+                            .role(Type::BodySm)
+                            .color(p.primary),
                     );
                 }
                 if online && t.can_toggle_dnd {
-                    ui.add_space(6.0);
+                    ui.add_space(SM);
                     let mut dnd = t.dnd_enabled;
                     if components::toggle_switch(ui, &p, &mut dnd, "Do Not Disturb", None) {
                         net::spawn_phone_set_dnd(
@@ -271,20 +274,19 @@ impl MeldHopApp {
                     }
                 }
                 if !summary.restrictions.is_empty() {
-                    ui.add_space(4.0);
+                    ui.add_space(XS);
                     ui.label(
                         RichText::new(&summary.restrictions)
-                            .size(11.5)
-                            .color(p.warning),
+                            .role(Type::BodySm)
+                            .color(p.warning_text()),
                     );
                 }
                 if !summary.notifications.is_empty() {
-                    ui.add_space(8.0);
+                    ui.add_space(SM);
                     ui.label(
                         RichText::new("Notifications")
-                            .size(12.5)
-                            .color(p.text_primary)
-                            .family(semibold()),
+                            .role(Type::LabelMd)
+                            .color(p.on_surface),
                     );
                     for n in summary.notifications.iter().take(6) {
                         ui.horizontal_wrapped(|ui| {
@@ -297,8 +299,8 @@ impl MeldHopApp {
                             };
                             ui.label(
                                 RichText::new(format!("[{}] {}: {shown}", n.app_name, n.title))
-                                    .size(12.0)
-                                    .color(p.text_primary),
+                                    .role(Type::BodySm)
+                                    .color(p.on_surface),
                             );
                             if n.is_sensitive
                                 && online
@@ -316,7 +318,7 @@ impl MeldHopApp {
                     }
                 }
                 if !summary.recent_calls.is_empty() {
-                    ui.add_space(6.0);
+                    ui.add_space(SM);
                     let calls = summary
                         .recent_calls
                         .iter()
@@ -336,15 +338,15 @@ impl MeldHopApp {
                         .join(", ");
                     ui.label(
                         RichText::new(format!("Recent calls: {calls}"))
-                            .size(11.5)
-                            .color(p.text_secondary),
+                            .role(Type::BodySm)
+                            .color(p.on_surface_variant),
                     );
                 }
                 if !summary.contacts.is_empty() {
                     ui.label(
                         RichText::new(format!("Contacts available: {}", summary.contacts.len()))
-                            .size(11.5)
-                            .color(p.text_secondary),
+                            .role(Type::BodySm)
+                            .color(p.on_surface_variant),
                     );
                 }
             } else {
@@ -354,8 +356,8 @@ impl MeldHopApp {
                     } else {
                         "Phone telemetry and notifications update while connected."
                     })
-                    .size(12.0)
-                    .color(p.text_secondary),
+                    .role(Type::BodySm)
+                    .color(p.on_surface_variant),
                 );
             }
         });
@@ -365,7 +367,7 @@ impl MeldHopApp {
         let p = self.palette;
         components::surface_card(&p).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let head_max_w = (ui.available_width() - 78.0).max(100.0);
+            let head_max_w = (ui.available_width() - ROW * 2.).max(ROW * 2. + ICON);
             ui.horizontal(|ui| {
                 ui.allocate_ui_with_layout(
                     egui::vec2(head_max_w, 0.0),
@@ -375,10 +377,8 @@ impl MeldHopApp {
                         ui.add(
                             egui::Label::new(
                                 RichText::new("Connection details")
-                                    .size(14.5)
-                                    .color(p.text_primary)
-                                    .family(semibold())
-                                    .strong(),
+                                    .role(Type::TitleMd)
+                                    .color(p.on_surface),
                             )
                             .wrap(),
                         );
@@ -387,8 +387,8 @@ impl MeldHopApp {
                                 RichText::new(
                                     "Local QUIC / mTLS endpoints, RTT, and manual IPv4 fallback.",
                                 )
-                                .size(12.0)
-                                .color(p.text_secondary),
+                                .role(Type::BodySm)
+                                .color(p.on_surface_variant),
                             )
                             .wrap(),
                         );
@@ -414,14 +414,17 @@ impl MeldHopApp {
             if !self.devices_details_open {
                 return;
             }
-            ui.add_space(10.0);
+            ui.add_space(MD);
             if let Some(ip) = self.reachable_ip.or(self.peer_hint_ip) {
-                ui.label(RichText::new(format!("Peer endpoint · {ip}:46272")).size(12.0));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Peer endpoint");
+                    ui.label(RichText::new(format!("{ip}:46272")).role(Type::MonoSm));
+                });
             } else {
                 ui.label(
                     RichText::new("Peer endpoint · Discovering automatically")
-                        .size(12.0)
-                        .color(p.text_secondary),
+                        .role(Type::BodySm)
+                        .color(p.on_surface_variant),
                 );
             }
             let rtt = self
@@ -430,31 +433,28 @@ impl MeldHopApp {
                 .unwrap_or_else(|| "Not measured".into());
             ui.label(
                 RichText::new(format!("Transport · QUIC / mTLS 1.3 · RTT {rtt}"))
-                    .size(12.0)
-                    .color(p.text_secondary),
+                    .role(Type::BodySm)
+                    .color(p.on_surface_variant),
             );
             if !self.peer_fingerprint.is_empty() {
+                ui.label("Device fingerprint · SHA-256");
                 ui.label(
-                    RichText::new(format!("Fingerprint · {}", self.peer_fingerprint))
-                        .size(11.5)
-                        .color(p.text_muted),
+                    RichText::new(&self.peer_fingerprint)
+                        .role(Type::MonoSm)
+                        .color(p.on_surface_variant),
                 );
             }
             if !self.probe_error.is_empty() {
                 ui.label(
                     RichText::new(format!("Last probe · {}", self.probe_error))
-                        .size(11.5)
-                        .color(p.warning),
+                        .role(Type::BodySm)
+                        .color(p.warning_text()),
                 );
             }
 
-            ui.add_space(8.0);
+            ui.add_space(SM);
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("This PC IPv4s:")
-                        .size(12.0)
-                        .family(semibold()),
-                );
+                ui.label(RichText::new("This PC IPv4s:").role(Type::LabelMd));
                 if components::secondary_button(ui, &p, "Refresh").clicked() {
                     self.local_ifaces = net::local_interfaces();
                 }
@@ -465,24 +465,24 @@ impl MeldHopApp {
                 } else {
                     "LAN/Wi-Fi"
                 };
-                ui.label(
-                    RichText::new(format!("• {} ({tag}): {}", iface.name, iface.ip))
-                        .size(11.5)
-                        .color(p.text_secondary),
-                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("{} ({tag})", iface.name)).role(Type::BodySm));
+                    ui.label(
+                        RichText::new(iface.ip.to_string())
+                            .role(Type::MonoSm)
+                            .color(p.on_surface_variant),
+                    );
+                });
             }
 
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new("Manual peer IPv4 fallback")
-                    .size(12.0)
-                    .family(semibold()),
-            );
+            ui.add_space(SM);
+            ui.label(RichText::new("Manual peer IPv4 fallback").role(Type::LabelMd));
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.manual_ip_input)
-                        .hint_text("Auto (mDNS)")
-                        .desired_width(160.0),
+                        .font(Type::MonoSm.font())
+                        .hint_text(RichText::new("Auto (mDNS)").role(Type::BodySm))
+                        .desired_width(SHORT_INPUT),
                 );
                 if components::primary_button(ui, &p, true, "Save & probe").clicked() {
                     let trimmed = self.manual_ip_input.trim().to_string();
@@ -499,21 +499,21 @@ impl MeldHopApp {
 
     fn render_pairing_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let p = self.palette;
-        components::surface_card(&p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
+        ui.vertical_centered(|ui| {
+            ui.add_space(XL);
+            ui.set_width(ui.available_width().min(DIALOG));
             if let Some((name, _)) = &self.approval {
                 ui.label(
                     RichText::new(format!("Pair with {name}?"))
-                        .size(16.0)
-                        .color(p.text_primary)
-                        .family(semibold()),
+                        .role(Type::TitleMd)
+                        .color(p.on_surface),
                 );
                 ui.label(
                     RichText::new("Confirm this device name matches your phone screen.")
-                        .size(12.5)
-                        .color(p.text_secondary),
+                        .role(Type::BodySm)
+                        .color(p.on_surface_variant),
                 );
-                ui.add_space(10.0);
+                ui.add_space(MD);
                 ui.horizontal(|ui| {
                     let approve = components::primary_button(ui, &p, true, "Approve").clicked();
                     let decline = components::secondary_button(ui, &p, "Decline").clicked();
@@ -525,71 +525,91 @@ impl MeldHopApp {
                 });
             } else if let Some(tex) = &self.qr {
                 ui.label(
-                    RichText::new("Scan pairing QR in MeldHop on Android")
-                        .size(15.5)
-                        .color(p.text_primary)
-                        .family(semibold()),
+                    RichText::new("Scan to pair with this PC")
+                        .role(Type::HeadlineLg)
+                        .color(p.on_surface),
                 );
                 ui.label(
-                    RichText::new("Devices -> + Add device -> Scan QR")
-                        .size(12.0)
-                        .color(p.text_secondary),
+                    RichText::new("Open MeldHop on your phone, tap Devices, then Pair.")
+                        .role(Type::BodySm)
+                        .color(p.on_surface_variant),
                 );
-                ui.add_space(10.0);
+                ui.add_space(MD);
                 let modules = tex.size()[0] as f32;
                 let scale = ctx.pixels_per_point();
-                let side =
-                    (ui.available_width().min(260.0) * scale / modules).floor().max(1.0) * modules
-                        / scale;
-                ui.image((tex.id(), egui::Vec2::splat(side)));
-                ui.add_space(8.0);
+                let side = ((QR_SIDE * scale / modules).ceil() * modules / scale)
+                    .min(QR_MAX)
+                    .min(ui.available_width());
+                egui::Frame::new()
+                    .fill(QR_PAPER)
+                    .corner_radius(R_XL)
+                    .inner_margin(MD as i8)
+                    .show(ui, |ui| {
+                        ui.image((tex.id(), egui::Vec2::splat(side)));
+                    });
+                ui.label(RichText::new(self.pairing_ip_input.trim()).role(Type::MonoSm));
+                ui.label(
+                    RichText::new("Waiting for the phone to connect")
+                        .role(Type::BodySm)
+                        .color(p.on_surface_variant),
+                );
+                ui.add_space(SM);
                 if components::secondary_button(ui, &p, "Cancel QR").clicked() {
                     self.stop_pairing();
                 }
             } else {
-                components::section_heading(
-                    ui,
-                    &p,
-                    "Add device",
-                    Some("Choose this PC's hotspot or Wi-Fi IPv4 address to generate a pairing QR code."),
+                ui.label(RichText::new("Pair a new device").role(Type::HeadlineLg));
+                ui.label(
+                    RichText::new("Choose this PC’s hotspot or Wi-Fi address.")
+                        .role(Type::BodyMd)
+                        .color(p.on_surface_variant),
                 );
-                ui.add_space(8.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    for iface in &self.local_ifaces {
-                        let tag = if iface.likely_hotspot {
-                            "Hotspot"
-                        } else {
-                            "Wi-Fi/LAN"
-                        };
-                        if components::secondary_button(
-                            ui,
-                            &p,
-                            &format!("{} ({tag}: {})", iface.name, iface.ip),
-                        )
-                        .clicked()
-                        {
-                            self.pairing_ip_input = iface.ip.to_string();
-                        }
+                ui.add_space(SM);
+                for iface in &self.local_ifaces {
+                    let tag = if iface.likely_hotspot {
+                        "Hotspot"
+                    } else {
+                        "Wi-Fi/LAN"
+                    };
+                    let ip = iface.ip.to_string();
+                    let selected = self.pairing_ip_input.trim() == ip;
+                    let (fill, ink) = if selected {
+                        (p.secondary_container, p.on_secondary_container)
+                    } else {
+                        (p.surface_container, p.on_surface)
+                    };
+                    let mut label = egui::text::LayoutJob::default();
+                    label.append(&ip, 0., egui::TextFormat::simple(Type::MonoSm.font(), ink));
+                    label.append(
+                        &format!("{} · {tag}", iface.name),
+                        MD,
+                        egui::TextFormat::simple(Type::LabelLg.font(), ink),
+                    );
+                    let choice = egui::Button::new(label)
+                        .min_size(egui::vec2(ui.available_width(), ROW))
+                        .wrap_mode(egui::TextWrapMode::Truncate)
+                        .corner_radius(R_CHIP)
+                        .fill(fill);
+                    if ui.add(choice).on_hover_text(&iface.name).clicked() {
+                        self.pairing_ip_input = ip;
                     }
-                    if components::secondary_button(ui, &p, "Refresh IPs").clicked() {
-                        self.local_ifaces = net::local_interfaces();
-                    }
-                });
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
+                }
+                if components::secondary_button(ui, &p, "Refresh IPs").clicked() {
+                    self.local_ifaces = net::local_interfaces();
+                }
+                ui.add_space(SM);
+                ui.vertical_centered(|ui| {
                     ui.add(
-                        egui::TextEdit::singleline(&mut self.pairing_ip_input).desired_width(180.0),
+                        egui::TextEdit::singleline(&mut self.pairing_ip_input)
+                            .font(Type::MonoSm.font())
+                            .desired_width(PANE_MIN),
                     );
                     if components::primary_button(ui, &p, true, "Show pairing QR").clicked() {
                         match self.pairing_ip_input.trim().parse::<Ipv4Addr>() {
                             Ok(addr) => {
                                 self.error_banner.clear();
-                                self.pairing_worker = Some(net::spawn_pairing(
-                                    &self.runtime,
-                                    addr,
-                                    self.events(ctx),
-                                ));
+                                self.pairing_worker =
+                                    Some(net::spawn_pairing(&self.runtime, addr, self.events(ctx)));
                             }
                             Err(_) => {
                                 self.error_banner = "Enter a valid local IPv4 address.".into();

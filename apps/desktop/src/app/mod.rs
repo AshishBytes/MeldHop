@@ -46,7 +46,7 @@ pub use state::{
     FileSort, FilesSubTab, InFlightItem, InboxFilter, MeldHopApp, NavTab, PreviewModal,
     RetryPayload, Startup, SyncFolderStats, WorkspaceSubView,
 };
-pub use theme::{Palette, ThemeMode, configure_ui, semibold};
+pub use theme::*;
 
 #[cfg(test)]
 mod layout_tests {
@@ -253,6 +253,173 @@ mod layout_tests {
                 app.staged_files.clear();
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn appearance_matrix_keeps_screen_content_visible() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let peer = Identity::create("Test device".into())?.peer;
+        let mut app = MeldHopApp::from_profile(
+            Arc::new(Runtime::new()?),
+            temp.path().to_owned(),
+            Some(peer.clone()),
+            vec![peer],
+            None,
+        )?;
+        let ctx = egui::Context::default();
+        configure_ui(&ctx);
+        // Keep the pairing layout reproducible regardless of host adapter names.
+        app.local_ifaces = [
+            "Wi-Fi",
+            "Virtual switch with an unusually long name for narrow windows",
+        ]
+        .into_iter()
+        .map(|name| LocalInterface {
+            name: name.into(),
+            ip: Ipv4Addr::LOCALHOST,
+            likely_hotspot: false,
+        })
+        .collect();
+        let custom = Accent::parse("#8054DB").unwrap();
+        for accent in PRESETS.map(|(a, _)| a).into_iter().chain([custom]) {
+            for mode in [ThemeMode::Dark, ThemeMode::Light] {
+                app.appearance.accent = accent;
+                app.appearance.mode = mode;
+                app.apply_theme(&ctx, mode);
+                assert_eq!(
+                    ctx.style().visuals.selection.bg_fill,
+                    app.palette.primary_container
+                );
+                assert_eq!(app.palette, accent.palette(mode == ThemeMode::Dark));
+                for size in [egui::vec2(1280., 800.), egui::vec2(740., 500.)] {
+                    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+                    for (tab, expected) in [
+                        (NavTab::Workspace, "No messages yet"),
+                        (NavTab::Files, "Paired device"),
+                        (NavTab::Devices, "Connection details"),
+                        (NavTab::Devices, "Show pairing QR"),
+                        (NavTab::Devices, "Scan to pair"),
+                        (NavTab::Remote, "Request phone session"),
+                        (NavTab::Settings, "Saved themes"),
+                    ] {
+                        app.tab = tab;
+                        app.adding_device =
+                            expected == "Show pairing QR" || expected == "Scan to pair";
+                        app.qr = (expected == "Scan to pair").then(|| {
+                            ctx.load_texture(
+                                "test-only",
+                                egui::ColorImage::filled([8, 8], app.palette.on_surface),
+                                egui::TextureOptions::NEAREST,
+                            )
+                        });
+                        let mut visible = false;
+                        for _ in 0..3 {
+                            let output = ctx.run(
+                                egui::RawInput {
+                                    screen_rect: Some(screen),
+                                    ..Default::default()
+                                },
+                                |ctx| app.render_panels(ctx),
+                            );
+                            visible = output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
+                                if t.galley.text().starts_with(expected) && s.clip_rect.intersect(screen).expand(1.).contains_rect(t.visual_bounding_rect())));
+                        }
+                        assert!(
+                            visible,
+                            "Missing or clipped {expected} at {size:?} ({mode:?}, {accent:?})"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn appearance_controls_apply_live_and_reject_green() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut app = MeldHopApp::from_profile(
+            Arc::new(Runtime::new()?),
+            temp.path().to_owned(),
+            None,
+            vec![],
+            None,
+        )?;
+        let ctx = egui::Context::default();
+        configure_ui(&ctx);
+        app.tab = NavTab::Settings;
+        app.apply_theme(&ctx, ThemeMode::Light);
+        let mut time = 0.;
+        let mut click = |app: &mut MeldHopApp, label: &str| {
+            let mut frame = |events| {
+                time += 0.25;
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            WINDOW_SIZE.into(),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| app.render_panels(ctx),
+                )
+            };
+            frame(vec![]);
+            let pos = frame(vec![])
+                .shapes
+                .into_iter()
+                .find_map(|s| match s.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with(label) => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("No button for {label}"));
+            for pressed in [true, false] {
+                frame(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+            }
+        };
+        click(&mut app, "Dark");
+        assert_eq!(app.appearance.mode, ThemeMode::Dark);
+        assert!(ctx.style().visuals.dark_mode);
+        click(&mut app, "Custom");
+        app.custom_hex = "#34D399".into();
+        click(&mut app, "Apply");
+        assert!(!app.theme_error.is_empty());
+        assert_eq!(app.appearance.accent, Accent::Cobalt);
+        app.custom_hex = "#8054DB".into();
+        click(&mut app, "Apply");
+        assert_eq!(app.palette, Accent::Custom(0x8054db).palette(true));
+        click(&mut app, "Saved themes");
+        app.theme_name = "Evening".into();
+        click(&mut app, "Save current theme");
+        assert_eq!(app.appearance.saved.len(), 1);
+        click(&mut app, "Default ·");
+        assert_eq!(app.appearance.mode, ThemeMode::System);
+        assert_eq!(app.appearance.accent, Accent::Cobalt);
+        click(&mut app, "Evening");
+        assert_eq!(app.palette, Accent::Custom(0x8054db).palette(true));
+        assert_eq!(
+            Appearance::load(&app.db, ThemeMode::System)?,
+            app.appearance
+        );
+        click(&mut app, "Rename");
+        app.theme_name = "Night".into();
+        click(&mut app, "Save name");
+        assert_eq!(app.appearance.saved[0].name, "Night");
+        click(&mut app, "Delete");
+        assert!(app.appearance.saved.is_empty());
         Ok(())
     }
 

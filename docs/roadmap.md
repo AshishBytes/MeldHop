@@ -59,6 +59,15 @@ The development build uses an isolated GNU-host Rust installation, LLVM-MinGW an
 
 ## Verification record
 
+### Native redesign and local appearance preferences (18 December 2026)
+
+Windows GNU and Android ARM64 debug builds from the working tree based on `75a84c4`. Workspace, Files, Devices and Settings are the four visible destinations. Remote remains available from Devices. Appearance is local to the installation, with the Windows catalog following portable mode and Android using SharedPreferences. Existing mode preferences are respected on first use.
+
+- Passed `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo build --locked -p meldhop-desktop`, `cargo test -p meldhop-desktop --locked app::` and `scripts/check-links.ps1`. Inspected W1–W7 using the isolated `visual_check` example. The egui tests render both modes and seven accents at 1280 × 800 and 740 × 500. Pointer events exercise theme switching, invalid input and saving, restoring, renaming and deleting a theme.
+- Passed `scripts/build-android.ps1`, Gradle 8.7 `-p apps/android :app:assembleDebug :app:compileDebugUnitTestKotlin` in one JVM, and `AppearanceTestKt` for color contrast, validation and preference round trips. Verified bundled assets in the APK.
+- `cargo test --workspace --locked` failed on the isolated startup registry test (Windows error 5) and the HTTP Range fixture (WinHTTP 12029). A separate `--no-fail-fast` run also found 13 failing loopback transfer tests, including a missing recovery ticket. Independent local TCP and UDP probes failed. Repeat on a machine with registry and loopback access.
+- ADB could not start here. Verify Android theme changes, narrow widths, large text, keyboard, insets and QR pairing with a real phone. Check OS theme changes on both platforms. Screen fixtures do not establish physical delivery or hash verification.
+
 ### Phase 20 - Beta QA remediation
 
 1. Desktop state.rs now invalidates revoked folders and checks delayed listings against the selected grant. Delayed listing and revocation event tests passed. Test sentinel after revoke and restart. No unauthorized read established.

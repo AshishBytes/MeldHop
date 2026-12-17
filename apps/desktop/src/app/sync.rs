@@ -86,8 +86,8 @@ impl MeldHopApp {
         let p = self.palette;
 
         egui::Frame::new()
-            .fill(p.bg)
-            .inner_margin(Margin::same(20))
+            .fill(p.surface)
+            .inner_margin(Margin::same(XL as i8))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("folder_sync_scroll")
@@ -101,7 +101,7 @@ impl MeldHopApp {
                                 "Automatic folder & camera sync",
                                 Some("Incremental Phone -> PC, PC -> Phone, or Two-way sync. Keep both preserves conflicts and archives replaced copies into .meldhop-versions/."),
                             );
-                            ui.add_space(10.0);
+                            ui.add_space(MD);
                             let mut enabled = self.auto_sync;
                             if components::toggle_switch(
                                 ui,
@@ -129,7 +129,7 @@ impl MeldHopApp {
                             }
                         });
 
-                        ui.add_space(12.0);
+                        ui.add_space(MD);
 
                         components::surface_card(&p).show(ui, |ui| {
                             ui.set_width(ui.available_width());
@@ -172,18 +172,18 @@ impl MeldHopApp {
                                     },
                                 );
                             });
-                            ui.add_space(10.0);
+                            ui.add_space(MD);
 
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new("PC folder:")
-                                        .size(12.5)
-                                        .color(p.text_secondary),
+                                        .role(Type::BodySm)
+                                        .color(p.on_surface_variant),
                                 );
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.sync_pc_folder_input)
                                         .hint_text("Choose a local PC folder…")
-                                        .desired_width(280.0),
+                                        .desired_width(FIELD),
                                 );
                                 if components::secondary_button(ui, &p, "Choose…").clicked()
                                     && let Some(folder) = rfd::FileDialog::new().pick_folder()
@@ -192,13 +192,13 @@ impl MeldHopApp {
                                         folder.to_string_lossy().into_owned();
                                 }
                             });
-                            ui.add_space(6.0);
+                            ui.add_space(SM);
 
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new("Phone folder:")
-                                        .size(12.5)
-                                        .color(p.text_secondary),
+                                        .role(Type::BodySm)
+                                        .color(p.on_surface_variant),
                                 );
                                 if !self.phone_roots.is_empty() {
                                     let current = self
@@ -220,8 +220,8 @@ impl MeldHopApp {
                                 } else {
                                     ui.label(
                                         RichText::new("Grant a folder on Android first.")
-                                            .size(12.0)
-                                            .color(p.text_secondary),
+                                            .role(Type::BodySm)
+                                            .color(p.on_surface_variant),
                                     );
                                 }
                                 if components::soft_button(
@@ -238,13 +238,13 @@ impl MeldHopApp {
                                     self.maybe_fetch_phone_roots(ui.ctx());
                                 }
                             });
-                            ui.add_space(6.0);
+                            ui.add_space(SM);
 
                             let dirs = ["PC -> Phone", "Phone -> PC", "Two-way"];
                             let policies = ["Keep newer", "Keep PC", "Keep phone", "Keep both"];
                             let nets = ["Any local network", "Direct Hotspot / Ethernet only"];
                             ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new("Direction:").size(12.5).color(p.text_secondary));
+                                ui.label(RichText::new("Direction:").role(Type::BodySm).color(p.on_surface_variant));
                                 egui::ComboBox::from_id_salt("sync_dir")
                                     .selected_text(dirs[self.sync_direction_idx])
                                     .show_ui(ui, |ui| {
@@ -256,7 +256,7 @@ impl MeldHopApp {
                                             );
                                         }
                                     });
-                                ui.label(RichText::new("Conflicts:").size(12.5).color(p.text_secondary));
+                                ui.label(RichText::new("Conflicts:").role(Type::BodySm).color(p.on_surface_variant));
                                 egui::ComboBox::from_id_salt("sync_conflict")
                                     .selected_text(policies[self.sync_conflict_idx])
                                     .show_ui(ui, |ui| {
@@ -268,7 +268,7 @@ impl MeldHopApp {
                                             );
                                         }
                                     });
-                                ui.label(RichText::new("Network:").size(12.5).color(p.text_secondary));
+                                ui.label(RichText::new("Network:").role(Type::BodySm).color(p.on_surface_variant));
                                 egui::ComboBox::from_id_salt("sync_net_pref")
                                     .selected_text(nets[self.sync_network_idx])
                                     .show_ui(ui, |ui| {
@@ -277,22 +277,22 @@ impl MeldHopApp {
                                         }
                                     });
                             });
-                            ui.add_space(6.0);
+                            ui.add_space(SM);
 
                             ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new("Exclude:").size(12.5).color(p.text_secondary));
+                                ui.label(RichText::new("Exclude:").role(Type::BodySm).color(p.on_surface_variant));
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.sync_exclusions_input)
                                         .hint_text("*.tmp,*.part,Thumbs.db")
-                                        .desired_width(210.0),
+                                        .desired_width(SIDEBAR),
                                 );
-                                ui.label(RichText::new("Limit MB (0=unlimited):").size(12.5).color(p.text_secondary));
+                                ui.label(RichText::new("Limit MB (0=unlimited):").role(Type::BodySm).color(p.on_surface_variant));
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.sync_max_mb_input)
-                                        .desired_width(60.0),
+                                        .desired_width(RAIL),
                                 );
                             });
-                            ui.add_space(6.0);
+                            ui.add_space(SM);
                             components::toggle_switch(
                                 ui,
                                 &p,
@@ -300,7 +300,7 @@ impl MeldHopApp {
                                 "Safe delete to .meldhop-versions/.trash",
                                 Some("Archive deleted copies safely instead of permanent deletion."),
                             );
-                            ui.add_space(10.0);
+                            ui.add_space(MD);
 
                             let selected = self.phone_roots.get(self.sync_phone_folder_idx);
                             let writable = self.sync_direction_idx == 1
@@ -314,10 +314,10 @@ impl MeldHopApp {
                             if !allowed {
                                 ui.label(
                                     RichText::new("Connect paired phone with folder access enabled (uploads also require writable folder permission).")
-                                        .size(11.5)
-                                        .color(p.text_secondary),
+                                        .role(Type::BodySm)
+                                        .color(p.on_surface_variant),
                                 );
-                                ui.add_space(4.0);
+                                ui.add_space(XS);
                             }
                             if components::primary_button(
                                 ui,
@@ -369,20 +369,20 @@ impl MeldHopApp {
                             }
                         });
 
-                        ui.add_space(12.0);
+                        ui.add_space(MD);
                         if !self.backup_status.is_empty() {
                             ui.label(
                                 RichText::new(&self.backup_status)
-                                    .size(12.5)
-                                    .color(p.accent_text),
+                                    .role(Type::BodySm)
+                                    .color(p.primary),
                             );
-                            ui.add_space(6.0);
+                            ui.add_space(SM);
                         }
                         if self.sync_pairs.is_empty() {
                             ui.label(
                                 RichText::new("No folder sync pairs configured yet.")
-                                    .size(13.0)
-                                    .color(p.text_secondary),
+                                    .role(Type::BodyMd)
+                                    .color(p.on_surface_variant),
                             );
                             return;
                         }
@@ -419,31 +419,27 @@ impl MeldHopApp {
                                             "{}  →  {}",
                                             pair.pc_folder, pair.phone_folder_name
                                         ))
-                                        .size(13.5)
-                                        .color(p.text_primary)
-                                        .family(semibold())
-                                        .strong(),
+                                        .role(Type::TitleSm)
+                                        .color(p.on_surface),
                                     );
                                     components::pill_badge(
                                         ui,
                                         &pair.direction,
-                                        p.soft_primary_bg,
-                                        p.soft_primary_border,
-                                        p.accent_text,
+                                        p.surface_container,
+                                        p.primary,
                                         None,
                                     );
                                     if pair.paused {
                                         components::pill_badge(
                                             ui,
                                             "Paused",
-                                            p.warning_bg,
-                                            p.warning_border,
+                                            p.on_warning,
                                             p.warning,
                                             None,
                                         );
                                     }
                                 });
-                                ui.add_space(4.0);
+                                ui.add_space(XS);
                                 ui.label(
                                     RichText::new(format!(
                                         "{} files ({}) · {} · Conflicts: {}{}",
@@ -457,10 +453,10 @@ impl MeldHopApp {
                                         pair.conflict_policy,
                                         if pair.safe_delete { " · Safe trash" } else { "" }
                                     ))
-                                    .size(12.0)
-                                    .color(p.text_secondary),
+                                    .role(Type::BodySm)
+                                    .color(p.on_surface_variant),
                                 );
-                                ui.add_space(8.0);
+                                ui.add_space(SM);
                                 ui.horizontal_wrapped(|ui| {
                                     if components::primary_button(
                                         ui,
@@ -508,7 +504,7 @@ impl MeldHopApp {
                                     }
                                 });
                             });
-                            ui.add_space(8.0);
+                            ui.add_space(SM);
                         }
                     });
             });

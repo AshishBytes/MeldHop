@@ -9,7 +9,7 @@ publish = false
 license = "MIT"
 authors = ["Ashish Singh"]
 repository = "https://github.com/AshishBytes/MeldHop"
-homepage = "https://github.com/AshishBytes/MeldHop"
+homepage = "https://ashishbytes.github.io/MeldHop/"
 description = "MeldHop — Your devices. One workspace. Private, offline-first personal device ecosystem connecting phones and computers"
 
 [workspace.dependencies]

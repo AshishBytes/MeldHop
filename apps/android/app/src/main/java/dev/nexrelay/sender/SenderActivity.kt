@@ -8,8 +8,6 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Color
-import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -63,8 +61,8 @@ class SenderActivity : Activity() {
     private lateinit var engine: RelayEngine
     private lateinit var remoteHost: RemoteHost
 
-    private var themeMode: ThemeMode = ThemeMode.SYSTEM
-    private var theme: MeldTheme = MeldTheme.light()
+    private var appearance = Appearance()
+    private lateinit var theme: ColorScheme
     private var tab = AppTab.WORKSPACE
     private var filesSub = FilesSubTab.THIS_DEVICE
     private var settingsOpen = false
@@ -81,7 +79,6 @@ class SenderActivity : Activity() {
     private lateinit var headerSearchBtn: ImageButton
     private lateinit var headerFilterBtn: ImageButton
     private lateinit var headerAddDeviceBtn: Button
-    private lateinit var headerSettingsBtn: ImageButton
 
     private lateinit var errorBannerCard: LinearLayout
     private lateinit var errorBannerText: TextView
@@ -94,7 +91,7 @@ class SenderActivity : Activity() {
     private lateinit var contentContainer: LinearLayout
     private lateinit var scrollToLatestBtn: TextView
     private lateinit var bottomNavBar: LinearLayout
-    private val navViews = mutableMapOf<AppTab, NavItemViews>()
+    private val navViews = mutableMapOf<AppTab?, NavItemViews>()
 
     // Overlays
     private lateinit var sharePreviewOverlay: FrameLayout
@@ -105,7 +102,6 @@ class SenderActivity : Activity() {
     private lateinit var sharePreviewFilenameInput: EditText
     private lateinit var sharePreviewFilenameBlock: LinearLayout
     private lateinit var sharePreviewDestLabel: TextView
-    private lateinit var sharePreviewDestDot: View
     private lateinit var sharePreviewDestState: TextView
     private lateinit var sharePreviewUnpairedNote: LinearLayout
     private lateinit var sharePreviewSendBtn: Button
@@ -151,7 +147,7 @@ class SenderActivity : Activity() {
     private var previewingImageLocalPath: String? = null
 
     private var renderedScreenKey: String? = null
-    private var renderedThemeDark: Boolean? = null
+    private var renderedTheme: ColorScheme? = null
     private var forceRebuild: Boolean = true
     private var shouldScrollWorkspaceToBottom: Boolean = true
     private var renderedShareUrisRef: List<Uri>? = null
@@ -165,8 +161,8 @@ class SenderActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         engine = (application as MeldHopApp).engine
-        themeMode = ThemeMode.fromKey(engine.store.getPref("theme_mode"))
-        theme = MeldTheme.resolve(this, themeMode)
+        appearance = Appearance.load(this, engine.store.getPref("theme_mode"))
+        theme = ColorScheme.resolve(this, appearance)
         manualIpDraft = engine.getManualPeerIp()
 
         initControllers()
@@ -204,12 +200,47 @@ class SenderActivity : Activity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (themeMode == ThemeMode.SYSTEM) {
-            theme = MeldTheme.resolve(this, themeMode)
-            forceRebuild = true
-            applyThemeChrome()
-            render()
+        if (appearance.mode == ThemeMode.SYSTEM) {
+            refreshAppearance()
         }
+    }
+
+    private fun refreshAppearance() {
+        val next = ColorScheme.resolve(this, appearance)
+        if (theme.matches(next)) {
+            forceRebuild = true
+            render()
+            return
+        }
+        // Keep the current editing context when system appearance changes.
+        val scrollY = contentScroll.scrollY
+        val reviewingClipboard = clipboardModalOverlay.visibility == View.VISIBLE
+        val editingName = shareCustomFilename.takeIf { pendingShareUris.size == 1 }
+        val preview = imagePreviewImage.drawable.takeIf { imagePreviewOverlay.visibility == View.VISIBLE }
+        val title = imagePreviewTitle.text
+        val meta = imagePreviewMeta.text
+        val note = imagePreviewSentNote.text
+        val actionsVisible = imagePreviewActionsRow.visibility
+        theme = next
+        buildShell()
+        forceRebuild = true
+        applyThemeChrome()
+        render()
+        if (reviewingClipboard) {
+            clipboardModalTextView.text = clipboardDraftText
+            clipboardModalOverlay.visibility = View.VISIBLE
+        }
+        if (preview != null) {
+            imagePreviewImage.setImageDrawable(preview)
+            imagePreviewTitle.text = title
+            imagePreviewMeta.text = meta
+            imagePreviewSentNote.text = note
+            imagePreviewActionsRow.visibility = actionsVisible
+            imagePreviewSentNote.visibility = if (actionsVisible == View.VISIBLE) View.GONE else View.VISIBLE
+            imagePreviewOverlay.visibility = View.VISIBLE
+        }
+        if (editingName != null) sharePreviewFilenameInput.setText(editingName)
+        contentScroll.post { contentScroll.scrollTo(0, scrollY) }
     }
 
     override fun onDestroy() {
@@ -238,7 +269,7 @@ class SenderActivity : Activity() {
             return
         }
         if (clipboardModalOverlay.visibility == View.VISIBLE) {
-            clipboardModalOverlay.visibility = View.GONE
+            clipboardModalOverlay.showSurface(false)
             return
         }
         if (pendingShareUris.isNotEmpty()) {
@@ -266,6 +297,12 @@ class SenderActivity : Activity() {
                 composerBar.setDraftText("")
                 forceRebuild = true
                 render()
+            },
+            onPickFiles = { pickFiles() },
+            onOpenDownloads = {
+                settingsOpen = false
+                filesSub = FilesSubTab.DOWNLOADS
+                switchTab(AppTab.FILES)
             },
             onOpenAttachmentMenu = {
                 composerBar.showAttachmentSheet(
@@ -381,19 +418,17 @@ class SenderActivity : Activity() {
                     render()
                 },
                 recreateActivity = { recreate() },
+                onOpenRemote = { switchTab(AppTab.REMOTE) },
                 onManualIpDraftChanged = { manualIpDraft = it }
             )
         )
 
         settingsScreen = SettingsScreen(
             activity = this,
-            engine = engine,
-            onThemeSelected = { mode ->
-                themeMode = mode
-                theme = MeldTheme.resolve(this, themeMode)
-                forceRebuild = true
-                applyThemeChrome()
-                render()
+            onThemeSelected = { next ->
+                appearance = next
+                appearance.save(this)
+                refreshAppearance()
             }
         )
     }
@@ -412,50 +447,56 @@ class SenderActivity : Activity() {
         topHeaderBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(d = 14)
+            minimumHeight = dp(Dimen.header)
         }
-        topHeaderBar.setPadding(dp(14), dp(8), dp(10), dp(8))
+        topHeaderBar.setPadding(dp(Dimen.page), dp(Dimen.xs), dp(Dimen.page), dp(Dimen.xs))
 
         headerLogoView = ImageView(this).apply {
             contentDescription = "MeldHop"
-            setImageDrawable(BrandMarkDrawable(dp(30)))
+            setImageDrawable(BrandMarkDrawable(dp(Dimen.section)))
         }
-        topHeaderBar.addView(headerLogoView, LinearLayout.LayoutParams(dp(30), dp(30)).apply {
-            rightMargin = dp(10)
+        topHeaderBar.addView(headerLogoView, LinearLayout.LayoutParams(dp(Dimen.section), dp(Dimen.section)).apply {
+            rightMargin = dp(Dimen.md)
         })
 
         headerTitleView = TextView(this).apply {
-            textSize = 18f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            role(Type.HeadlineMd)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        topHeaderBar.addView(headerTitleView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            rightMargin = dp(8)
+        val titleColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            minimumHeight = dp(Dimen.target)
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        titleColumn.addView(headerTitleView)
+        topHeaderBar.addView(titleColumn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            rightMargin = dp(Dimen.sm)
         })
 
         headerStatusPill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(32)
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-            setOnClickListener {
+            setPadding(dp(Dimen.sm), 0, dp(Dimen.sm), 0)
+
+        }
+        headerStatusDot = View(this)
+        headerStatusLabel = TextView(this).apply {
+            role(Type.LabelMd)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        headerStatusPill.addView(headerStatusDot, LinearLayout.LayoutParams(dp(Dimen.sm), dp(Dimen.sm)).apply { rightMargin = dp(Dimen.sm) })
+        headerStatusPill.addView(headerStatusLabel)
+        titleColumn.setOnClickListener {
+            if (headerStatusPill.visibility == View.VISIBLE) {
                 settingsOpen = false
                 switchTab(AppTab.DEVICES)
             }
         }
-        headerStatusDot = View(this)
-        headerStatusLabel = TextView(this).apply {
-            textSize = 11.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        headerStatusPill.addView(headerStatusDot, LinearLayout.LayoutParams(dp(7), dp(7)).apply { rightMargin = dp(6) })
-        headerStatusPill.addView(headerStatusLabel)
-        topHeaderBar.addView(headerStatusPill, LinearLayout.LayoutParams(
+        titleColumn.addView(headerStatusPill, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { rightMargin = dp(4) })
+        ).apply { rightMargin = dp(Dimen.xs) })
 
         headerSearchBtn = UiKit.iconButton(this, theme, AppIcon.SEARCH, "Search workspace", false) {
             searchExpanded = !searchExpanded
@@ -471,7 +512,7 @@ class SenderActivity : Activity() {
         }
         topHeaderBar.addView(headerFilterBtn)
 
-        headerAddDeviceBtn = UiKit.primaryButton(this, theme, "+ Add") {
+        headerAddDeviceBtn = UiKit.primaryButton(this, theme, "Pair") {
             if (settingsOpen) {
                 settingsOpen = false
                 forceRebuild = true
@@ -483,35 +524,29 @@ class SenderActivity : Activity() {
         headerAddDeviceBtn.visibility = View.GONE
         topHeaderBar.addView(headerAddDeviceBtn)
 
-        headerSettingsBtn = UiKit.iconButton(this, theme, AppIcon.SETTINGS, "Settings", false) {
-            settingsOpen = !settingsOpen
-            forceRebuild = true
-            render()
-        }
-        topHeaderBar.addView(headerSettingsBtn)
         mainColumn.addView(topHeaderBar)
 
         // Dismissible Error Banner
         errorBannerCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(8), dp(10), dp(8))
+            setPadding(dp(Dimen.md), dp(Dimen.sm), dp(Dimen.md), dp(Dimen.sm))
             visibility = View.GONE
         }
-        errorBannerText = TextView(this).apply { textSize = 13f }
+        errorBannerText = TextView(this).apply { role(Type.BodyMd) }
         val dismissErrorBtn = UiKit.secondaryButton(this, theme, "Dismiss") { engine.clearError() }
         errorBannerCard.addView(errorBannerText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            rightMargin = dp(8)
+            rightMargin = dp(Dimen.sm)
         })
         errorBannerCard.addView(dismissErrorBtn)
         mainColumn.addView(errorBannerCard, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(dp(14), dp(8), dp(14), dp(2)) })
+        ).apply { setMargins(dp(Dimen.lg), dp(Dimen.sm), dp(Dimen.lg), dp(Dimen.xs)) })
 
         // Active transfer strip
         activeTransferCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setPadding(dp(Dimen.md), dp(Dimen.sm), dp(Dimen.md), dp(Dimen.sm))
             visibility = View.GONE
         }
         val activeRow = LinearLayout(this).apply {
@@ -519,21 +554,20 @@ class SenderActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         activeTransferText = TextView(this).apply {
-            textSize = 12.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            role(Type.LabelMd)
         }
         activeTransferBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
         activeRow.addView(activeTransferText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            rightMargin = dp(8)
+            rightMargin = dp(Dimen.sm)
         })
         activeRow.addView(UiKit.compactChip(this, theme, "Cancel") { engine.cancelActiveTransfer() })
         activeTransferCard.addView(activeRow)
         activeTransferCard.addView(activeTransferBar, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(5)
-        ).apply { topMargin = dp(6) })
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(Dimen.xs)
+        ).apply { topMargin = dp(Dimen.sm) })
         mainColumn.addView(activeTransferCard, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(dp(14), dp(6), dp(14), dp(2)) })
+        ).apply { setMargins(dp(Dimen.lg), dp(Dimen.sm), dp(Dimen.lg), dp(Dimen.xs)) })
 
         // Scrollable Content Host + floating Latest pill
         contentHostFrame = FrameLayout(this)
@@ -545,7 +579,7 @@ class SenderActivity : Activity() {
         }
         contentContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(10), dp(14), dp(16))
+            setPadding(dp(Dimen.page), dp(Dimen.md), dp(Dimen.page), dp(Dimen.page))
         }
         contentScroll.addView(contentContainer)
         contentHostFrame.addView(contentScroll, FrameLayout.LayoutParams(
@@ -554,11 +588,10 @@ class SenderActivity : Activity() {
 
         scrollToLatestBtn = TextView(this).apply {
             text = "↓ Latest"
-            textSize = 12f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            role(Type.LabelMd)
             gravity = Gravity.CENTER
-            minimumHeight = dp(36)
-            setPadding(dp(14), dp(6), dp(14), dp(6))
+            minimumHeight = dp(Dimen.target)
+            setPadding(dp(Dimen.lg), dp(Dimen.sm), dp(Dimen.lg), dp(Dimen.sm))
             visibility = View.GONE
             setOnClickListener {
                 contentScroll.post { contentScroll.fullScroll(View.FOCUS_DOWN) }
@@ -569,42 +602,50 @@ class SenderActivity : Activity() {
             FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.END
         ).apply {
-            rightMargin = dp(16)
-            bottomMargin = dp(12)
+            rightMargin = dp(Dimen.lg)
+            bottomMargin = dp(Dimen.md)
         })
         mainColumn.addView(contentHostFrame, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        // Single-row Workspace Composer
+        // Workspace composer and quick actions
         mainColumn.addView(composerBar.build(theme, noteDraft))
 
         // 4 Primary Destinations Bottom Bar
         bottomNavBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(64)
-            setPadding(dp(8), dp(4), dp(8), dp(4))
+            minimumHeight = dp(Dimen.nav)
+            setPadding(dp(Dimen.sm), dp(Dimen.xs), dp(Dimen.sm), dp(Dimen.xs))
         }
-        for (navTab in AppTab.values()) {
+        // Settings remains an overlay. Remote keeps its own state under Devices.
+        for (navTab in listOf(AppTab.WORKSPACE, AppTab.FILES, AppTab.DEVICES, null)) {
+            val title = navTab?.label ?: "Settings"
             val itemBox = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                minimumHeight = dp(52)
-                setPadding(dp(4), dp(6), dp(4), dp(6))
+                minimumHeight = dp(Dimen.target)
+                setPadding(dp(Dimen.xs), dp(Dimen.sm), dp(Dimen.xs), dp(Dimen.sm))
                 isFocusable = true
-                contentDescription = navTab.label
+                contentDescription = title
+                Motion.press(this)
                 setOnClickListener {
-                    settingsOpen = false
-                    switchTab(navTab)
+                    settingsOpen = navTab == null
+                    if (navTab == null) {
+                        forceRebuild = true
+                        render()
+                    } else switchTab(navTab)
                 }
             }
             val iconView = ImageView(this)
             val labelView = TextView(this).apply {
-                text = navTab.label
-                textSize = 11f
+                text = title
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                role(Type.LabelSm)
                 gravity = Gravity.CENTER
-                setPadding(0, dp(3), 0, 0)
+                setPadding(0, dp(Dimen.xs), 0, 0)
             }
-            itemBox.addView(iconView, LinearLayout.LayoutParams(dp(22), dp(22)))
+            itemBox.addView(iconView, LinearLayout.LayoutParams(dp(Dimen.header), dp(Dimen.section)))
             itemBox.addView(labelView)
             navViews[navTab] = NavItemViews(itemBox, iconView, labelView)
             bottomNavBar.addView(itemBox, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -642,42 +683,40 @@ class SenderActivity : Activity() {
                 @Suppress("DEPRECATION")
                 rightInset = insets.systemWindowInsetRight
             }
-            topHeaderBar.setPadding(dp(14), dp(8) + topInset, dp(10), dp(8))
+            topHeaderBar.setPadding(dp(Dimen.page), dp(Dimen.xs) + topInset, dp(Dimen.page), dp(Dimen.xs))
             mainColumn.setPadding(leftInset, 0, rightInset, bottomInset)
-            sharePreviewSheet.setPadding(dp(18), dp(12), dp(18), dp(18) + bottomInset)
-            imagePreviewOverlay.setPadding(dp(16) + leftInset, dp(16) + topInset, dp(16) + rightInset, dp(16) + bottomInset)
-            clipboardModalOverlay.setPadding(dp(16) + leftInset, dp(16) + topInset, dp(16) + rightInset, dp(16) + bottomInset)
+            sharePreviewSheet.setPadding(dp(Dimen.lg), dp(Dimen.md), dp(Dimen.lg), dp(Dimen.lg) + bottomInset)
+            imagePreviewOverlay.setPadding(dp(Dimen.lg) + leftInset, dp(Dimen.lg) + topInset, dp(Dimen.lg) + rightInset, dp(Dimen.lg) + bottomInset)
+            clipboardModalOverlay.setPadding(dp(Dimen.lg) + leftInset, dp(Dimen.lg) + topInset, dp(Dimen.lg) + rightInset, dp(Dimen.lg) + bottomInset)
             insets
         }
     }
 
-    private fun LinearLayout.setPadding(d: Int) {
-        setPadding(dp(d), dp(d), dp(d), dp(d))
-    }
-
     private fun applyThemeChrome() {
         UiDraw.applySystemBars(this, theme)
-        rootFrame.setBackgroundColor(theme.bg)
-        topHeaderBar.background = UiDraw.bottomBorder(this, theme.surface, theme.border)
-        headerTitleView.setTextColor(theme.textPrimary)
-        bottomNavBar.background = UiDraw.topBorder(this, theme.surface, theme.border)
-        scrollToLatestBtn.setTextColor(theme.accent)
-        scrollToLatestBtn.background = UiDraw.pill(this, theme.surface, 18, theme.borderStrong)
-        errorBannerCard.background = UiDraw.card(this, theme.errorBg, theme.errorBorder, 10)
-        errorBannerText.setTextColor(theme.error)
-        activeTransferCard.background = UiDraw.card(this, theme.primarySoftBg, theme.primarySoftBorder, 10)
-        activeTransferText.setTextColor(theme.textPrimary)
+        rootFrame.setBackgroundColor(theme.surface)
+        topHeaderBar.background = UiDraw.bottomBorder(this, theme.surface, theme.outlineVariant)
+        headerTitleView.setTextColor(theme.onSurface)
+        headerTitleView.role(Type.HeadlineMd)
+        bottomNavBar.background = UiDraw.topBorder(this, theme.surfaceContainerLowest, theme.outlineVariant)
+        scrollToLatestBtn.setTextColor(theme.primary)
+        scrollToLatestBtn.background = UiDraw.pill(this, theme.surface, Dimen.full, theme.outlineVariant)
+        errorBannerCard.background = UiDraw.card(this, theme.errorContainer, theme.outlineVariant, Dimen.bubble)
+        errorBannerText.setTextColor(theme.onErrorContainer)
+        activeTransferCard.background = UiDraw.card(this, theme.surfaceContainerLow, theme.outlineVariant, Dimen.bubble)
+        activeTransferText.setTextColor(theme.onSurface)
+        activeTransferBar.progressTintList = android.content.res.ColorStateList.valueOf(theme.primary)
         composerBar.applyTheme(theme, noteDraft)
         sharePreviewOverlay.setBackgroundColor(theme.scrim)
-        sharePreviewSheet.background = UiDraw.topRoundedSheet(this, theme.surface, 22)
+        sharePreviewSheet.background = UiDraw.topRoundedSheet(this, theme.surface, Dimen.sheet)
         clipboardModalOverlay.setBackgroundColor(theme.scrim)
-        clipboardModalCard.background = UiDraw.card(this, theme.surface, theme.border, 18)
-        clipboardModalTextView.setTextColor(theme.textPrimary)
+        clipboardModalCard.background = UiDraw.card(this, theme.surface, theme.outlineVariant, Dimen.card)
+        clipboardModalTextView.setTextColor(theme.onSurface)
         imagePreviewOverlay.setBackgroundColor(theme.scrim)
-        imagePreviewCard.background = UiDraw.card(this, theme.surface, theme.border, 18)
-        imagePreviewTitle.setTextColor(theme.textPrimary)
-        imagePreviewMeta.setTextColor(theme.textMuted)
-        imagePreviewSentNote.setTextColor(theme.textMuted)
+        imagePreviewCard.background = UiDraw.card(this, theme.surface, theme.outlineVariant, Dimen.card)
+        imagePreviewTitle.setTextColor(theme.onSurface)
+        imagePreviewMeta.setTextColor(theme.onSurfaceVariant)
+        imagePreviewSentNote.setTextColor(theme.onSurfaceVariant)
     }
 
     private fun switchTab(target: AppTab) {
@@ -693,59 +732,52 @@ class SenderActivity : Activity() {
     private fun resolveConnectionVisual(): StatusVisual {
         val state = engine.deviceStateLabel()
         return when {
-            engine.peerJson == null -> StatusVisual("Unpaired", theme.elevated, theme.border, theme.textMuted, theme.textSecondary)
-            state.startsWith("Reachable") -> StatusVisual("Connected", theme.successBg, theme.successBorder, theme.success, theme.success)
-            state.startsWith("Listening") -> StatusVisual("Offline", theme.warningBg, theme.warningBorder, theme.warning, theme.warning)
-            else -> StatusVisual("Paused", theme.elevated, theme.border, theme.textMuted, theme.textSecondary)
+            engine.peerJson == null -> StatusVisual("Unpaired", theme.surfaceContainer, theme.outlineVariant, theme.onSurfaceVariant, theme.onSurfaceVariant)
+            state.startsWith("Reachable") -> StatusVisual("Reachable", theme.successContainer, theme.outlineVariant, theme.success, theme.success)
+            state.startsWith("Listening") -> StatusVisual("Offline", theme.onWarning, theme.outlineVariant, theme.warning, theme.warning)
+            else -> StatusVisual("Offline", theme.surfaceContainer, theme.outlineVariant, theme.onSurfaceVariant, theme.onSurfaceVariant)
         }
     }
 
     private fun updateHeaderChrome() {
         val visual = resolveConnectionVisual()
-        headerStatusPill.background = UiDraw.pill(this, visual.bg, 18, visual.border)
-        headerStatusDot.background = UiDraw.pill(this, visual.dot, 10)
+        headerStatusPill.background = UiDraw.pill(this, visual.bg, Dimen.full, visual.border)
+        headerStatusDot.background = UiDraw.pill(this, visual.dot, Dimen.full)
         headerStatusLabel.text = visual.label
         headerStatusLabel.setTextColor(visual.text)
 
         val inWorkspace = !settingsOpen && tab == AppTab.WORKSPACE
+        headerTitleView.role(if (inWorkspace) Type.TitleMd else Type.HeadlineMd)
         headerLogoView.visibility = if (inWorkspace) View.VISIBLE else View.GONE
         headerSearchBtn.visibility = if (inWorkspace) View.VISIBLE else View.GONE
         headerFilterBtn.visibility = if (inWorkspace) View.VISIBLE else View.GONE
-        headerSettingsBtn.visibility = if (settingsOpen) View.GONE else View.VISIBLE
         if (settingsOpen) {
             headerAddDeviceBtn.text = "Done"
-            headerAddDeviceBtn.background = UiDraw.card(this, theme.elevated, theme.borderStrong, 10)
-            headerAddDeviceBtn.setTextColor(theme.textPrimary)
+            headerAddDeviceBtn.background = UiDraw.card(this, theme.surfaceContainer, theme.outlineVariant, Dimen.bubble)
+            headerAddDeviceBtn.setTextColor(theme.onSurface)
             headerAddDeviceBtn.visibility = View.VISIBLE
         } else if (tab == AppTab.DEVICES) {
-            headerAddDeviceBtn.text = "+ Add"
-            headerAddDeviceBtn.background = UiDraw.pill(this, theme.primary, 10)
-            headerAddDeviceBtn.setTextColor(Color.WHITE)
+            headerAddDeviceBtn.text = "Pair"
+            headerAddDeviceBtn.background = UiDraw.pill(this, theme.primaryContainer, Dimen.full)
+            headerAddDeviceBtn.setTextColor(theme.onPrimaryContainer)
             headerAddDeviceBtn.visibility = View.VISIBLE
         } else {
             headerAddDeviceBtn.visibility = View.GONE
         }
 
         headerSearchBtn.setImageDrawable(
-            VectorIconDrawable(AppIcon.SEARCH, if (searchExpanded) theme.accent else theme.textSecondary, dp(20))
+            VectorIconDrawable(AppIcon.SEARCH, if (searchExpanded) theme.primary else theme.onSurfaceVariant, dp(Dimen.icon))
         )
         headerSearchBtn.background = UiDraw.pill(
-            this, if (searchExpanded) theme.primarySoftBg else Color.TRANSPARENT, 12,
-            if (searchExpanded) theme.primarySoftBorder else null
+            this, if (searchExpanded) theme.surfaceContainerLow else ColorScheme.clear, Dimen.chip,
+            if (searchExpanded) theme.outlineVariant else null
         )
         headerFilterBtn.setImageDrawable(
-            VectorIconDrawable(AppIcon.FILTER, if (filtersExpanded) theme.accent else theme.textSecondary, dp(20))
+            VectorIconDrawable(AppIcon.FILTER, if (filtersExpanded) theme.primary else theme.onSurfaceVariant, dp(Dimen.icon))
         )
         headerFilterBtn.background = UiDraw.pill(
-            this, if (filtersExpanded) theme.primarySoftBg else Color.TRANSPARENT, 12,
-            if (filtersExpanded) theme.primarySoftBorder else null
-        )
-        headerSettingsBtn.setImageDrawable(
-            VectorIconDrawable(AppIcon.SETTINGS, if (settingsOpen) theme.accent else theme.textSecondary, dp(20))
-        )
-        headerSettingsBtn.background = UiDraw.pill(
-            this, if (settingsOpen) theme.primarySoftBg else Color.TRANSPARENT, 12,
-            if (settingsOpen) theme.primarySoftBorder else null
+            this, if (filtersExpanded) theme.surfaceContainerLow else ColorScheme.clear, Dimen.chip,
+            if (filtersExpanded) theme.outlineVariant else null
         )
 
         when {
@@ -781,8 +813,8 @@ class SenderActivity : Activity() {
             LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setBackgroundColor(theme.primarySoftBg)
-                setPadding(dp(14), dp(6), dp(12), dp(6))
+                setBackgroundColor(theme.surfaceContainerLow)
+                setPadding(dp(Dimen.lg), dp(Dimen.sm), dp(Dimen.md), dp(Dimen.sm))
                 val label = when {
                     engine.incomingRemoteSessionId != null && engine.outgoingRemoteSessionId != null -> "Remote control active"
                     engine.incomingRemoteSessionId != null -> "${peerDisplayName()} remote session active"
@@ -790,9 +822,8 @@ class SenderActivity : Activity() {
                 }
                 addView(TextView(context).apply {
                     text = label
-                    textSize = 12.5f
-                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    setTextColor(theme.accent)
+                    role(Type.LabelMd)
+                    setTextColor(theme.primary)
                 }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
                 addView(UiKit.compactChip(context, theme, "Stop") {
                     engine.stopIncomingRemoteControl()
@@ -805,22 +836,22 @@ class SenderActivity : Activity() {
         approvalBar = engine.approval?.let { pending ->
             LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setBackgroundColor(theme.warningBg)
-                setPadding(dp(14), dp(10), dp(14), dp(10))
+                setBackgroundColor(theme.surfaceContainerHigh)
+                setPadding(dp(Dimen.lg), dp(Dimen.md), dp(Dimen.lg), dp(Dimen.md))
                 addView(TextView(context).apply {
                     text = if (pending.isSession) {
                         "Allow ${engine.peerName} to view MeldHop previews and send navigation/keyboard inputs?"
                     } else {
                         "Allow ${engine.peerName} to use ${pending.command} once?"
                     }
-                    textSize = 13f
-                    setTextColor(theme.textPrimary)
-                    setPadding(0, 0, 0, dp(8))
+                    role(Type.BodyMd)
+                    setTextColor(theme.onSurface)
+                    setPadding(0, 0, 0, dp(Dimen.sm))
                 })
                 addView(LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
                     addView(UiKit.secondaryButton(context, theme, "Deny") { pending.result.offer(false) },
-                        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
+                        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(Dimen.sm) })
                     addView(UiKit.primaryButton(context, theme, if (pending.isSession) "Approve" else "Allow once") {
                         pending.result.offer(true)
                     }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -846,7 +877,7 @@ class SenderActivity : Activity() {
             } else {
                 engine.activeTransferLabel
             }
-            activeTransferBar.isIndeterminate = engine.activeTotal <= 0L
+            activeTransferBar.visibility = if (engine.activeTotal > 0L) View.VISIBLE else View.GONE
             activeTransferBar.progress = pct
         } else {
             activeTransferCard.visibility = View.GONE
@@ -861,28 +892,35 @@ class SenderActivity : Activity() {
             clipboardSubmittedUntilMs = clipboardSubmittedUntilMs
         )
 
-        bottomNavBar.visibility = if (settingsOpen) View.GONE else View.VISIBLE
         for ((t, views) in navViews) {
-            val active = (t == tab)
+            val active = if (settingsOpen) t == null else t == tab || (t == AppTab.DEVICES && tab == AppTab.REMOTE)
             views.container.isSelected = active
-            val tint = if (active) theme.accent else theme.textMuted
+            val tint = if (active) theme.primary else theme.onSurfaceVariant
             val iconKind = when (t) {
                 AppTab.WORKSPACE -> AppIcon.WORKSPACE
                 AppTab.FILES -> AppIcon.FILES
                 AppTab.REMOTE -> AppIcon.REMOTE
                 AppTab.DEVICES -> AppIcon.DEVICES
+                null -> AppIcon.SETTINGS
             }
-            views.container.background = UiDraw.pill(this, if (active) theme.primarySoftBg else Color.TRANSPARENT, 12)
-            views.icon.setImageDrawable(VectorIconDrawable(iconKind, tint, dp(21)))
+            views.icon.background = UiDraw.pill(this, if (active) theme.secondaryContainer else ColorScheme.clear)
+            views.icon.setPadding(dp(Dimen.md), dp(Dimen.xs), dp(Dimen.md), dp(Dimen.xs))
+            views.icon.setImageDrawable(VectorIconDrawable(iconKind, if (active) theme.onSecondaryContainer else tint, dp(Dimen.icon)))
             views.label.setTextColor(tint)
-            views.label.typeface = if (active) Typeface.create("sans-serif-medium", Typeface.BOLD) else Typeface.SANS_SERIF
+            views.label.role(Type.LabelSm)
         }
 
         updateSharePreviewModal()
 
         val key = "${settingsOpen}|${tab}|${filesSub}|${engine.peerJson != null}|${searchExpanded}|${filtersExpanded}|${inboxCategory}|${pendingShareText != null}"
+        if (renderedScreenKey?.substringBeforeLast("|") != key.substringBeforeLast("|")) {
+            contentContainer.animate().cancel()
+            contentContainer.alpha = 0f
+            contentContainer.animate().alpha(1f).setDuration(Motion.enter)
+                .setInterpolator(Motion.easeOut).start()
+        }
         val sameWorkspaceScreen = !forceRebuild &&
-            renderedThemeDark == theme.dark &&
+            renderedTheme === theme &&
             inWorkspace &&
             renderedScreenKey == key
 
@@ -893,13 +931,13 @@ class SenderActivity : Activity() {
         }
 
         forceRebuild = false
-        renderedThemeDark = theme.dark
+        renderedTheme = theme
         renderedScreenKey = key
 
         when {
             settingsOpen -> {
                 scrollToLatestBtn.visibility = View.GONE
-                settingsScreen.render(contentContainer, theme, themeMode)
+                settingsScreen.render(contentContainer, theme, appearance)
                 contentScroll.post { contentScroll.scrollTo(0, 0) }
             }
             tab == AppTab.WORKSPACE -> {
@@ -944,7 +982,7 @@ class SenderActivity : Activity() {
         val child = contentScroll.getChildAt(0) ?: return
         val maxScroll = (child.height - contentScroll.height).coerceAtLeast(0)
         val distFromBottom = maxScroll - scrollY
-        scrollToLatestBtn.visibility = if (maxScroll > dp(180) && distFromBottom > dp(120)) View.VISIBLE else View.GONE
+        scrollToLatestBtn.visibility = if (maxScroll > dp(Dimen.touchpad) && distFromBottom > dp(Dimen.attachmentPreview)) View.VISIBLE else View.GONE
     }
 
     // Overlays (Share Preview, Clipboard Review, Lightbox Preview)
@@ -959,10 +997,10 @@ class SenderActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             isClickable = true
         }
-        val handle = View(this).apply { background = UiDraw.pill(this@SenderActivity, Color.parseColor("#94A3B8"), 4) }
-        sharePreviewSheet.addView(handle, LinearLayout.LayoutParams(dp(40), dp(4)).apply {
+        val handle = View(this).apply { background = UiDraw.pill(this@SenderActivity, theme.outline, Dimen.full) }
+        sharePreviewSheet.addView(handle, LinearLayout.LayoutParams(dp(Dimen.mark), dp(Dimen.xs)).apply {
             gravity = Gravity.CENTER_HORIZONTAL
-            bottomMargin = dp(12)
+            bottomMargin = dp(Dimen.md)
         })
 
         val headerRow = LinearLayout(this).apply {
@@ -971,14 +1009,12 @@ class SenderActivity : Activity() {
         }
         val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         sharePreviewSourceView = TextView(this).apply {
-            textSize = 11.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(theme.accent)
+            role(Type.LabelMd)
+            setTextColor(theme.primary)
         }
         sharePreviewTitle = TextView(this).apply {
-            textSize = 18f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(theme.textPrimary)
+            role(Type.HeadlineMd)
+            setTextColor(theme.onSurface)
         }
         titleCol.addView(sharePreviewSourceView)
         titleCol.addView(sharePreviewTitle)
@@ -986,14 +1022,14 @@ class SenderActivity : Activity() {
         headerRow.addView(UiKit.secondaryButton(this, theme, "Cancel") { dismissSharePreview() })
         sharePreviewSheet.addView(headerRow, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(10) })
+        ).apply { bottomMargin = dp(Dimen.md) })
 
         val previewScroll = ScrollView(this)
         sharePreviewItemsHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         previewScroll.addView(sharePreviewItemsHost)
         sharePreviewSheet.addView(previewScroll, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(10) })
+        ).apply { bottomMargin = dp(Dimen.md) })
 
         sharePreviewFilenameBlock = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1001,16 +1037,15 @@ class SenderActivity : Activity() {
         }
         sharePreviewFilenameBlock.addView(TextView(this).apply {
             text = "Filename"
-            textSize = 11.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(theme.textMuted)
-            setPadding(dp(2), 0, dp(2), dp(4))
+            role(Type.LabelMd)
+            setTextColor(theme.onSurfaceVariant)
+            setPadding(dp(Dimen.xs), 0, dp(Dimen.xs), dp(Dimen.xs))
         })
         sharePreviewFilenameInput = EditText(this).apply {
-            textSize = 14f
+            role(Type.BodyMd)
             isSingleLine = true
-            minimumHeight = dp(48)
-            setPadding(dp(12), dp(9), dp(12), dp(9))
+            minimumHeight = dp(Dimen.target)
+            setPadding(dp(Dimen.md), dp(Dimen.sm), dp(Dimen.md), dp(Dimen.sm))
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
                 override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
@@ -1019,55 +1054,51 @@ class SenderActivity : Activity() {
         }
         sharePreviewFilenameBlock.addView(sharePreviewFilenameInput, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(10) })
+        ).apply { bottomMargin = dp(Dimen.md) })
         sharePreviewSheet.addView(sharePreviewFilenameBlock)
 
         val destCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(48)
-            background = UiDraw.card(this@SenderActivity, theme.bg, theme.border, 12)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            minimumHeight = dp(Dimen.target)
+            background = UiDraw.card(this@SenderActivity, theme.surface, theme.outlineVariant, Dimen.bubble)
+            setPadding(dp(Dimen.md), dp(Dimen.md), dp(Dimen.md), dp(Dimen.md))
             setOnClickListener { chooseChat(null) }
         }
         sharePreviewDestLabel = TextView(this).apply {
-            textSize = 13.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(theme.textPrimary)
+            role(Type.LabelLg)
+            setTextColor(theme.onSurface)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        sharePreviewDestDot = View(this)
         sharePreviewDestState = TextView(this).apply {
-            textSize = 12f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            role(Type.LabelMd)
         }
-        destCard.addView(sharePreviewDestLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
-        destCard.addView(sharePreviewDestDot, LinearLayout.LayoutParams(dp(8), dp(8)).apply { rightMargin = dp(6) })
+        destCard.addView(sharePreviewDestLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(Dimen.sm) })
         destCard.addView(sharePreviewDestState)
         sharePreviewSheet.addView(destCard, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(10) })
+        ).apply { bottomMargin = dp(Dimen.md) })
 
         sharePreviewUnpairedNote = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = UiDraw.card(this@SenderActivity, theme.warningBg, theme.warningBorder, 10)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = UiDraw.card(this@SenderActivity, theme.onWarning, theme.outlineVariant, Dimen.bubble)
+            setPadding(dp(Dimen.md), dp(Dimen.sm), dp(Dimen.md), dp(Dimen.sm))
             visibility = View.GONE
         }
         sharePreviewUnpairedNote.addView(TextView(this).apply {
             text = "Pair a Windows PC under Devices first."
-            textSize = 12.5f
+            role(Type.BodySm)
             setTextColor(theme.warning)
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(Dimen.sm) })
         sharePreviewUnpairedNote.addView(UiKit.compactChip(this, theme, "Devices") {
             dismissSharePreview()
             switchTab(AppTab.DEVICES)
         })
         sharePreviewSheet.addView(sharePreviewUnpairedNote, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(10) })
+        ).apply { bottomMargin = dp(Dimen.md) })
 
         sharePreviewSendBtn = UiKit.primaryButton(this, theme, "Send") {
             if (engine.peerJson == null) {
@@ -1095,23 +1126,24 @@ class SenderActivity : Activity() {
 
     private fun updateSharePreviewModal() {
         if (pendingShareUris.isEmpty()) {
-            sharePreviewOverlay.visibility = View.GONE
+            sharePreviewOverlay.showSurface(false)
             renderedShareUrisRef = null
             return
         }
-        sharePreviewOverlay.visibility = View.VISIBLE
-        sharePreviewTitle.setTextColor(theme.textPrimary)
-        sharePreviewSourceView.setTextColor(theme.accent)
-        sharePreviewFilenameInput.setTextColor(theme.textPrimary)
-        sharePreviewFilenameInput.background = UiDraw.card(this, theme.bg, theme.borderStrong, 12)
+        sharePreviewOverlay.showSurface(true)
+        sharePreviewTitle.setTextColor(theme.onSurface)
+        sharePreviewSourceView.setTextColor(theme.primary)
+        sharePreviewFilenameInput.setTextColor(theme.onSurface)
+        sharePreviewFilenameInput.background = UiDraw.field(this, theme, theme.surface)
         val peerName = peerDisplayName()
         val visual = resolveConnectionVisual()
         sharePreviewSourceView.text = shareSourceTag
         sharePreviewDestLabel.text = "Destination · $peerName"
-        sharePreviewDestLabel.setTextColor(theme.textPrimary)
-        sharePreviewDestDot.background = UiDraw.pill(this, visual.dot, 10)
+        sharePreviewDestLabel.setTextColor(theme.onSurface)
         sharePreviewDestState.text = visual.label
         sharePreviewDestState.setTextColor(visual.text)
+        sharePreviewDestState.background = UiDraw.pill(this, visual.bg, stroke = visual.border)
+        sharePreviewDestState.setPadding(dp(Dimen.sm), dp(Dimen.xs), dp(Dimen.sm), dp(Dimen.xs))
         sharePreviewUnpairedNote.visibility = if (engine.peerJson == null) View.VISIBLE else View.GONE
 
         if (renderedShareUrisRef === pendingShareUris && sharePreviewItemsHost.childCount > 0) return
@@ -1128,35 +1160,34 @@ class SenderActivity : Activity() {
             val bmp = decodePreviewBitmap(uri, name, 720)
             if (bmp != null) {
                 val imgFrame = FrameLayout(this).apply {
-                    background = UiDraw.card(this@SenderActivity, theme.thumbBg, theme.border, 16)
-                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                    background = UiDraw.card(this@SenderActivity, theme.surfaceContainer, theme.outlineVariant, Dimen.card)
+                    setPadding(dp(Dimen.sm), dp(Dimen.sm), dp(Dimen.sm), dp(Dimen.sm))
                 }
                 imgFrame.addView(ImageView(this).apply {
                     setImageBitmap(bmp)
                     scaleType = ImageView.ScaleType.FIT_CENTER
                     adjustViewBounds = true
-                    maxHeight = dp(200)
+                    maxHeight = dp(Dimen.modalPreview)
                     clipToOutline = true
-                    outlineProvider = UiDraw.roundedOutline(this@SenderActivity, 10)
+                    outlineProvider = UiDraw.roundedOutline(this@SenderActivity, Dimen.bubble)
                 }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
                 sharePreviewItemsHost.addView(imgFrame, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(8) })
+                ).apply { bottomMargin = dp(Dimen.sm) })
             }
-            sharePreviewItemsHost.addView(UiKit.surfaceCard(this, theme, bg = theme.bg, radiusDp = 12) {
+            sharePreviewItemsHost.addView(UiKit.surfaceCard(this, theme, bg = theme.surface, radiusDp = Dimen.bubble) {
                 addView(TextView(this@SenderActivity).apply {
                     text = name
-                    textSize = 14f
-                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    setTextColor(theme.textPrimary)
+                    role(Type.LabelLg)
+                    setTextColor(theme.onSurface)
                     maxLines = 2
                     ellipsize = TextUtils.TruncateAt.END
                 })
                 sizeBytes?.let {
                     addView(TextView(this@SenderActivity).apply {
                         text = engine.formatBytes(it)
-                        textSize = 12f
-                        setTextColor(theme.textMuted)
+                        role(Type.BodySm)
+                        setTextColor(theme.onSurfaceVariant)
                     })
                 }
             })
@@ -1168,8 +1199,8 @@ class SenderActivity : Activity() {
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    background = UiDraw.card(this@SenderActivity, theme.bg, theme.border, 12)
-                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    background = UiDraw.card(this@SenderActivity, theme.surface, theme.outlineVariant, Dimen.bubble)
+                    setPadding(dp(Dimen.md), dp(Dimen.sm), dp(Dimen.md), dp(Dimen.sm))
                 }
                 val bmp = decodePreviewBitmap(uri, name, 192)
                 if (bmp != null) {
@@ -1177,34 +1208,33 @@ class SenderActivity : Activity() {
                         setImageBitmap(bmp)
                         scaleType = ImageView.ScaleType.CENTER_CROP
                         clipToOutline = true
-                        outlineProvider = UiDraw.roundedOutline(this@SenderActivity, 8)
-                    }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(10) })
+                        outlineProvider = UiDraw.roundedOutline(this@SenderActivity, Dimen.chip)
+                    }, LinearLayout.LayoutParams(dp(Dimen.target), dp(Dimen.target)).apply { rightMargin = dp(Dimen.md) })
                 } else {
                     row.addView(
-                        UiKit.badge(this, UiKit.fileTypeBadge(name, "file"), theme.primarySoftBg, theme.accent, theme.primarySoftBorder),
-                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(10) }
+                        UiKit.badge(this, UiKit.fileTypeBadge(name, "file"), theme.surfaceContainerLow, theme.primary, theme.outlineVariant),
+                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(Dimen.md) }
                     )
                 }
                 val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                 info.addView(TextView(this).apply {
                     text = name
-                    textSize = 13.5f
-                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    setTextColor(theme.textPrimary)
+                    role(Type.LabelLg)
+                    setTextColor(theme.onSurface)
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                 })
                 sizeBytes?.let {
                     info.addView(TextView(this).apply {
                         text = engine.formatBytes(it)
-                        textSize = 12f
-                        setTextColor(theme.textMuted)
+                        role(Type.BodySm)
+                        setTextColor(theme.onSurfaceVariant)
                     })
                 }
                 row.addView(info, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
                 sharePreviewItemsHost.addView(row, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(6) })
+                ).apply { bottomMargin = dp(Dimen.sm) })
             }
         }
     }
@@ -1212,7 +1242,7 @@ class SenderActivity : Activity() {
     private fun dismissSharePreview() {
         pendingShareUris = emptyList()
         renderedShareUrisRef = null
-        sharePreviewOverlay.visibility = View.GONE
+        sharePreviewOverlay.showSurface(false)
         forceRebuild = true
         render()
     }
@@ -1221,45 +1251,44 @@ class SenderActivity : Activity() {
         clipboardModalOverlay = FrameLayout(this).apply {
             visibility = View.GONE
             isClickable = true
-            setOnClickListener { clipboardModalOverlay.visibility = View.GONE }
+            setOnClickListener { clipboardModalOverlay.showSurface(false) }
         }
         clipboardModalCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(16), dp(18), dp(16))
+            setPadding(dp(Dimen.lg), dp(Dimen.lg), dp(Dimen.lg), dp(Dimen.lg))
             isClickable = true
         }
         clipboardModalCard.addView(TextView(this).apply {
             text = "Share clipboard"
-            textSize = 17f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(theme.textPrimary)
+            role(Type.TitleMd)
+            setTextColor(theme.onSurface)
         })
         clipboardModalCard.addView(TextView(this).apply {
             text = "Review clipboard text before sending to ${peerDisplayName()}."
-            textSize = 12.5f
-            setTextColor(theme.textMuted)
-            setPadding(0, dp(4), 0, dp(10))
+            role(Type.BodySm)
+            setTextColor(theme.onSurfaceVariant)
+            setPadding(0, dp(Dimen.xs), 0, dp(Dimen.md))
         })
         val box = ScrollView(this).apply {
-            background = UiDraw.card(this@SenderActivity, theme.bg, theme.border, 12)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = UiDraw.card(this@SenderActivity, theme.surface, theme.outlineVariant, Dimen.bubble)
+            setPadding(dp(Dimen.md), dp(Dimen.md), dp(Dimen.md), dp(Dimen.md))
         }
-        clipboardModalTextView = TextView(this).apply { textSize = 13.5f }
+        clipboardModalTextView = TextView(this).apply { role(Type.BodyMd) }
         box.addView(clipboardModalTextView)
         clipboardModalCard.addView(box, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(140)
-        ).apply { bottomMargin = dp(12) })
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(Dimen.filePreview)
+        ).apply { bottomMargin = dp(Dimen.md) })
 
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
         }
         btnRow.addView(UiKit.secondaryButton(this, theme, "Cancel") {
-            clipboardModalOverlay.visibility = View.GONE
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) })
+            clipboardModalOverlay.showSurface(false)
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(Dimen.sm) })
         btnRow.addView(UiKit.primaryButton(this, theme, "Send clipboard") {
             val text = clipboardDraftText?.trim().orEmpty()
-            clipboardModalOverlay.visibility = View.GONE
+            clipboardModalOverlay.showSurface(false)
             if (text.isNotEmpty()) {
                 engine.sendTextItem("Clipboard", text) { ok, _ ->
                     if (ok) clipboardSubmittedUntilMs = System.currentTimeMillis() + 3500L
@@ -1283,7 +1312,7 @@ class SenderActivity : Activity() {
         }
         clipboardDraftText = text
         clipboardModalTextView.text = text
-        clipboardModalOverlay.visibility = View.VISIBLE
+        clipboardModalOverlay.showSurface(true)
     }
 
     private fun buildImagePreviewOverlay() {
@@ -1294,7 +1323,7 @@ class SenderActivity : Activity() {
         }
         imagePreviewCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(16))
+            setPadding(dp(Dimen.lg), dp(Dimen.lg), dp(Dimen.lg), dp(Dimen.lg))
             isClickable = true
         }
         val topRow = LinearLayout(this).apply {
@@ -1303,45 +1332,44 @@ class SenderActivity : Activity() {
         }
         val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         imagePreviewTitle = TextView(this).apply {
-            textSize = 15.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            role(Type.TitleMd)
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
         imagePreviewMeta = TextView(this).apply {
-            textSize = 12f
-            setPadding(0, dp(2), 0, 0)
+            role(Type.BodySm)
+            setPadding(0, dp(Dimen.xs), 0, 0)
         }
         titleCol.addView(imagePreviewTitle)
         titleCol.addView(imagePreviewMeta)
-        topRow.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
+        topRow.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(Dimen.sm) })
         topRow.addView(UiKit.secondaryButton(this, theme, "Close") { dismissImagePreview() })
         imagePreviewCard.addView(topRow, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(10) })
+        ).apply { bottomMargin = dp(Dimen.md) })
 
         val frame = FrameLayout(this).apply {
-            background = UiDraw.card(this@SenderActivity, theme.bg, theme.border, 12)
-            setPadding(dp(6), dp(6), dp(6), dp(6))
+            background = UiDraw.card(this@SenderActivity, theme.surface, theme.outlineVariant, Dimen.bubble)
+            setPadding(dp(Dimen.sm), dp(Dimen.sm), dp(Dimen.sm), dp(Dimen.sm))
         }
         imagePreviewImage = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             adjustViewBounds = true
-            maxHeight = dp(360)
+            maxHeight = dp(Dimen.previewMax)
         }
         frame.addView(imagePreviewImage, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER
         ))
         imagePreviewCard.addView(frame, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(12) })
+        ).apply { bottomMargin = dp(Dimen.md) })
 
         imagePreviewActionsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         imagePreviewActionsRow.addView(UiKit.secondaryButton(this, theme, "Open externally") {
             val item = previewingImageItem ?: return@secondaryButton
             val path = previewingImageLocalPath ?: return@secondaryButton
             openLocalFile(path, item.title)
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(Dimen.sm) })
         imagePreviewActionsRow.addView(UiKit.primaryButton(this, theme, "Save to Downloads") {
             val item = previewingImageItem ?: return@primaryButton
             val path = previewingImageLocalPath ?: return@primaryButton
@@ -1350,7 +1378,7 @@ class SenderActivity : Activity() {
         imagePreviewCard.addView(imagePreviewActionsRow)
 
         imagePreviewSentNote = TextView(this).apply {
-            textSize = 12.5f
+            role(Type.BodySm)
             visibility = View.GONE
         }
         imagePreviewCard.addView(imagePreviewSentNote)
@@ -1376,11 +1404,11 @@ class SenderActivity : Activity() {
             imagePreviewSentNote.text = "Sent to ${item.sender.ifBlank { peerDisplayName() }} · Cached thumbnail"
             imagePreviewSentNote.visibility = View.VISIBLE
         }
-        imagePreviewOverlay.visibility = View.VISIBLE
+        imagePreviewOverlay.showSurface(true)
     }
 
     private fun dismissImagePreview() {
-        imagePreviewOverlay.visibility = View.GONE
+        imagePreviewOverlay.showSurface(false)
         previewingImageItem = null
         previewingImageLocalPath = null
         imagePreviewImage.setImageDrawable(null)
@@ -1403,7 +1431,7 @@ class SenderActivity : Activity() {
                     inboxSearch = ""
                     manualIpDraft = engine.getManualPeerIp()
                     clipboardDraftText = null
-                    clipboardModalOverlay.visibility = View.GONE
+                    clipboardModalOverlay.showSurface(false)
                     shouldScrollWorkspaceToBottom = true
                     forceRebuild = true
                     render()
@@ -1543,7 +1571,7 @@ class SenderActivity : Activity() {
                     qr.trimStart().startsWith("{") -> qr.trim()
                     else -> {
                         UiDraw.themedAlertBuilder(this, theme)
-                            .setMessage("Open Devices -> + Add device on Windows MeldHop and scan its pairing QR.")
+                            .setMessage("Open Devices and choose Add device on Windows and scan its pairing QR.")
                             .setPositiveButton("OK", null).show()
                         return
                     }

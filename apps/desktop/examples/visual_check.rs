@@ -1,4 +1,4 @@
-//! Developer-only W1–W6 visual render harness. Does not open installed credentials or start a listener.
+//! Developer-only W1–W7 visual render harness. Does not open installed credentials or start a listener.
 #[cfg(not(windows))]
 fn main() {}
 
@@ -187,10 +187,6 @@ mod fixture {
 
     impl eframe::App for Capture {
         fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-            if !self.app.theme_applied {
-                configure_ui(ctx);
-                self.app.mark_theme_applied();
-            }
             if self.frame == 0 {
                 match self.page {
                     1 => {
@@ -227,6 +223,11 @@ mod fixture {
                         self.app.apply_theme(ctx, ThemeMode::Light);
                         self.app.tab = NavTab::Devices;
                     }
+                    7 => {
+                        self.app.apply_theme(ctx, ThemeMode::Dark);
+                        self.app.tab = NavTab::Devices;
+                        self.app.adding_device = true;
+                    }
                     _ => {
                         self.app.apply_theme(ctx, ThemeMode::Dark);
                         self.app.tab = NavTab::Settings;
@@ -260,7 +261,7 @@ mod fixture {
                 self.frame = 0;
                 self.page += 1;
             }
-            if self.page > 6 || self.frame > 120 {
+            if self.page > 7 || self.frame > 120 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             ctx.request_repaint();
@@ -273,7 +274,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all("target/visual-fixtures")?;
     let app = fixture::Capture::new()?;
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default().with_inner_size([1280., 800.]),
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_decorations(false)
+            .with_inner_size(app::WINDOW_SIZE)
+            .with_min_inner_size(app::MIN_WINDOW_SIZE),
         ..Default::default()
     };
     eframe::run_native(
@@ -281,8 +285,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         options,
         Box::new(move |cc| {
             crate::app::configure_ui(&cc.egui_ctx);
-            let mut app = app;
-            app.app.mark_theme_applied();
             Ok(Box::new(app))
         }),
     )?;

@@ -5,8 +5,8 @@ impl MeldHopApp {
         let p = self.palette;
 
         egui::Frame::new()
-            .fill(p.bg)
-            .inner_margin(Margin::same(20))
+            .fill(p.surface)
+            .inner_margin(Margin::same(XL as i8))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("downloads_scroll")
@@ -20,29 +20,29 @@ impl MeldHopApp {
                                 "Download handoff & continuity",
                                 Some("Share a URL to your phone or run resumable HTTPS downloads verified with Range, ETag, and SHA-256."),
                             );
-                            ui.add_space(10.0);
+                            ui.add_space(MD);
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("URL:").size(12.5).color(p.text_secondary));
+                                ui.label(RichText::new("URL:").role(Type::BodySm).color(p.on_surface_variant));
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.dl_url_input)
                                         .hint_text("https://example.com/archive.zip")
-                                        .desired_width(360.0),
+                                        .desired_width(TOOLBAR),
                                 );
                             });
-                            ui.add_space(6.0);
+                            ui.add_space(SM);
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new("Filename:")
-                                        .size(12.5)
-                                        .color(p.text_secondary),
+                                        .role(Type::BodySm)
+                                        .color(p.on_surface_variant),
                                 );
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.dl_filename_input)
                                         .hint_text("Optional display filename")
-                                        .desired_width(260.0),
+                                        .desired_width(PREVIEW_WIDTH),
                                 );
                             });
-                            ui.add_space(10.0);
+                            ui.add_space(MD);
                             let can_send =
                                 self.peer.is_some() && !self.dl_url_input.trim().is_empty();
                             if components::primary_button(
@@ -78,14 +78,14 @@ impl MeldHopApp {
                             }
                         });
 
-                        ui.add_space(12.0);
+                        ui.add_space(MD);
                         let peer_name = self.peer_label().to_string();
                         let handoffs = self.download_handoffs.clone();
                         if handoffs.is_empty() {
                             ui.label(
                                 RichText::new("No download links shared yet.")
-                                    .size(13.0)
-                                    .color(p.text_secondary),
+                                    .role(Type::BodyMd)
+                                    .color(p.on_surface_variant),
                             );
                             return;
                         }
@@ -95,15 +95,13 @@ impl MeldHopApp {
                                 let title = dl.filename.as_deref().unwrap_or(&dl.url);
                                 ui.label(
                                     RichText::new(title)
-                                        .size(13.5)
-                                        .color(p.text_primary)
-                                        .family(semibold())
-                                        .strong(),
+                                        .role(Type::TitleSm)
+                                        .color(p.on_surface),
                                 );
                                 ui.label(
                                     RichText::new(&dl.url)
-                                        .size(12.0)
-                                        .color(p.accent_text),
+                                        .role(Type::BodySm)
+                                        .color(p.primary),
                                 );
                                 let dir_label = if dl.direction == "sent" {
                                     format!("To {peer_name}")
@@ -125,7 +123,7 @@ impl MeldHopApp {
                                         }
                                     })
                                     .unwrap_or_default();
-                                ui.add_space(2.0);
+                                ui.add_space(XS);
                                 ui.label(
                                     RichText::new(format!(
                                         "{dir_label}{total_str}{} · {} · {}",
@@ -133,8 +131,8 @@ impl MeldHopApp {
                                         if dl.status == "received_handoff" { "Link received" } else { dl.status.as_str() },
                                         components::format_time_short(&dl.created_at)
                                     ))
-                                    .size(11.5)
-                                    .color(p.text_secondary),
+                                    .role(Type::BodySm)
+                                    .color(p.on_surface_variant),
                                 );
                                 let dl_dir = crate::download_manager::download_dir(&self.root, dl.id);
                                 let offer =
@@ -154,10 +152,10 @@ impl MeldHopApp {
                                     } else {
                                         0.0
                                     };
-                                    ui.add_space(4.0);
+                                    ui.add_space(XS);
                                     ui.add(
                                         egui::ProgressBar::new(frac)
-                                            .desired_width(260.0)
+                                            .desired_width(PREVIEW_WIDTH)
                                             .text(format!(
                                                 "Checkpoint: {} / {}",
                                                 format_bytes(p_bytes),
@@ -167,24 +165,25 @@ impl MeldHopApp {
                                     if dl.status == "Restart required" {
                                         ui.label(
                                             RichText::new("Resource changed or Range ignored on server. Use Restart cleanly.")
-                                                .size(11.5)
+                                                .role(Type::BodySm)
                                                 .color(p.error),
                                         );
                                     }
                                 } else if let Some((_path, sha, total)) =
                                     crate::download_manager::completed_file(&dl_dir)
                                 {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "Verified complete ({}) · SHA-256 {}",
-                                            format_bytes(total),
-                                            &sha[..12.min(sha.len())]
-                                        ))
-                                        .size(11.5)
-                                        .color(p.success),
-                                    );
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("Complete · {} · SHA-256", format_bytes(total)))
+                                                .role(Type::BodySm)
+                                                .color(p.on_surface_variant),
+                                        );
+                                        ui.label(RichText::new(sha.chars().take(12).collect::<String>())
+                                            .role(Type::MonoSm).color(p.on_surface))
+                                            .on_hover_text(RichText::new(sha).role(Type::MonoSm));
+                                    });
                                 }
-                                ui.add_space(8.0);
+                                ui.add_space(SM);
                                 ui.horizontal_wrapped(|ui| {
                                     if dl.url.to_ascii_lowercase().starts_with("https://") {
                                         if let Some((completed_path, _, _)) =
@@ -332,14 +331,13 @@ impl MeldHopApp {
                                     if self.is_copied_recently(&target) {
                                         ui.label(
                                             RichText::new("Copied")
-                                                .size(12.0)
-                                                .color(p.success)
-                                                .family(semibold()),
+                                                .role(Type::LabelMd)
+                                                .color(p.primary),
                                         );
                                     }
                                 });
                             });
-                            ui.add_space(8.0);
+                            ui.add_space(SM);
                         }
                     });
             });

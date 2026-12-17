@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Typeface
 import android.os.SystemClock
 import android.util.Base64
 import android.view.Gravity
@@ -31,7 +30,7 @@ class RemoteScreen(
     private var lastPreviewBmp: Bitmap? = null
     private var draftText: String = ""
 
-    fun render(container: LinearLayout, theme: MeldTheme) {
+    fun render(container: LinearLayout, theme: ColorScheme) {
         val d = { v: Int -> UiDraw.dp(activity, v) }
         container.removeAllViews()
         if (pendingPeer != engine.peerJson || !engine.deviceStateLabel().startsWith("Reachable")) pendingPeer = null
@@ -43,7 +42,7 @@ class RemoteScreen(
         }
 
         if (engine.peerJson == null) {
-            container.addView(UiKit.surfaceCard(activity, theme, radiusDp = 16) {
+            container.addView(UiKit.surfaceCard(activity, theme) {
                 addView(UiKit.sectionHeader(
                     activity, theme,
                     "No device paired",
@@ -51,7 +50,7 @@ class RemoteScreen(
                 ))
                 addView(UiKit.primaryButton(activity, theme, "Add device") { onOpenDevices() }, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = d(8) })
+                ).apply { topMargin = d(Dimen.sm) })
             })
             return
         }
@@ -65,13 +64,13 @@ class RemoteScreen(
         if (!reachable) {
             container.addView(UiKit.surfaceCard(
                 activity, theme,
-                bg = theme.warningBg,
-                stroke = theme.warningBorder,
-                radiusDp = 14
+                bg = theme.onWarning,
+                stroke = theme.outlineVariant,
+                radiusDp = Dimen.card
             ) {
                 addView(TextView(activity).apply {
                     text = "$peer is offline. Remote controls require an active local connection."
-                    textSize = 13f
+                    role(Type.BodyMd)
                     setTextColor(theme.warning)
                 })
                 addView(UiKit.primaryButton(activity, theme, "Reconnect") {
@@ -79,46 +78,45 @@ class RemoteScreen(
                     engine.probePeer()
                 }, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = d(8) })
+                ).apply { topMargin = d(Dimen.sm) })
             }, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = d(12) })
+            ).apply { bottomMargin = d(Dimen.md) })
         } else if (!remoteAllowed) {
             container.addView(UiKit.surfaceCard(
                 activity, theme,
-                bg = theme.primarySoftBg,
-                stroke = theme.primarySoftBorder,
-                radiusDp = 14
+                bg = theme.surfaceContainerLow,
+                stroke = theme.outlineVariant,
+                radiusDp = Dimen.card
             ) {
                 addView(TextView(activity).apply {
                     text = "Enable 'Interactive remote control sessions' on $peer (under Devices) to unlock full touchpad, keyboard, presentation, and screen preview."
-                    textSize = 12.5f
-                    setTextColor(theme.accent)
+                    role(Type.BodySm)
+                    setTextColor(theme.primary)
                 })
             }, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = d(12) })
+            ).apply { bottomMargin = d(Dimen.md) })
         }
 
         // Session & Screen Preview card
-        container.addView(UiKit.surfaceCard(activity, theme, radiusDp = 16) {
+        container.addView(UiKit.surfaceCard(activity, theme) {
             val top = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
             top.addView(TextView(activity).apply {
                 text = "PC remote session"
-                textSize = 15.5f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(theme.textPrimary)
+                role(Type.TitleMd)
+                setTextColor(theme.onSurface)
             }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             top.addView(
                 UiKit.badge(
                     activity,
                     if (sid != null) "Active" else if (pendingPeer != null) "Pending" else "Idle",
-                    if (sid != null) theme.successBg else theme.elevated,
-                    if (sid != null) theme.success else theme.textMuted,
-                    if (sid != null) theme.successBorder else theme.border
+                    if (sid != null) theme.surfaceContainerLow else theme.surfaceContainer,
+                    if (sid != null) theme.primary else theme.onSurfaceVariant,
+                    if (sid != null) theme.outlineVariant else theme.outlineVariant
                 )
             )
             addView(top)
@@ -136,15 +134,15 @@ class RemoteScreen(
             if (idleHint.isNotBlank()) {
                 addView(TextView(activity).apply {
                     text = idleHint
-                    textSize = 12.5f
-                    setTextColor(theme.accent)
-                    setPadding(0, d(6), 0, 0)
+                    role(Type.BodySm)
+                    setTextColor(theme.primary)
+                    setPadding(0, d(Dimen.sm), 0, 0)
                 })
             }
 
             val btnRow = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
-                setPadding(0, d(10), 0, 0)
+                setPadding(0, d(Dimen.md), 0, 0)
             }
             btnRow.addView(UiKit.primaryButton(
                 activity, theme,
@@ -174,7 +172,7 @@ class RemoteScreen(
                     statusMessage = "Session stopped."
                     onRequestReRender()
                 }
-            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = d(8) })
+            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = d(Dimen.sm) })
 
             btnRow.addView(UiKit.tonalButton(activity, theme, "Refresh screen", enabled = sid != null) {
                 val activeSid = engine.outgoingRemoteSessionId ?: return@tonalButton
@@ -203,28 +201,28 @@ class RemoteScreen(
                     scaleType = ImageView.ScaleType.FIT_CENTER
                     adjustViewBounds = true
                     clipToOutline = true
-                    outlineProvider = UiDraw.roundedOutline(activity, 10)
+                    outlineProvider = UiDraw.roundedOutline(activity, Dimen.bubble)
                 }, LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, d(180)
-                ).apply { topMargin = d(10) })
+                    LinearLayout.LayoutParams.MATCH_PARENT, d(Dimen.touchpad)
+                ).apply { topMargin = d(Dimen.md) })
             }
         }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = d(12) })
+        ).apply { bottomMargin = d(Dimen.md) })
 
         // Wireless Touchpad & Gestures
         container.addView(buildTouchpadCard(theme, sid), LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = d(12) })
+        ).apply { bottomMargin = d(Dimen.md) })
 
         // Media & Volume Controller
-        container.addView(UiKit.surfaceCard(activity, theme, radiusDp = 16) {
+        container.addView(UiKit.surfaceCard(activity, theme) {
             addView(UiKit.sectionHeader(
                 activity, theme,
                 "Media & volume",
                 "Each device action displays the real host response."
             ))
-            val flow = UiFlowLayout(activity, d(8), d(8))
+            val flow = UiFlowLayout(activity, d(Dimen.sm), d(Dimen.sm))
             for ((label, action) in listOf(
                 "Previous" to "Previous",
                 "Play / Pause" to "PlayPause",
@@ -247,16 +245,16 @@ class RemoteScreen(
             addView(flow)
         }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = d(12) })
+        ).apply { bottomMargin = d(Dimen.md) })
 
         // Presentation, Keyboard, Apps & Power
-        container.addView(UiKit.surfaceCard(activity, theme, radiusDp = 16) {
+        container.addView(UiKit.surfaceCard(activity, theme) {
             addView(UiKit.sectionHeader(
                 activity, theme,
                 "Presentation, keyboard & apps",
                 "Requires active approved session above."
             ))
-            val presFlow = UiFlowLayout(activity, d(6), d(6))
+            val presFlow = UiFlowLayout(activity, d(Dimen.sm), d(Dimen.sm))
             for ((lbl, cmd) in listOf(
                 "Alt+Tab" to JSONObject().put("cmd", "SwitchWindow").put("forward", true),
                 "F5 Start" to JSONObject().put("cmd", "Gesture").put("name", "start_presentation"),
@@ -270,7 +268,7 @@ class RemoteScreen(
             }
             addView(presFlow, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = d(10) })
+            ).apply { bottomMargin = d(Dimen.md) })
 
             val keyRow = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -280,7 +278,7 @@ class RemoteScreen(
                 draftText = it
             }
             keyRow.addView(keyField, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                rightMargin = d(8)
+                rightMargin = d(Dimen.sm)
             })
             keyRow.addView(UiKit.primaryButton(activity, theme, "Send", enabled = sid != null) {
                 val txt = draftText
@@ -292,9 +290,9 @@ class RemoteScreen(
             })
             addView(keyRow, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = d(10) })
+            ).apply { bottomMargin = d(Dimen.md) })
 
-            val appsFlow = UiFlowLayout(activity, d(6), d(6))
+            val appsFlow = UiFlowLayout(activity, d(Dimen.sm), d(Dimen.sm))
             for (app in listOf("browser", "files", "notepad", "calculator", "settings")) {
                 val title = app.replaceFirstChar { it.uppercase() }
                 appsFlow.addView(UiKit.tonalButton(activity, theme, title, enabled = sid != null) {
@@ -303,9 +301,9 @@ class RemoteScreen(
             }
             addView(appsFlow, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = d(10) })
+            ).apply { bottomMargin = d(Dimen.md) })
 
-            val pwrFlow = UiFlowLayout(activity, d(6), d(6))
+            val pwrFlow = UiFlowLayout(activity, d(Dimen.sm), d(Dimen.sm))
             for ((lbl, cmdName) in listOf(
                 "Lock PC" to "lock",
                 "Sleep PC" to "sleep",
@@ -328,18 +326,17 @@ class RemoteScreen(
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun buildTouchpadCard(theme: MeldTheme, sid: String?): View {
+    private fun buildTouchpadCard(theme: ColorScheme, sid: String?): View {
         val d = { v: Int -> UiDraw.dp(activity, v) }
-        return UiKit.surfaceCard(activity, theme, radiusDp = 16) {
+        return UiKit.surfaceCard(activity, theme) {
             val headRow = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
             headRow.addView(TextView(activity).apply {
                 text = "Wireless touchpad"
-                textSize = 15f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(theme.textPrimary)
+                role(Type.TitleMd)
+                setTextColor(theme.onSurface)
             }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             headRow.addView(UiKit.compactChip(activity, theme, "Fullscreen") {
                 openFullscreenTouchpad(theme)
@@ -351,12 +348,12 @@ class RemoteScreen(
             val pad = TextView(activity).apply {
                 text = if (sid != null) "Drag to move cursor · Tap to click" else "Start a session above to enable cursor control"
                 gravity = Gravity.CENTER
-                textSize = 13f
-                setTextColor(if (sid != null) theme.textSecondary else theme.textMuted)
+                role(Type.BodyMd)
+                setTextColor(if (sid != null) theme.onSurfaceVariant else theme.onSurfaceVariant)
                 background = UiDraw.card(
                     activity,
-                    theme.elevated,
-                    if (sid != null) theme.primarySoftBorder else theme.border,
+                    theme.surfaceContainer,
+                    if (sid != null) theme.outlineVariant else theme.outlineVariant,
                     14
                 )
                 setOnTouchListener { _, ev ->
@@ -395,8 +392,8 @@ class RemoteScreen(
                 }
             }
             addView(pad, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, d(176)
-            ).apply { topMargin = d(10); bottomMargin = d(10) })
+                LinearLayout.LayoutParams.MATCH_PARENT, d(Dimen.remotePreview)
+            ).apply { topMargin = d(Dimen.md); bottomMargin = d(Dimen.md) })
 
             val clickRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
             for ((idx, pair) in listOf(
@@ -409,7 +406,7 @@ class RemoteScreen(
                 clickRow.addView(UiKit.secondaryButton(activity, theme, lbl, enabled = sid != null) {
                     sendControlCmd(c)
                 }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (idx < 3) rightMargin = d(6)
+                    if (idx < 3) rightMargin = d(Dimen.sm)
                 })
             }
             addView(clickRow)
@@ -417,20 +414,20 @@ class RemoteScreen(
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun openFullscreenTouchpad(theme: MeldTheme) {
+    private fun openFullscreenTouchpad(theme: ColorScheme) {
         val d = { v: Int -> UiDraw.dp(activity, v) }
         val box = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(d(16), d(12), d(16), d(12))
+            setPadding(d(Dimen.lg), d(Dimen.md), d(Dimen.lg), d(Dimen.md))
         }
         var lastX = 0f; var lastY = 0f; var downX = 0f; var downY = 0f; var lastSentMs = 0L
         var accDx = 0f; var accDy = 0f
         val pad = TextView(activity).apply {
             text = "Touchpad · Drag to move · Tap to click"
             gravity = Gravity.CENTER
-            textSize = 14f
-            setTextColor(theme.textSecondary)
-            background = UiDraw.card(activity, theme.elevated, theme.primarySoftBorder, 16)
+            role(Type.BodyMd)
+            setTextColor(theme.onSurfaceVariant)
+            background = UiDraw.card(activity, theme.surfaceContainer, theme.outlineVariant, Dimen.card)
             setOnTouchListener { _, ev ->
                 if (engine.outgoingRemoteSessionId == null) return@setOnTouchListener false
                 when (ev.actionMasked) {
@@ -459,14 +456,14 @@ class RemoteScreen(
                 }
             }
         }
-        box.addView(pad, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, d(360)))
+        box.addView(pad, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, d(Dimen.previewMax)))
         val row = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, d(10), 0, 0)
+            setPadding(0, d(Dimen.md), 0, 0)
         }
         row.addView(UiKit.secondaryButton(activity, theme, "Left click") {
             sendControlCmd(JSONObject().put("cmd", "PointerTap").put("button", 0))
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = d(8) })
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = d(Dimen.sm) })
         row.addView(UiKit.secondaryButton(activity, theme, "Right click") {
             sendControlCmd(JSONObject().put("cmd", "PointerTap").put("button", 1))
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
