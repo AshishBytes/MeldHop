@@ -22,6 +22,8 @@ Share files, screenshots, notes, links, and clipboard items directly between you
 
 ## Meld by AshishBytes
 
+[Explore the product family and roadmap](https://github.com/AshishBytes/Meld)
+
 MeldHop and [MeldCut](https://github.com/AshishBytes/MeldCut) are independent tools in the Meld family. To edit a phone recording, share it to MeldHop, open its saved folder from the Windows inbox, then select the recording in MeldCut. This handoff is manual.
 
 ## Why MeldHop
