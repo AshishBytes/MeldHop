@@ -111,9 +111,64 @@ mod layout_tests {
         assert_eq!(summary.contacts.len(), 1);
         assert!(summary.active_call_state.is_none());
         assert!(app.ephemeral_preview.is_none() && app.device_response.is_empty());
+        app.requesting_control = true;
+        app.remote_client_session_id = Some("previous".into());
         events.send(AppEvent::PeerFeatures(Default::default()));
+        events.send(AppEvent::RemoteClientSession {
+            request: app.control_request,
+            session_id: Some("late".into()),
+            message: "connected".into(),
+        });
         app.poll_events(&ctx);
         assert!(app.phone_summary.is_none());
+        assert!(!app.requesting_control && app.remote_client_session_id.is_none());
+        app.remote_client_session_id = Some("new".into());
+        events.send(AppEvent::RemoteFeedback {
+            session_id: "previous".into(),
+            ended: true,
+            message: "ended".into(),
+        });
+        app.poll_events(&ctx);
+        assert_eq!(app.remote_client_session_id.as_deref(), Some("new"));
+        assert!(app.device_response.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn revoke_clears_browser_and_rejects_late_results() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut app = MeldHopApp::from_profile(
+            Arc::new(Runtime::new()?),
+            dir.path().to_owned(),
+            None,
+            vec![],
+            None,
+        )?;
+        let ctx = egui::Context::default();
+        let events = app.events(&ctx);
+        let grant = meldhop_protocol::RemoteRoot {
+            id: "documents".into(),
+            name: "Documents".into(),
+            writable: true,
+        };
+        let listing = meldhop_protocol::FolderListing {
+            root_id: grant.id.clone(),
+            ..Default::default()
+        };
+        app.phone_current_root = Some(grant.clone());
+        events.send(AppEvent::PhoneRoots(vec![grant]));
+        events.send(AppEvent::PhoneFolder(listing.clone()));
+        app.poll_events(&ctx);
+        assert!(app.phone_listing.is_some());
+        app.phone_breadcrumbs.push(("id".into(), "sentinel".into()));
+        app.file_search = "sentinel".into();
+        app.selected_file_ids.insert("id".into());
+        events.send(AppEvent::PhoneRoots(vec![]));
+        events.send(AppEvent::PhoneFolder(listing));
+        app.poll_events(&ctx);
+        assert!(app.phone_current_root.is_none() && app.phone_listing.is_none());
+        assert!(app.phone_breadcrumbs.is_empty() && app.selected_file_ids.is_empty());
+        assert!(app.file_search.is_empty());
         Ok(())
     }
 
@@ -135,6 +190,8 @@ mod layout_tests {
         std::fs::File::create(&pdf)?.set_len(2_400_000)?;
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
             app.apply_theme(&ctx, mode);
+            assert_eq!(ctx.style().visuals.window_fill, app.palette.surface);
+            assert_eq!(ctx.style().visuals.extreme_bg_color, app.palette.surface);
             for (width, height, scale) in
                 [(1280., 800., 1.), (740., 500., 1.25), (1050., 660., 1.5)]
             {

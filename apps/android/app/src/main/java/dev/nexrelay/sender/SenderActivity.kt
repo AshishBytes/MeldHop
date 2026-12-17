@@ -590,6 +590,7 @@ class SenderActivity : Activity() {
                 gravity = Gravity.CENTER
                 minimumHeight = dp(52)
                 setPadding(dp(4), dp(6), dp(4), dp(6))
+                isFocusable = true
                 contentDescription = navTab.label
                 setOnClickListener {
                     settingsOpen = false
@@ -863,6 +864,7 @@ class SenderActivity : Activity() {
         bottomNavBar.visibility = if (settingsOpen) View.GONE else View.VISIBLE
         for ((t, views) in navViews) {
             val active = (t == tab)
+            views.container.isSelected = active
             val tint = if (active) theme.accent else theme.textMuted
             val iconKind = when (t) {
                 AppTab.WORKSPACE -> AppIcon.WORKSPACE

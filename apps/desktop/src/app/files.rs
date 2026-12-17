@@ -238,6 +238,7 @@ impl MeldHopApp {
                                                 .clicked()
                                                 && let Some(peer) = self.peer.clone()
                                             {
+                                                self.clear_folder_view();
                                                 self.phone_current_root = Some(root.clone());
                                                 self.phone_breadcrumbs.clear();
                                                 self.phone_browse_loading = true;
@@ -1527,6 +1528,7 @@ impl MeldHopApp {
                                                             {
                                                                 self.files_tab =
                                                                     FilesSubTab::PairedDevice;
+                                                                self.clear_folder_view();
                                                                 self.phone_current_root =
                                                                     Some(r.clone());
                                                                 self.phone_breadcrumbs.clear();

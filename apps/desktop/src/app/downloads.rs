@@ -130,7 +130,7 @@ impl MeldHopApp {
                                     RichText::new(format!(
                                         "{dir_label}{total_str}{} · {} · {}",
                                         if dl.resumable { " · Resumable" } else { "" },
-                                        dl.status,
+                                        if dl.status == "received_handoff" { "Link received" } else { dl.status.as_str() },
                                         components::format_time_short(&dl.created_at)
                                     ))
                                     .size(11.5)

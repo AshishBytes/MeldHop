@@ -68,6 +68,11 @@ class FilesScreen(
             val btn = UiKit.filterPill(activity, theme, sub.label, subTab == sub) {
                 cb.onSubTabChanged(sub)
             }
+            btn.isSelected = subTab == sub
+            btn.minimumHeight = d(48)
+            if (btn.isSelected) btn.post {
+                btn.requestRectangleOnScreen(android.graphics.Rect(0, 0, btn.width, btn.height), true)
+            }
             segRow.addView(btn, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { rightMargin = d(8) })
@@ -400,6 +405,9 @@ class FilesScreen(
                 nameVal = it
                 cb.onDlDraftChanged(urlVal, nameVal)
             }
+            urlEdit.contentDescription = "Download URL"
+            urlEdit.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            nameEdit.contentDescription = "Download filename"
             addView(urlEdit, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = d(8) })
@@ -420,11 +428,25 @@ class FilesScreen(
             })
             row.addView(UiKit.primaryButton(activity, theme, "Send download link") {
                 val url = urlVal.trim()
-                if (url.isNotEmpty()) {
+                val parsed = runCatching { java.net.URI(url) }.getOrNull()
+                if (parsed?.host.isNullOrBlank() || parsed?.scheme?.lowercase() !in listOf("http", "https") ||
+                    parsed?.rawPath.orEmpty().contains("://") || parsed?.userInfo != null) {
+                    urlEdit.error = "Enter one valid HTTP or HTTPS link"
+                    urlEdit.requestFocus()
+                } else {
                     val fn = nameVal.trim().ifEmpty { null }
-                    cb.onDlDraftChanged("", "")
-                    engine.sendDownloadHandoff(url, fn, 0L, null, false)
-                    cb.requestReRender()
+                    val target = engine.peerJson
+                    UiDraw.themedAlertBuilder(activity, theme)
+                        .setTitle("Send download link?")
+                        .setMessage(url + "\n\nFilename: " + (fn ?: "From URL"))
+                        .setNegativeButton("Edit", null)
+                        .setPositiveButton("Send") { _, _ ->
+                            if (target != null && target == engine.peerJson) {
+                                engine.sendDownloadHandoff(url, fn, 0L, null, false)
+                                cb.onDlDraftChanged("", "")
+                                cb.requestReRender()
+                            }
+                        }.show()
                 }
             }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             addView(row)

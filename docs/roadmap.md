@@ -17,6 +17,7 @@ Phases 1–9 are recorded below along with Phase 10 stabilization and the active
 
 | Phase | Gate | Status | Evidence at handoff | Next action |
 | --- | --- | --- | --- | --- |
+| 20 - Beta QA remediation | Internal beta | Implemented in part, verification blocked | Local work from b13d4d2. Both debug builds passed. See Phase 20 below. | Rerun on a host with local networking, registry test access and working ADB. Start with the revoke sentinel and remote shutdown. |
 | 10 - Stabilization | 71d8847 | Reconciled | Migrated Windows power actions in `apps/desktop/src/device.rs` from static `#[link(name = "powrprof")]` to runtime `LoadLibraryW("powrprof.dll")` / `GetProcAddress` (`SetSuspendState`); workspace builds cleanly under both self-contained GNU and LLVM-MinGW Clang + LLD. Completed live two-device verification on `f21e66f9`. | Reconciled cleanly into Phases 11–19. |
 | 11 - MeldHop Rebranding | M2–M5 | Verified | Rebranded workspace crates (`meldhop-protocol`, `meldhop-transfer`, `meldhop`, `meldhop-android`, `meldhop-desktop`), Windows/Android titles, installers (`installer/meldhop.iss`), CI workflows, docs, website, and connected-M vector/ICO/adaptive icons. Preserved backward-compatible `dev.nexrelay.sender` Android ID/Keystore/FileProvider, Inno Setup `AppId={{8D6D473A-89F1-4E53-A1C9-6F7204D4890B}}`, ALPNs/mDNS/`nexrelay-pair:` + `meldhop-pair:`, and idempotent SQLite (`nexrelay*.sqlite3` -> `meldhop*.sqlite3`), Credential Manager, HKCU Run, and `%LOCALAPPDATA%\NexRelay` -> `%LOCALAPPDATA%\MeldHop` migrations (verified live on Windows & `f21e66f9`). | Complete (`ISCC.exe` Inno compilation runs in GitHub Release CI). |
 | 12 - Design System | UI | Verified | Implemented MeldHop Light (`#2563EB`, `#F8FAFC`, `#FFFFFF`, `#0F172A`, `#64748B`, `#E2E8F0`) and Dark (`#0B1120`, `#111827`, `#1E293B`, `#F8FAFC`, `#94A3B8`, `#60A5FA`) themes plus Follow System across Windows `theme.rs` and Android `UiTheme.kt`; inspected visually in both modes on `visual_check` (`fixture-W1..W6`) and `f21e66f9`. | Complete. |
@@ -57,6 +58,34 @@ The initial directory was empty and had no Git metadata. The host is x64 Windows
 The development build uses an isolated GNU-host Rust installation, LLVM-MinGW and the official Android NDK under `%LOCALAPPDATA%\NexRelayBuild`. The local `env.ps1` in that directory selects these tools in the current shell. Other hosts can follow the standard build steps in the README.
 
 ## Verification record
+
+### Phase 20 - Beta QA remediation
+
+1. Desktop state.rs now invalidates revoked folders and checks delayed listings against the selected grant. Delayed listing and revocation event tests passed. Test sentinel after revoke and restart. No unauthorized read established.
+2. RemoteScreen, RelayEngine and desktop remote/state/device/net guard late frames, clear disconnected sessions and suppress duplicate starts. Exercise host stop, denial, loss and reapproval physically. ADB daemon failed to start.
+3. net.rs retries only address conflicts after asynchronous listener teardown and reports the UDP port. Original socket owner unknown. Test second launch and inbound recovery.
+4. Malformation predates send in XML. FilesScreen validates the URL and labels both fields. downloads.rs translates the receipt label. Verify exact query and completed hash.
+5. RelayEngine redacts denied and missing file errors during staging. Verify picker and external share grants separately. No extra permissions requested.
+6. Failed current-peer probes now invalidate Android reachability immediately. Prior offline screenshots show connected state. Verify queued marker, restart and one receipt.
+7. SenderActivity exposes selected navigation and FilesScreen scrolls the selected pill into view. Check actual bounds with TalkBack and enlarged text.
+8. theme.rs selects egui theme before applying custom visuals. Added window and input surface assertions. Visual DPI checks pending.
+9. scripts/check-beta-capture.ps1 requires an exact visible label and optional field values. Screenshots alone cannot establish offline, theme, QR or fresh profile. Handoff XML shows filename embedded in a syntactically plausible path, so FilesScreen also previews both values before send.
+10. Offline scan found 10 populated hierarchies and three empty picker/SAF dumps. Capture script rejected all three. Live mode uses a new folder and three attempts. Retry with working ADB and confirm visual state independently.
+
+**2026-12-16 verification checkpoint**
+
+- Built Windows x64 at `target/debug/meldhop-desktop.exe` (SHA-256 `4F352FD5DCEC1BC6D9DB21F4CBE9280A7DDE1BED8F041D0FC8B3632CB433FDE6`) and Android ARM64 at `apps/android/app/build/outputs/apk/debug/app-debug.apk` (SHA-256 `BE8AB95E6129A946D6B86EB9C9D1DDACFCF221548C6F2ADEE2F6997139310730`). Development only. No installation or profile changes.
+- Used LLVM-MinGW clang with LLD and only the Rust self-contained libgcc archives in target/p20-gcc. The default GNU test binary crashed at startup. Android native build passed with linker overrides removed. Gradle 8.7 assembleDebug passed offline in-process with a writable cache and in-process Kotlin. Keep the existing signing identity for physical upgrades.
+- Passed cargo fmt --all -- --check, cargo clippy --workspace --all-targets --locked -- -D warnings, check-links.ps1, 7 focused desktop tests including late session feedback and theme surface assertions, and 8 synthetic test-beta-capture.ps1 cases. These are automated checks only.
+- cargo test --workspace --locked --no-fail-fast failed. Protocol 11/11 passed, transfer 4/17 passed (loopback failures including elapsed deadlines and expired sessions), desktop 26/28 passed before adding an event regression. Final cargo test --locked -p meldhop-desktop passed 27/29. WinHTTP 12029 prevented connecting to the local Range test server, and registry key open returned error 5. See target/p20-final.log and target/p20-desktop-final.log. Repeat in a network-enabled local test environment before attributing failures to the runtime or the app.
+- ADB 37.0.1 failed to start on ports 5037 and 5041. No fresh physical evidence. Resume with a disposable SAF root, a second unaffected grant, delayed listing and denied old-reference reads, then both remote directions including host stop, post-stop input and fresh approval. Check UDP 46272 ownership during restart, actual download hash, expired grants and one confirmed receipt after offline recovery. Verify Android insets, TalkBack, Windows contrast and focus at each DPI. Use scripts/check-beta-capture.ps1 -Live with a new private run directory and exact expected labels. Confirm the observed screenshot manually. Existing theme, QR, portable and offline filenames remain unverified.
+
+**2026-12-17 beta-readiness & physical verification checkpoint**
+
+- Rebrand & metadata: replaced remaining user-facing `NexRelay` text in `installer/portable.txt` and `scripts/run-hotspot-test.ps1`; added `apps/desktop/build.rs` + `apps/desktop/meldhop.rc` embedding `VERSIONINFO` (`ProductName: MeldHop`, `FileVersion/ProductVersion: 0.3.0-beta`) and `assets/meldhop.ico` (`7` sizes) into `meldhop-desktop.exe`.
+- Migrations: updated `apps/desktop/src/storage.rs` (`migrate_legacy_root`) to copy `inbox.sqlite3*` last for crash-safe resumption and added `migrate_legacy_root_recovers_after_partial_interruption`.
+- Builds & automated checks: `cargo fmt --all -- --check` (`0`), `cargo clippy --workspace --all-targets --locked -- -D warnings` (`0`), `cargo test --workspace --locked` (`58/58` passed: `30` desktop, `11` protocol, `17` transfer), `.\scripts\check-links.ps1` (`46` links), `.\scripts\test-beta-capture.ps1` (`8/8`), `cargo build --locked --release -p meldhop` & `meldhop-desktop`, `.\scripts\build-android.ps1` ARM64 JNI, and `gradle -p apps/android :app:assembleDebug :app:testDebugUnitTest --offline` passed. Pending: `:app:lintDebug` (`com.android.tools.lint:lint-gradle:31.6.1` missing in offline cache) and `ISCC.exe` Inno installer build (not installed on host).
+- Physical (`f21e66f9` at `10.240.141.156` ↔ Windows `10.240.141.240`): verified in-place `app-debug.apk` upgrade (`versionCode 3`, preserving pairing/history), hotspot auto-reconnect, and bidirectional Workspace delivery (`P20 Release Verify`, `✓✓`, `target/screenshots/v0.3.0-beta-p20/`). Observed remaining desktop dark-mode composer `+` button / placeholder contrast issue in `desktop-sent-note.png`.
 
 Physical sign-off requires the [hotspot acceptance procedure](hotspot-test.md). Record independently observed outcomes here.
 

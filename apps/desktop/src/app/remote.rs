@@ -32,6 +32,7 @@ impl MeldHopApp {
                         if components::danger_button(ui, &p, "Disconnect session").clicked()
                             && let Some(peer) = self.peer.clone()
                         {
+                            self.device_response.clear();
                             self.remote_client_session_id = None;
                             self.remote_screen_tex = None;
                             crate::device::request_end_remote_session(
@@ -43,7 +44,8 @@ impl MeldHopApp {
                             );
                         }
                     } else if let Some(peer) = self.peer.clone() {
-                        let remote_ok = online
+                        let remote_ok = !self.requesting_control
+                            && online
                             && self
                                 .peer_features
                                 .as_ref()
@@ -51,8 +53,11 @@ impl MeldHopApp {
                         if components::primary_button(ui, &p, remote_ok, "Request phone session")
                             .clicked()
                         {
+                            self.requesting_control = true;
+                            self.control_request = self.control_request.wrapping_add(1);
                             self.device_response = "Waiting for phone approval…".into();
                             crate::device::request_start_remote_session(
+                                self.control_request,
                                 &self.runtime,
                                 peer,
                                 self.effective_hint_ip(),

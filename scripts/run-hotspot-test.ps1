@@ -7,7 +7,7 @@ param(
 
 if ($Help) {
     Write-Host @"
-NexRelay Physical Hotspot Test
+MeldHop Physical Hotspot Test
 
 BEFORE RUNNING THIS SCRIPT:
 1. Enable mobile hotspot on your OnePlus Nord

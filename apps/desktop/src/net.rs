@@ -122,11 +122,17 @@ pub enum AppEvent {
     Control(meldhop_protocol::Action, oneshot::Sender<bool>),
     ControlSessionRequest(String, oneshot::Sender<bool>),
     ControlPowerConfirm(String, oneshot::Sender<bool>),
+    RemoteFeedback {
+        session_id: String,
+        message: String,
+        ended: bool,
+    },
     RemoteClientSession {
+        request: u64,
         session_id: Option<String>,
         message: String,
     },
-    RemoteScreenFrame(meldhop_protocol::ScreenFrame),
+    RemoteScreenFrame(String, meldhop_protocol::ScreenFrame),
     RemoteControlChanged,
     DeviceResponse(String),
     PhoneStatus(String),
@@ -245,7 +251,20 @@ pub fn spawn_listener(
                 storage::read_credential("identity")?.context("missing PC identity")?;
             let address = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, SHARE_PORT);
             let peers = Arc::new(storage::profiles()?);
-            let listener = trusted::trusted_group(&identity, &peers, address)?;
+            let mut attempts = 0;
+            let listener = loop {
+                match trusted::trusted_group(&identity, &peers, address) {
+                    Ok(listener) => break listener,
+                    Err(error) if error.chain().any(|cause| cause.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::AddrInUse)) => {
+                        attempts += 1;
+                        if attempts == 6 {
+                            anyhow::bail!("Cannot receive on UDP {SHARE_PORT}. Close any other MeldHop instance, then reconnect.");
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    }
+                    Err(error) => return Err(error),
+                }
+            };
             let _discovery = trusted::advertise(&identity.peer, SHARE_PORT).ok();
             events.send(AppEvent::Listening);
             let mut workers = tokio::task::JoinSet::new();

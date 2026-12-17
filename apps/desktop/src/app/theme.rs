@@ -207,6 +207,11 @@ pub fn configure_ui(ctx: &egui::Context) {
 }
 
 pub fn apply_visuals(ctx: &egui::Context, p: &Palette) {
+    ctx.set_theme(if p.is_dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    });
     let mut visuals = if p.is_dark {
         egui::Visuals::dark()
     } else {

@@ -219,6 +219,8 @@ pub struct MeldHopApp {
     pub(super) control: Option<(meldhop_protocol::Action, oneshot::Sender<bool>)>,
     pub(super) control_session_req: Option<(String, oneshot::Sender<bool>)>,
     pub(super) control_power_confirm: Option<(String, oneshot::Sender<bool>)>,
+    pub(super) control_request: u64,
+    pub(super) requesting_control: bool,
     pub(super) remote_client_session_id: Option<String>,
     pub(super) remote_text_input: String,
     pub(super) remote_screen_tex: Option<egui::TextureHandle>,
@@ -566,6 +568,8 @@ impl MeldHopApp {
             control: None,
             control_session_req: None,
             control_power_confirm: None,
+            control_request: 0,
+            requesting_control: false,
             remote_client_session_id: None,
             remote_text_input: String::new(),
             remote_screen_tex: None,
@@ -672,10 +676,39 @@ impl MeldHopApp {
         }
     }
 
+    fn reset_control(&mut self) {
+        self.requesting_control = false;
+        self.remote_client_session_id = None;
+        self.remote_screen_tex = None;
+        self.device_response.clear();
+        crate::device::revoke_session();
+    }
+
+    fn clear_phone_folder(&mut self) {
+        self.file_clipboard = None;
+        self.paused_pull = None;
+        self.clear_folder_view();
+    }
+
+    pub(super) fn clear_folder_view(&mut self) {
+        self.phone_listing = None;
+        self.phone_current_root = None;
+        self.rename_entry_modal = None;
+        self.delete_entry_modal = None;
+        self.props_entry_modal = None;
+        self.phone_breadcrumbs.clear();
+        self.selected_file_ids.clear();
+        self.file_search.clear();
+        self.new_folder_name.clear();
+    }
+
     pub(super) fn stop_listener(&mut self) {
         if let Some(h) = self.listener_worker.take() {
             h.abort();
         }
+        self.clear_phone_folder();
+        self.phone_roots.clear();
+        self.reset_control();
         self.listening = false;
         self.reachable_ip = None;
         self.reachable_rtt_ms = None;
@@ -885,17 +918,39 @@ impl MeldHopApp {
                         self.control_power_confirm = Some((op, decision));
                     }
                 }
+                AppEvent::RemoteFeedback {
+                    session_id,
+                    message,
+                    ended,
+                } => {
+                    if self.remote_client_session_id.as_ref() != Some(&session_id) {
+                        continue;
+                    }
+                    if ended {
+                        self.remote_client_session_id = None;
+                        self.remote_screen_tex = None;
+                    }
+                    self.device_response = message;
+                }
                 AppEvent::RemoteClientSession {
+                    request,
                     session_id,
                     message,
                 } => {
+                    if request != self.control_request || !self.requesting_control {
+                        continue;
+                    }
+                    self.requesting_control = false;
                     self.remote_client_session_id = session_id;
                     if self.remote_client_session_id.is_none() {
                         self.remote_screen_tex = None;
                     }
                     self.device_response = message;
                 }
-                AppEvent::RemoteScreenFrame(frame) => {
+                AppEvent::RemoteScreenFrame(sid, frame) => {
+                    if self.remote_client_session_id.as_ref() != Some(&sid) {
+                        continue;
+                    }
                     if let Ok(bytes) = crate::device::decode_base64(&frame.jpeg_base64)
                         && let Ok(img) = image::load_from_memory(&bytes)
                     {
@@ -952,9 +1007,17 @@ impl MeldHopApp {
                     {
                         flag.store(true, Ordering::Relaxed);
                     }
+                    if !features.remote_control {
+                        self.remote_client_session_id = None;
+                        self.remote_screen_tex = None;
+                        self.requesting_control = false;
+                    }
                     self.peer_features = Some(features);
                 }
                 AppEvent::PeerUnreachable(msg) => {
+                    self.reset_control();
+                    self.clear_phone_folder();
+                    self.phone_roots.clear();
                     self.invalidate_sync_connection();
                     self.clear_phone_data();
                     self.probe_error = msg;
@@ -1073,10 +1136,40 @@ impl MeldHopApp {
                 }
                 AppEvent::PhoneRoots(roots) => {
                     self.phone_roots = roots;
+                    if self
+                        .file_clipboard
+                        .as_ref()
+                        .is_some_and(|(id, _)| !self.phone_roots.iter().any(|r| &r.id == id))
+                    {
+                        self.file_clipboard = None;
+                    }
+                    if self
+                        .paused_pull
+                        .as_ref()
+                        .is_some_and(|(id, _, _)| !self.phone_roots.iter().any(|r| &r.id == id))
+                    {
+                        self.paused_pull = None;
+                    }
+                    if let Some(current) = &self.phone_current_root {
+                        if let Some(updated) = self.phone_roots.iter().find(|r| r.id == current.id)
+                        {
+                            self.phone_current_root = Some(updated.clone());
+                        } else {
+                            self.clear_phone_folder();
+                        }
+                    }
                     self.phone_browse_loading = false;
                     self.phone_browse_error.clear();
                 }
                 AppEvent::PhoneFolder(listing) => {
+                    if !accept_listing(
+                        self.phone_current_root.as_ref(),
+                        &self.phone_roots,
+                        &listing,
+                    ) {
+                        self.phone_browse_loading = false;
+                        continue;
+                    }
                     self.selected_file_ids.clear();
                     self.phone_listing = Some(listing);
                     self.phone_browse_loading = false;
@@ -1084,6 +1177,7 @@ impl MeldHopApp {
                 }
                 AppEvent::PhoneBrowseError(err) => {
                     self.phone_browse_loading = false;
+                    self.clear_phone_folder();
                     self.phone_browse_error = err;
                 }
                 AppEvent::FileOpStatus {
@@ -1388,6 +1482,7 @@ impl MeldHopApp {
                                 if let Some(sid) = self.remote_client_session_id.take()
                                     && let Some(peer) = self.peer.clone()
                                 {
+                                    self.device_response.clear();
                                     crate::device::request_end_remote_session(
                                         &self.runtime,
                                         peer,
@@ -1760,4 +1855,31 @@ impl MeldHopApp {
             }
         }
     }
+}
+
+fn accept_listing(
+    current: Option<&RemoteRoot>,
+    grants: &[RemoteRoot],
+    listing: &FolderListing,
+) -> bool {
+    current.is_some_and(|r| r.id == listing.root_id && grants.contains(r))
+}
+
+#[test]
+fn delayed_listing_requires_current_grant() {
+    let root = RemoteRoot {
+        id: "a".into(),
+        name: "test".into(),
+        writable: false,
+    };
+    let grants = std::slice::from_ref(&root);
+    let mut listing = FolderListing {
+        root_id: root.id.clone(),
+        ..Default::default()
+    };
+    assert!(accept_listing(Some(&root), grants, &listing));
+    assert!(!accept_listing(Some(&root), &[], &listing));
+    assert!(!accept_listing(None, grants, &listing));
+    listing.root_id = "b".into();
+    assert!(!accept_listing(Some(&root), grants, &listing));
 }

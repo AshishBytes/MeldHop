@@ -378,15 +378,23 @@ pub fn resolve_app_root(exe_dir: Option<&Path>, local_app_data: Option<&Path>) -
     Ok(local.join("MeldHop"))
 }
 
-fn copy_dir_missing(src: &Path, dst: &Path) -> Result<()> {
+fn copy_dir_missing_filtered(src: &Path, dst: &Path, skip_db_root: bool) -> Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if skip_db_root
+            && (name_str == "inbox.sqlite3"
+                || name_str == "inbox.sqlite3-wal"
+                || name_str == "inbox.sqlite3-shm")
+        {
+            continue;
+        }
         let target = dst.join(&name);
         let file_type = entry.file_type()?;
         if file_type.is_dir() {
-            copy_dir_missing(&entry.path(), &target)?;
+            copy_dir_missing_filtered(&entry.path(), &target, false)?;
         } else if file_type.is_file() && !target.exists() {
             fs::copy(entry.path(), &target)?;
         }
@@ -396,12 +404,19 @@ fn copy_dir_missing(src: &Path, dst: &Path) -> Result<()> {
 
 /// Idempotently copies existing NexRelay user database, trusted device storage,
 /// and received files into `<local_app_data>/MeldHop` when `MeldHop/inbox.sqlite3`
-/// does not exist yet.
+/// does not exist yet. Database files are copied last so interrupted runs resume cleanly.
 pub fn migrate_legacy_root(legacy_dir: &Path, new_dir: &Path) -> Result<bool> {
     if !legacy_dir.join("inbox.sqlite3").is_file() || new_dir.join("inbox.sqlite3").exists() {
         return Ok(false);
     }
-    copy_dir_missing(legacy_dir, new_dir)?;
+    copy_dir_missing_filtered(legacy_dir, new_dir, true)?;
+    for suffix in ["inbox.sqlite3-wal", "inbox.sqlite3-shm", "inbox.sqlite3"] {
+        let src = legacy_dir.join(suffix);
+        let dst = new_dir.join(suffix);
+        if src.is_file() && !dst.exists() {
+            fs::copy(&src, &dst)?;
+        }
+    }
     Ok(true)
 }
 
@@ -1172,6 +1187,33 @@ mod tests {
         assert_eq!(
             fs::read(modern.join("inbox.sqlite3")).unwrap(),
             b"sqlite-updated"
+        );
+    }
+
+    #[test]
+    fn migrate_legacy_root_recovers_after_partial_interruption() {
+        let tmp = tempfile::tempdir().unwrap();
+        let legacy = tmp.path().join("NexRelay");
+        let modern = tmp.path().join("MeldHop");
+        fs::create_dir_all(legacy.join("files")).unwrap();
+        fs::create_dir_all(modern.join("files")).unwrap();
+        fs::write(legacy.join("inbox.sqlite3"), b"sqlite-legacy").unwrap();
+        fs::write(legacy.join("inbox.sqlite3-wal"), b"wal-legacy").unwrap();
+        fs::write(legacy.join("files/a.png"), b"a").unwrap();
+        fs::write(legacy.join("files/b.png"), b"b").unwrap();
+        // Simulate interrupted prior run: one file copied, database not yet finalized.
+        fs::write(modern.join("files/a.png"), b"a-partial").unwrap();
+
+        assert!(migrate_legacy_root(&legacy, &modern).unwrap());
+        assert_eq!(fs::read(modern.join("files/a.png")).unwrap(), b"a-partial");
+        assert_eq!(fs::read(modern.join("files/b.png")).unwrap(), b"b");
+        assert_eq!(
+            fs::read(modern.join("inbox.sqlite3-wal")).unwrap(),
+            b"wal-legacy"
+        );
+        assert_eq!(
+            fs::read(modern.join("inbox.sqlite3")).unwrap(),
+            b"sqlite-legacy"
         );
     }
 }

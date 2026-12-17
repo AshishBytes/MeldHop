@@ -454,6 +454,7 @@ class RelayEngine(private val context: Context) {
                     }
                     reachableRttMs = rtt
                     peerFeatures = obj.optJSONObject("features")
+                    if (peerFeatures?.optBoolean("remote_control") != true) outgoingRemoteSessionId = null
                     lastSeenMs = System.currentTimeMillis()
                     probeError = ""
                     if (peerFeatures?.optBoolean("backfill_v1") == true) {
@@ -470,7 +471,16 @@ class RelayEngine(private val context: Context) {
                     }
                     mainHandler.post { if (peerJson==pj) drainQueue() }
                 } catch (e: Exception) {
-                    probeError = e.message ?: "Peer unavailable on local network."
+                    if (peerJson == pj) {
+                        lastSeenMs = 0L
+                        reachableIp = null
+                        reachableRttMs = null
+                        peerFeatures = null
+                        incomingRemoteSessionId = null
+                        outgoingRemoteSessionId = null
+                        if (approval?.isSession == true) approval?.result?.offer(false)
+                        probeError = "Peer unavailable on local network."
+                    }
                 }
                 notifyObservers()
             }
@@ -593,7 +603,13 @@ class RelayEngine(private val context: Context) {
                             overrideNames?.getOrNull(idx) ?: error("Missing stored name")
                         } else {
                             tempFile.parentFile?.mkdirs()
-                            val (label, staged, _) = stageUriToTemp(uri)
+                            val (label, staged, _) = try {
+                                stageUriToTemp(uri)
+                            } catch (_: SecurityException) {
+                                error("File access expired. Choose file again.")
+                            } catch (_: java.io.FileNotFoundException) {
+                                error("File unavailable. Choose file again.")
+                            }
                             if (!staged.renameTo(tempFile)) {
                                 staged.delete()
                                 error("Cannot store outgoing file.")
@@ -651,7 +667,9 @@ class RelayEngine(private val context: Context) {
                     }
                 } catch (e: Exception) {
                     allOk = false
-                    summary = e.message ?: "Connection lost."
+                    summary = if (e.message?.contains("content://", ignoreCase = true) == true) {
+                        "File unavailable. Choose file again."
+                    } else e.message ?: "Connection lost."
                     for (i in currentIdx until rowIds.size) {
                         store.updateInboxReceipt(rowIds[i], "failed", summary)
                     }

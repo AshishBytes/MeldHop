@@ -945,10 +945,11 @@ mod tests {
         // Scenario A: Interrupted at 40_000 bytes, then verified Range resume -> byte equality!
         let d1 = base.path().join("d1");
         let u1 = format!("http://127.0.0.1:{port}/good.bin");
-        assert!(
-            run_download_internal(&u1, &d1, None, false, true, &pause, &mut |_, _| {}).is_err()
-        );
-        let info = checkpoint_info(&d1).unwrap();
+        let interrupted =
+            run_download_internal(&u1, &d1, None, false, true, &pause, &mut |_, _| {})
+                .expect_err("first download must be interrupted");
+        let info = checkpoint_info(&d1)
+            .unwrap_or_else(|| panic!("No partial checkpoint: {interrupted:#}"));
         assert_eq!(info.0, 40_000);
         assert!(info.3);
         match run_download_internal(&u1, &d1, None, false, true, &pause, &mut |_, _| {})? {

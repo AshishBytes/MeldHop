@@ -667,6 +667,7 @@ pub fn request(
 }
 
 pub fn request_start_remote_session(
+    request: u64,
     runtime: &tokio::runtime::Runtime,
     peer: Peer,
     hint: Option<Ipv4Addr>,
@@ -691,18 +692,21 @@ pub fn request_start_remote_session(
         match res {
             Ok((true, Some(sid), msg)) => {
                 events.send(AppEvent::RemoteClientSession {
+                    request,
                     session_id: Some(sid),
                     message: msg,
                 });
             }
             Ok((_, _, msg)) => {
                 events.send(AppEvent::RemoteClientSession {
+                    request,
                     session_id: None,
                     message: msg,
                 });
             }
             Err(e) => {
                 events.send(AppEvent::RemoteClientSession {
+                    request,
                     session_id: None,
                     message: e.to_string(),
                 });
@@ -728,10 +732,7 @@ pub fn request_end_remote_session(
             )
             .await;
         }
-        events.send(AppEvent::RemoteClientSession {
-            session_id: None,
-            message: "Remote session ended.".into(),
-        });
+        events.send(AppEvent::RemoteControlChanged);
     });
 }
 
@@ -751,7 +752,7 @@ pub fn request_control_command(
                 &peer,
                 hint,
                 &Share::ControlInput {
-                    session_id,
+                    session_id: session_id.clone(),
                     command,
                 },
             )
@@ -762,19 +763,19 @@ pub fn request_control_command(
             ))
         }
         .await;
-        match res {
-            Ok((false, msg)) if msg.to_ascii_lowercase().contains("session") => {
-                events.send(AppEvent::RemoteClientSession {
-                    session_id: None,
-                    message: msg,
-                });
-            }
-            Ok((false, msg)) => {
-                events.send(AppEvent::DeviceResponse(format!("Command failed: {msg}")))
-            }
-            Ok((true, msg)) => events.send(AppEvent::DeviceResponse(msg)),
-            Err(e) => events.send(AppEvent::DeviceResponse(e.to_string())),
-        }
+        let (ended, message) = match res {
+            Ok((false, msg)) => (
+                msg.to_ascii_lowercase().contains("session"),
+                format!("Command failed: {msg}"),
+            ),
+            Ok((true, msg)) => (false, msg),
+            Err(_) => (true, "Remote connection lost.".into()),
+        };
+        events.send(AppEvent::RemoteFeedback {
+            session_id,
+            ended,
+            message,
+        });
     });
 }
 
@@ -792,15 +793,25 @@ pub fn request_screen_preview(
                 &id,
                 &peer,
                 hint,
-                &Share::ScreenPreviewRequest { session_id },
+                &Share::ScreenPreviewRequest {
+                    session_id: session_id.clone(),
+                },
             )
             .await
         }
         .await;
         match res {
-            Ok(frame) if frame.ok => events.send(AppEvent::RemoteScreenFrame(frame)),
-            Ok(frame) => events.send(AppEvent::DeviceResponse(frame.message)),
-            Err(e) => events.send(AppEvent::DeviceResponse(e.to_string())),
+            Ok(frame) if frame.ok => events.send(AppEvent::RemoteScreenFrame(session_id, frame)),
+            Ok(frame) => events.send(AppEvent::RemoteFeedback {
+                session_id,
+                ended: frame.message.to_ascii_lowercase().contains("session"),
+                message: frame.message,
+            }),
+            Err(_) => events.send(AppEvent::RemoteFeedback {
+                session_id,
+                ended: true,
+                message: "Remote connection lost.".into(),
+            }),
         }
     });
 }

@@ -25,12 +25,22 @@ class RemoteScreen(
     private val onOpenDevices: () -> Unit
 ) {
     private var statusMessage: String = ""
+    private var requestNumber = 0L
+    private var pendingPeer: String? = null
+    private var displayedSession: String? = null
     private var lastPreviewBmp: Bitmap? = null
     private var draftText: String = ""
 
     fun render(container: LinearLayout, theme: MeldTheme) {
         val d = { v: Int -> UiDraw.dp(activity, v) }
         container.removeAllViews()
+        if (pendingPeer != engine.peerJson || !engine.deviceStateLabel().startsWith("Reachable")) pendingPeer = null
+        if (displayedSession != engine.outgoingRemoteSessionId || engine.peerJson == null) {
+            displayedSession = engine.outgoingRemoteSessionId
+            lastPreviewBmp = null
+            statusMessage = ""
+            draftText = ""
+        }
 
         if (engine.peerJson == null) {
             container.addView(UiKit.surfaceCard(activity, theme, radiusDp = 16) {
@@ -105,7 +115,7 @@ class RemoteScreen(
             top.addView(
                 UiKit.badge(
                     activity,
-                    if (sid != null) "Active" else "Idle",
+                    if (sid != null) "Active" else if (pendingPeer != null) "Pending" else "Idle",
                     if (sid != null) theme.successBg else theme.elevated,
                     if (sid != null) theme.success else theme.textMuted,
                     if (sid != null) theme.successBorder else theme.border
@@ -129,16 +139,20 @@ class RemoteScreen(
             btnRow.addView(UiKit.primaryButton(
                 activity, theme,
                 if (sid == null) "Start session" else "Disconnect",
-                enabled = remoteAllowed || sid != null
+                enabled = (remoteAllowed && pendingPeer == null) || sid != null
             ) {
                 if (sid == null) {
-                    statusMessage = "Waiting for approval on $peer…"
+                    val request = ++requestNumber
+                    pendingPeer = engine.peerJson
+                    statusMessage = ""
                     onRequestReRender()
                     engine.requestPc(JSONObject().put("kind", "StartControlSession")) { res ->
+                        if (pendingPeer == null || request != requestNumber || !engine.deviceStateLabel().startsWith("Reachable")) return@requestPc
+                        pendingPeer = null
                         val obj = res.getOrNull()
-                        if (obj?.optBoolean("approved", false) == true) {
+                        if (obj?.optBoolean("approved", false) == true && !obj.isNull("session_id") && obj.optString("session_id").isNotBlank()) {
                             engine.setOutgoingRemoteSession(obj.optString("session_id"))
-                            statusMessage = "Session connected."
+                            statusMessage = ""
                         } else {
                             statusMessage = obj?.optString("message") ?: (res.exceptionOrNull()?.message ?: "Denied on $peer")
                         }
@@ -156,20 +170,23 @@ class RemoteScreen(
                 val activeSid = engine.outgoingRemoteSessionId ?: return@tonalButton
                 engine.requestPc(JSONObject().put("kind", "ScreenPreviewRequest").put("session_id", activeSid)) { res ->
                     val obj = res.getOrNull()
+                    if (activeSid != engine.outgoingRemoteSessionId) return@requestPc
                     val b64 = obj?.optString("jpeg_base64").orEmpty()
                     if (obj?.optBoolean("ok") == true && b64.isNotEmpty()) {
                         val bytes = Base64.decode(b64, Base64.DEFAULT)
                         lastPreviewBmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                         statusMessage = obj.optString("message", "Preview updated")
                     } else {
-                        statusMessage = obj?.optString("message") ?: "Preview failed or denied"
+                        lastPreviewBmp = null
+                        if (obj == null || obj.optString("message").contains("session", true)) engine.setOutgoingRemoteSession(null)
+                        statusMessage = "Preview unavailable"
                     }
                     onRequestReRender()
                 }
             }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             addView(btnRow)
 
-            lastPreviewBmp?.let { bmp ->
+            if (sid != null) lastPreviewBmp?.let { bmp ->
                 addView(ImageView(activity).apply {
                     contentDescription = "PC screen preview"
                     setImageBitmap(bmp)
@@ -459,8 +476,9 @@ class RemoteScreen(
         }
         engine.requestPc(JSONObject().put("kind", "ControlInput").put("session_id", sid).put("command", cmdObj)) { res ->
             val obj = res.getOrNull()
+            if (engine.outgoingRemoteSessionId != sid) return@requestPc
             if (obj == null) {
-                statusMessage = res.exceptionOrNull()?.message ?: "Control command failed"
+                engine.setOutgoingRemoteSession(null)
             } else {
                 val ok = obj.optBoolean("ok", false)
                 val msg = obj.optString("message", "")
