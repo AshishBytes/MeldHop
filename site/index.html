@@ -3,205 +3,780 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>MeldHop — Your devices. One workspace.</title>
-  <meta name="description" content="Your devices. One workspace. Private, offline-first personal device ecosystem connecting Android and Windows over hotspot or local Wi-Fi — no cloud, no internet, no account." />
+  <title>MeldHop — Your devices, one workspace</title>
+  <meta name="description" content="Private, offline-first personal device ecosystem connecting Android and Windows over hotspot or local Wi-Fi — no cloud, no internet, no account." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #070b14;
-      --surface: #0f172a;
-      --surface-alt: #131c33;
-      --border: rgba(148, 163, 184, 0.22);
-      --text: #f8fafc;
-      --muted: #94a3b8;
+      --bg-deep: #07080d;
+      --bg: #0b0d14;
+      --surface: #11141c;
+      --surface-raised: #1a1e28;
+      --hairline: rgba(238, 240, 245, 0.08);
+      --hairline-strong: rgba(238, 240, 245, 0.14);
+      --text-primary: #eef0f5;
+      --text-secondary: #a3a9b8;
+      --text-muted: #7a8296;
       --accent: #3b82f6;
       --accent-hover: #2563eb;
-      --emerald: #10b981;
+      --accent-text: #60a5fa;
+      --positive: #4cc38a;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      background: var(--bg);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
     body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
-      background: radial-gradient(circle at 20% 0%, #172554 0%, var(--bg) 52%);
-      color: var(--text);
-      line-height: 1.6;
+      background: var(--bg);
+      color: var(--text-primary);
+      font-size: 15px;
+      line-height: 1.55;
       min-height: 100vh;
     }
-    a { color: #60a5fa; text-decoration: none; }
-    a:hover { text-decoration: underline; }
+
+    a {
+      color: var(--accent-text);
+      text-decoration: none;
+      transition: color 150ms var(--ease);
+    }
+
+    a:hover {
+      color: var(--text-primary);
+    }
+
+    a:focus-visible,
+    button:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
     .container {
-      max-width: 1040px;
+      max-width: 1120px;
       margin: 0 auto;
       padding: 0 24px;
     }
+
+    /* Header */
     header {
-      padding: 22px 0;
-      border-bottom: 1px solid var(--border);
-      background: rgba(7, 11, 20, 0.72);
-      backdrop-filter: blur(8px);
       position: sticky;
       top: 0;
-      z-index: 10;
+      z-index: 20;
+      height: 64px;
+      background: var(--bg);
+      border-bottom: 1px solid var(--hairline);
     }
+
     .nav {
+      height: 64px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 17px;
+      font-weight: 600;
+      color: var(--text-primary);
+      letter-spacing: -0.01em;
+    }
+
+    .brand:hover {
+      color: var(--text-primary);
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      font-size: 14px;
+      font-weight: 400;
+    }
+
+    .nav-links a {
+      color: var(--text-secondary);
+      padding: 4px 0;
+    }
+
+    .nav-links a:hover {
+      color: var(--text-primary);
+    }
+
+    /* Hero */
+    .hero {
+      padding: 96px 0 80px;
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+      gap: 48px;
+      align-items: center;
+    }
+
+    .hero-copy {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      min-width: 0;
+    }
+
+    .hero-meta {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 16px;
+      letter-spacing: 0.01em;
+      color: var(--text-muted);
+      margin-bottom: 20px;
+    }
+
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--positive);
+      flex-shrink: 0;
+    }
+
+    h1 {
+      font-size: clamp(36px, 4.5vw, 56px);
+      line-height: 1.06;
+      font-weight: 500;
+      letter-spacing: -0.03em;
+      color: var(--text-primary);
+      margin-bottom: 20px;
+    }
+
+    .hero-subhead {
+      font-size: 18px;
+      line-height: 28px;
+      font-weight: 400;
+      color: var(--text-secondary);
+      max-width: 34rem;
+      margin-bottom: 32px;
+    }
+
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 32px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      height: 44px;
+      padding: 0 20px;
+      border-radius: 8px;
+      font-family: var(--font-sans);
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: background-color 150ms var(--ease), border-color 150ms var(--ease), color 150ms var(--ease), transform 120ms var(--ease);
+    }
+
+    .btn:active {
+      transform: scale(0.98);
+    }
+
+    .btn-primary {
+      background: var(--text-primary);
+      color: var(--bg);
+    }
+
+    .btn-primary:hover {
+      background: #ffffff;
+      color: var(--bg);
+    }
+
+    .btn-secondary {
+      background: var(--surface-raised);
+      color: var(--text-primary);
+      border-color: var(--hairline);
+    }
+
+    .btn-secondary:hover {
+      background: #222734;
+      border-color: var(--hairline-strong);
+      color: var(--text-primary);
+    }
+
+    .hero-specs {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      flex-wrap: wrap;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    .hero-spec {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .icon {
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+      color: var(--text-muted);
+    }
+
+    /* Interactive Workspace Preview */
+    .preview-shell {
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      border-radius: 16px;
+      padding: 12px;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .preview-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 4px 8px 12px;
+      border-bottom: 1px solid var(--hairline);
+      margin-bottom: 12px;
+    }
+
+    .preview-peer {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-primary);
+    }
+
+    .preview-addr {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .preview-tabs {
+      display: inline-flex;
+      background: var(--bg-deep);
+      border: 1px solid var(--hairline);
+      border-radius: 8px;
+      padding: 4px;
+      gap: 4px;
+    }
+
+    .preview-tab {
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 500;
+      height: 28px;
+      padding: 0 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 140ms var(--ease), color 140ms var(--ease);
+    }
+
+    .preview-tab[aria-selected="true"] {
+      background: var(--surface-raised);
+      color: var(--text-primary);
+    }
+
+    .preview-tab:hover:not([aria-selected="true"]) {
+      color: var(--text-secondary);
+    }
+
+    .preview-body {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .preview-panel {
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .preview-panel.active {
+      display: flex;
+    }
+
+    .transfer-row {
+      background: var(--surface-raised);
+      border: 1px solid var(--hairline);
+      border-radius: 8px;
+      padding: 12px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .transfer-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .transfer-name {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--text-primary);
+      min-width: 0;
+    }
+
+    .transfer-name span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .transfer-state {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      color: var(--positive);
+      flex-shrink: 0;
+    }
+
+    .transfer-state.streaming {
+      color: var(--accent-text);
+    }
+
+    .transfer-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-muted);
+    }
+
+    .progress-track {
+      height: 4px;
+      border-radius: 4px;
+      background: var(--bg-deep);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 100%;
+      background: var(--positive);
+      border-radius: 4px;
+      transform-origin: left center;
+      transition: transform 280ms var(--ease), background-color 200ms var(--ease);
+    }
+
+    .progress-fill.streaming {
+      background: var(--accent);
+    }
+
+    .preview-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 4px 4px;
+    }
+
+    .preview-hint {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .btn-ghost {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 6px;
+      background: var(--surface-raised);
+      border: 1px solid var(--hairline);
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 140ms var(--ease), color 140ms var(--ease), transform 120ms var(--ease);
+    }
+
+    .btn-ghost:hover {
+      background: #222734;
+      color: var(--text-primary);
+    }
+
+    .btn-ghost:active {
+      transform: scale(0.98);
+    }
+
+    /* Sections */
+    section {
+      padding: 80px 0;
+      border-top: 1px solid var(--hairline);
+    }
+
+    .section-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 24px;
+      flex-wrap: wrap;
+      margin-bottom: 32px;
+    }
+
+    h2 {
+      font-size: 28px;
+      line-height: 1.15;
+      font-weight: 500;
+      letter-spacing: -0.02em;
+      color: var(--text-primary);
+    }
+
+    .section-sub {
+      font-size: 15px;
+      color: var(--text-secondary);
+      max-width: 44ch;
+    }
+
+    /* Feature Grid — varied rhythm */
+    .feature-grid {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .card {
+      position: relative;
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      border-radius: 12px;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      overflow: hidden;
+      transition: border-color 180ms var(--ease), background-color 180ms var(--ease);
+    }
+
+    .card::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      opacity: 0;
+      background: radial-gradient(280px circle at var(--mx, 50%) var(--my, 50%), rgba(238, 240, 245, 0.045), transparent 70%);
+      transition: opacity 200ms var(--ease);
+    }
+
+    .card:hover::before {
+      opacity: 1;
+    }
+
+    .card:hover {
+      border-color: var(--hairline-strong);
+    }
+
+    .span-7 { grid-column: span 7; }
+    .span-5 { grid-column: span 5; }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .card-icon {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      background: var(--surface-raised);
+      border: 1px solid var(--hairline);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-secondary);
+      flex-shrink: 0;
+    }
+
+    .card h3 {
+      font-size: 16px;
+      line-height: 24px;
+      font-weight: 500;
+      color: var(--text-primary);
+    }
+
+    .card p {
+      font-size: 14px;
+      line-height: 22px;
+      color: var(--text-secondary);
+    }
+
+    /* Downloads */
+    .downloads-panel {
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      border-radius: 16px;
+      padding: 24px;
+    }
+
+    .downloads-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 20px;
+    }
+
+    .filter-group {
+      display: inline-flex;
+      background: var(--bg-deep);
+      border: 1px solid var(--hairline);
+      border-radius: 8px;
+      padding: 4px;
+      gap: 4px;
+    }
+
+    .filter-btn {
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 6px;
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 140ms var(--ease), color 140ms var(--ease);
+    }
+
+    .filter-btn[aria-pressed="true"] {
+      background: var(--surface-raised);
+      color: var(--text-primary);
+    }
+
+    .filter-btn:hover:not([aria-pressed="true"]) {
+      color: var(--text-secondary);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 12px 12px;
+      border-bottom: 1px solid var(--hairline);
+      vertical-align: middle;
+    }
+
+    th {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-muted);
+    }
+
+    td {
+      color: var(--text-secondary);
+    }
+
+    tbody tr {
+      transition: background-color 140ms var(--ease);
+    }
+
+    tbody tr:hover {
+      background: rgba(238, 240, 245, 0.025);
+    }
+
+    tbody tr[hidden] {
+      display: none;
+    }
+
+    .platform-name {
+      color: var(--text-primary);
+      font-weight: 500;
+    }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      background: var(--surface-raised);
+      border: 1px solid var(--hairline);
+      padding: 2px 6px;
+      border-radius: 4px;
+      color: var(--text-primary);
+    }
+
+    .note-box {
+      margin-top: 20px;
+      padding: 16px 20px;
+      border-radius: 8px;
+      background: var(--surface-raised);
+      border: 1px solid var(--hairline);
+      font-size: 13px;
+      line-height: 20px;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+    }
+
+    .note-box strong {
+      color: var(--text-primary);
+      font-weight: 500;
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--hairline);
+      padding: 32px 0 48px;
+      color: var(--text-muted);
+      font-size: 13px;
+    }
+
+    .footer-inner {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 16px;
       flex-wrap: wrap;
     }
-    .brand {
+
+    .footer-links {
       display: flex;
       align-items: center;
-      gap: 12px;
-      font-size: 20px;
-      font-weight: 700;
-      color: var(--text);
-    }
-    .brand:hover { text-decoration: none; }
-    .nav-links {
-      display: flex;
       gap: 20px;
-      align-items: center;
-      flex-wrap: wrap;
-      font-size: 14px;
-      color: var(--muted);
     }
-    .nav-links a { color: var(--muted); font-weight: 500; }
-    .nav-links a:hover { color: var(--text); text-decoration: none; }
-    .hero {
-      padding: 72px 0 56px;
-      text-align: center;
+
+    .footer-links a {
+      color: var(--text-muted);
     }
-    .pill {
-      display: inline-block;
-      padding: 6px 14px;
-      border-radius: 999px;
-      background: rgba(16, 185, 129, 0.14);
-      border: 1px solid rgba(52, 211, 153, 0.35);
-      color: #6ee7b7;
-      font-size: 13px;
-      font-weight: 600;
-      letter-spacing: 0.03em;
-      margin-bottom: 20px;
+
+    .footer-links a:hover {
+      color: var(--text-primary);
     }
-    h1 {
-      font-size: clamp(36px, 5vw, 54px);
-      line-height: 1.12;
-      font-weight: 800;
-      letter-spacing: -0.025em;
-      margin-bottom: 20px;
+
+    /* Entrance motion: one short fade + rise with small stagger */
+    .reveal {
+      opacity: 0;
+      transform: translateY(10px);
+      animation: enter 380ms var(--ease) forwards;
     }
-    .hero p {
-      max-width: 720px;
-      margin: 0 auto 32px;
-      font-size: 18px;
-      color: #cbd5e1;
+
+    .d1 { animation-delay: 40ms; }
+    .d2 { animation-delay: 90ms; }
+    .d3 { animation-delay: 140ms; }
+
+    @keyframes enter {
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
     }
-    .actions {
-      display: flex;
-      justify-content: center;
-      gap: 14px;
-      flex-wrap: wrap;
+
+    @media (prefers-reduced-motion: reduce) {
+      .reveal {
+        opacity: 1;
+        transform: none;
+        animation: none;
+      }
+      * {
+        transition-duration: 0.01ms !important;
+      }
     }
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 13px 22px;
-      border-radius: 10px;
-      font-weight: 600;
-      font-size: 15px;
-      transition: transform 0.12s ease, background 0.15s ease;
+
+    @media (max-width: 900px) {
+      .hero {
+        grid-template-columns: 1fr;
+        padding: 48px 0 56px;
+        gap: 32px;
+      }
+      .span-7, .span-5 {
+        grid-column: span 12;
+      }
     }
-    .btn:hover { transform: translateY(-1px); text-decoration: none; }
-    .btn-primary {
-      background: var(--accent);
-      color: #ffffff;
-    }
-    .btn-primary:hover { background: var(--accent-hover); }
-    .btn-secondary {
-      background: var(--surface);
-      color: var(--text);
-      border: 1px solid var(--border);
-    }
-    .btn-secondary:hover { background: var(--surface-alt); }
-    section { padding: 48px 0; }
-    h2 {
-      font-size: 26px;
-      font-weight: 700;
-      margin-bottom: 22px;
-      letter-spacing: -0.015em;
-    }
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-      gap: 18px;
-    }
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 22px;
-    }
-    .card h3 {
-      font-size: 17px;
-      margin-bottom: 8px;
-      color: #93c5fd;
-    }
-    .card p {
-      font-size: 14px;
-      color: var(--muted);
-    }
-    .downloads {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 28px;
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      margin-top: 12px;
-      font-size: 14px;
-    }
-    th, td {
-      text-align: left;
-      padding: 12px 10px;
-      border-bottom: 1px solid var(--border);
-    }
-    th { color: #cbd5e1; font-weight: 600; }
-    td { color: var(--muted); }
-    code {
-      background: rgba(148, 163, 184, 0.14);
-      padding: 2px 6px;
-      border-radius: 5px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 0.9em;
-      color: #e2e8f0;
-    }
-    .note-box {
-      margin-top: 18px;
-      padding: 16px 18px;
-      border-radius: 10px;
-      background: rgba(59, 130, 246, 0.08);
-      border: 1px solid rgba(96, 165, 250, 0.25);
-      font-size: 14px;
-      color: #cbd5e1;
-    }
-    footer {
-      border-top: 1px solid var(--border);
-      padding: 32px 0 44px;
-      margin-top: 32px;
-      text-align: center;
-      color: var(--muted);
-      font-size: 14px;
-    }
+
     @media (max-width: 640px) {
-      .hero { padding: 48px 0 36px; }
-      .downloads { padding: 18px; }
-      table, thead, tbody, th, td, tr { display: block; }
-      thead { display: none; }
-      tr { padding: 10px 0; border-bottom: 1px solid var(--border); }
-      td { border: none; padding: 4px 0; }
+      .nav-links {
+        gap: 16px;
+        font-size: 13px;
+      }
+      .nav-links a.hide-sm {
+        display: none;
+      }
+      .actions {
+        width: 100%;
+      }
+      .actions .btn {
+        width: 100%;
+      }
+      .preview-footer {
+        flex-wrap: wrap;
+      }
+      section {
+        padding: 56px 0;
+      }
+      .downloads-panel {
+        padding: 16px;
+      }
+      table, thead, tbody, th, td, tr {
+        display: block;
+      }
+      thead {
+        display: none;
+      }
+      tbody tr {
+        padding: 12px 0;
+        border-bottom: 1px solid var(--hairline);
+      }
+      td {
+        border: none;
+        padding: 4px 0;
+      }
     }
   </style>
 </head>
@@ -209,80 +784,238 @@
   <header>
     <div class="container nav">
       <a class="brand" href="#top">
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="32" height="32" aria-hidden="true">
-          <defs>
-            <linearGradient id="mhNavBg" x1="16" y1="12" x2="112" y2="118" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="#2563EB"/>
-              <stop offset="100%" stop-color="#1D4ED8"/>
-            </linearGradient>
-          </defs>
-          <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#mhNavBg)"/>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="28" height="28" aria-hidden="true">
+          <rect x="8" y="8" width="112" height="112" rx="28" fill="#2563EB"/>
           <path d="M 64 73 L 94.5 41 L 94.5 87" fill="none" stroke="#93C5FD" stroke-width="12.5" stroke-linecap="round" stroke-linejoin="round"/>
           <path d="M 33.5 87 L 33.5 41 L 64 73" fill="none" stroke="#FFFFFF" stroke-width="12.5" stroke-linecap="round" stroke-linejoin="round"/>
           <circle cx="64" cy="73" r="4.2" fill="#FFFFFF"/>
         </svg>
         MeldHop
       </a>
-      <nav class="nav-links">
+      <nav class="nav-links" aria-label="Primary">
         <a href="#features">Features</a>
         <a href="#downloads">Downloads</a>
-        <a href="https://github.com/AshishBytes/MeldHop#usage">Usage</a>
-        <a href="https://github.com/AshishBytes/MeldHop/blob/main/docs/code-signing.md">Signing</a>
-        <a href="https://github.com/AshishBytes/MeldHop/discussions">Discussions</a>
+        <a class="hide-sm" href="https://github.com/AshishBytes/MeldHop#usage">Usage</a>
+        <a class="hide-sm" href="https://github.com/AshishBytes/MeldHop/blob/main/docs/code-signing.md">Signing</a>
+        <a class="hide-sm" href="https://github.com/AshishBytes/MeldHop/discussions">Discussions</a>
         <a href="https://github.com/AshishBytes/MeldHop">GitHub</a>
       </nav>
     </div>
   </header>
 
   <main id="top" class="container">
-    <section class="hero">
-      <div class="pill">MeldHop · MIT Open Source · Offline-First · mTLS 1.3 + QUIC</div>
-      <h1>Your devices. One workspace.</h1>
-      <p>
-        Move files, screenshots, notes, links, synchronized folders, remote controls, and opt-in clipboard items
-        directly between your phone and computer — with no cloud servers, no internet access, and no accounts.
-      </p>
-      <div class="actions">
-        <a class="btn btn-primary" href="https://github.com/AshishBytes/MeldHop/releases/latest">
-          Download Latest Release
-        </a>
-        <a class="btn btn-secondary" href="https://github.com/AshishBytes/MeldHop#quick-start">
-          Quick Start Guide
-        </a>
-        <a class="btn btn-secondary" href="https://github.com/AshishBytes/MeldHop">
-          View Source on GitHub
-        </a>
+    <section class="hero" style="border-top: none;">
+      <div class="hero-copy reveal">
+        <div class="hero-meta">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span>mTLS 1.3 · QUIC · Local link only</span>
+        </div>
+        <h1>Your devices, one workspace</h1>
+        <p class="hero-subhead">
+          Move files, screenshots, notes, links, and folders directly between your Android phone and Windows PC over hotspot or local Wi-Fi — no cloud, no internet, no accounts.
+        </p>
+        <div class="actions">
+          <a class="btn btn-primary" href="https://github.com/AshishBytes/MeldHop/releases/latest">
+            Download latest release
+          </a>
+          <a class="btn btn-secondary" href="https://github.com/AshishBytes/MeldHop#quick-start">
+            Quick start guide
+          </a>
+        </div>
+        <div class="hero-specs">
+          <span class="hero-spec">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+            </svg>
+            Paired device certs
+          </span>
+          <span class="hero-spec">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 6 9 17l-5-5"/>
+            </svg>
+            SHA-256 receipts
+          </span>
+          <span class="hero-spec">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/>
+            </svg>
+            Offline hotspot &amp; LAN
+          </span>
+        </div>
+      </div>
+
+      <div class="preview-shell reveal d2" aria-label="Workspace transfer preview">
+        <div class="preview-topbar">
+          <div>
+            <div class="preview-peer">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span>Pixel 8 ↔ ThinkPad X1</span>
+            </div>
+            <div class="preview-addr">192.168.1.42:4433 · mTLS verified</div>
+          </div>
+          <div class="preview-tabs" role="tablist" aria-label="Preview view">
+            <button class="preview-tab" role="tab" aria-selected="true" data-tab="workspace" type="button">Workspace</button>
+            <button class="preview-tab" role="tab" aria-selected="false" data-tab="sync" type="button">Sync &amp; Clipboard</button>
+          </div>
+        </div>
+
+        <div class="preview-body">
+          <div class="preview-panel active" id="panel-workspace" role="tabpanel">
+            <div class="transfer-row" id="live-transfer">
+              <div class="transfer-top">
+                <div class="transfer-name">
+                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/>
+                  </svg>
+                  <span>Project_Brief_v2.pdf</span>
+                </div>
+                <span class="transfer-state" id="live-state">Delivered</span>
+              </div>
+              <div class="progress-track">
+                <div class="progress-fill" id="live-bar"></div>
+              </div>
+              <div class="transfer-meta">
+                <span>2.4 MB · PC → Phone</span>
+                <span id="live-hash">sha256:9f4a…c21e</span>
+              </div>
+            </div>
+
+            <div class="transfer-row">
+              <div class="transfer-top">
+                <div class="transfer-name">
+                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>
+                  </svg>
+                  <span>Screenshot_20261210_1022.png</span>
+                </div>
+                <span class="transfer-state">Delivered</span>
+              </div>
+              <div class="transfer-meta">
+                <span>1.1 MB · Phone → PC</span>
+                <span>sha256:3b18…7d04</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="preview-panel" id="panel-sync" role="tabpanel">
+            <div class="transfer-row">
+              <div class="transfer-top">
+                <div class="transfer-name">
+                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+                  </svg>
+                  <span>Camera Screenshots → ~/Pictures/Phone</span>
+                </div>
+                <span class="transfer-state">In sync</span>
+              </div>
+              <div class="transfer-meta">
+                <span>One-way SAF grant · 48 files</span>
+                <span>Conflicts preserved</span>
+              </div>
+            </div>
+
+            <div class="transfer-row">
+              <div class="transfer-top">
+                <div class="transfer-name">
+                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="9" y="2" width="6" height="4" rx="1"/><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2"/>
+                  </svg>
+                  <span>Manual clipboard handoff</span>
+                </div>
+                <span class="transfer-state">Opt-in</span>
+              </div>
+              <div class="transfer-meta">
+                <span>Auto-sync off by default</span>
+                <span>Sensitive items excluded</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="preview-footer">
+          <span class="preview-hint">Receipt confirmed after disk publish</span>
+          <button class="btn-ghost" id="replay-btn" type="button">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+            </svg>
+            Replay transfer
+          </button>
+        </div>
       </div>
     </section>
 
     <section id="features">
-      <h2>Built for private local devices</h2>
-      <div class="grid">
-        <article class="card">
-          <h3>Pair Once, Reconnect Locally</h3>
-          <p>Scan a local QR invitation once to exchange device certificates over mTLS 1.3. Reconnect afterward on hotspot or local Wi-Fi via mDNS hints or manual IP.</p>
+      <div class="section-head reveal">
+        <h2>Built for private local devices</h2>
+        <p class="section-sub">Every transfer stays on your local network with mutual authentication and verified storage receipts.</p>
+      </div>
+      <div class="feature-grid">
+        <article class="card span-7 reveal d1" data-spotlight>
+          <div class="card-head">
+            <span class="card-icon" aria-hidden="true">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3z"/><path d="M20 14v7h-7"/>
+              </svg>
+            </span>
+            <h3>Pair once, reconnect locally</h3>
+          </div>
+          <p>Scan a local QR invitation once to exchange device certificates over mTLS 1.3. Reconnect afterward on hotspot or local Wi-Fi via mDNS hints or manual IP without accounts or cloud relays.</p>
         </article>
-        <article class="card">
-          <h3>Confirmed Delivery Receipts</h3>
+
+        <article class="card span-5 reveal d2" data-spotlight>
+          <div class="card-head">
+            <span class="card-icon" aria-hidden="true">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>
+              </svg>
+            </span>
+            <h3>Confirmed delivery receipts</h3>
+          </div>
           <p>Transfers stream over QUIC with bounded memory, validate SHA-256 digests, publish without overwriting files, and mark <strong>Delivered</strong> only after storage confirmation.</p>
         </article>
-        <article class="card">
-          <h3>Installer &amp; Portable Modes</h3>
-          <p>Use the per-user Windows installer (no admin required) or extract the portable zip containing <code>portable.txt</code> to store database and files in <code>./data</code>.</p>
+
+        <article class="card span-5 reveal d2" data-spotlight>
+          <div class="card-head">
+            <span class="card-icon" aria-hidden="true">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+              </svg>
+            </span>
+            <h3>Installer and portable modes</h3>
+          </div>
+          <p>Use the per-user Windows installer with no admin prompt, or extract the portable zip containing <code>portable.txt</code> to keep database and files in <code>./data</code>.</p>
         </article>
-        <article class="card">
-          <h3>Native Android &amp; Windows</h3>
-          <p>Rust core shared via JNI with an Android Kotlin app (Share intents, SAF folder grants) and a native Windows <code>egui</code> desktop GUI plus CLI.</p>
+
+        <article class="card span-7 reveal d3" data-spotlight>
+          <div class="card-head">
+            <span class="card-icon" aria-hidden="true">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>
+              </svg>
+            </span>
+            <h3>Native Android and Windows</h3>
+          </div>
+          <p>A shared Rust core powers the Android Kotlin app via JNI (Share intents, SAF folder grants) alongside a native Windows <code>egui</code> desktop app and CLI.</p>
         </article>
       </div>
     </section>
 
     <section id="downloads">
-      <div class="downloads">
+      <div class="section-head">
         <h2>Downloads</h2>
-        <p style="color: var(--muted); font-size: 15px;">
-          Grab the latest binaries, installers, and <code>SHA256SUMS.txt</code> directly from GitHub Releases.
-        </p>
+        <p class="section-sub">Grab binaries, installers, and <code>SHA256SUMS.txt</code> directly from GitHub Releases.</p>
+      </div>
+
+      <div class="downloads-panel">
+        <div class="downloads-bar">
+          <div class="filter-group" role="group" aria-label="Filter downloads by platform">
+            <button class="filter-btn" type="button" aria-pressed="true" data-filter="all">All platforms</button>
+            <button class="filter-btn" type="button" aria-pressed="false" data-filter="windows">Windows</button>
+            <button class="filter-btn" type="button" aria-pressed="false" data-filter="android">Android</button>
+          </div>
+          <a href="https://github.com/AshishBytes/MeldHop/releases/latest" style="font-size: 13px;">View all release assets</a>
+        </div>
+
         <table>
           <thead>
             <tr>
@@ -293,46 +1026,142 @@
             </tr>
           </thead>
           <tbody>
-            <tr>
-              <td><strong>Windows (x64)</strong></td>
+            <tr data-platform="windows">
+              <td class="platform-name">Windows (x64)</td>
               <td><code>*-setup.exe</code></td>
-              <td>Per-user installer, Start menu shortcut, Windows Settings &gt; Apps uninstall</td>
-              <td><a href="https://github.com/AshishBytes/MeldHop/releases/latest">Get Setup</a></td>
+              <td>Per-user installer, Start menu shortcut, Settings uninstall</td>
+              <td><a href="https://github.com/AshishBytes/MeldHop/releases/latest">Get setup</a></td>
             </tr>
-            <tr>
-              <td><strong>Windows (x64)</strong></td>
+            <tr data-platform="windows">
+              <td class="platform-name">Windows (x64)</td>
               <td><code>*.zip</code></td>
               <td>Portable build with <code>portable.txt</code>; data saved in <code>./data</code></td>
-              <td><a href="https://github.com/AshishBytes/MeldHop/releases/latest">Get Portable</a></td>
+              <td><a href="https://github.com/AshishBytes/MeldHop/releases/latest">Get portable</a></td>
             </tr>
-            <tr>
-              <td><strong>Windows on ARM (ARM64)</strong></td>
+            <tr data-platform="windows">
+              <td class="platform-name">Windows on ARM (ARM64)</td>
               <td><code>*arm64*-setup.exe</code> / <code>.zip</code></td>
               <td>Native ARM64 installer and portable archive</td>
               <td><a href="https://github.com/AshishBytes/MeldHop/releases/latest">Get ARM64</a></td>
             </tr>
-            <tr>
-              <td><strong>Android (arm64-v8a)</strong></td>
+            <tr data-platform="android">
+              <td class="platform-name">Android (arm64-v8a)</td>
               <td><code>meldhop-android-*.apk</code></td>
               <td>Android 7.0+ (API 24+), signed release APK</td>
               <td><a href="https://github.com/AshishBytes/MeldHop/releases/latest">Get APK</a></td>
             </tr>
           </tbody>
         </table>
+
         <div class="note-box">
-          <strong>Verify downloads:</strong> Check downloaded files against <code>SHA256SUMS.txt</code> before installing.
-          Windows binaries are currently unsigned (SmartScreen may prompt); Android releases from <code>v0.2.0+</code> share MeldHop/NexRelay's release key documented in <a href="https://github.com/AshishBytes/MeldHop/blob/main/docs/code-signing.md">docs/code-signing.md</a>.
+          <svg class="icon" style="margin-top: 2px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>
+          </svg>
+          <div>
+            <strong>Verify downloads:</strong> Check downloaded files against <code>SHA256SUMS.txt</code> before installing.
+            Windows binaries are currently unsigned (SmartScreen may prompt); Android releases from <code>v0.2.0+</code> share MeldHop/NexRelay's release key documented in <a href="https://github.com/AshishBytes/MeldHop/blob/main/docs/code-signing.md">docs/code-signing.md</a>.
+          </div>
         </div>
       </div>
     </section>
   </main>
 
   <footer>
-    <div class="container">
-      MeldHop is open-source software under the <a href="https://github.com/AshishBytes/MeldHop/blob/main/LICENSE">MIT License</a> ·
-      <a href="https://github.com/AshishBytes/MeldHop/blob/main/SECURITY.md">Security Policy</a> ·
-      <a href="https://github.com/AshishBytes/MeldHop/discussions">Discussions</a>
+    <div class="container footer-inner">
+      <span>MeldHop — open-source under the MIT License</span>
+      <div class="footer-links">
+        <a href="https://github.com/AshishBytes/MeldHop/blob/main/LICENSE">License</a>
+        <a href="https://github.com/AshishBytes/MeldHop/blob/main/SECURITY.md">Security policy</a>
+        <a href="https://github.com/AshishBytes/MeldHop/discussions">Discussions</a>
+      </div>
     </div>
   </footer>
+
+  <script>
+    (function () {
+      // Subtle surface spotlight on feature cards (React Bits-inspired, restrained to neutral)
+      document.querySelectorAll('[data-spotlight]').forEach(function (card) {
+        card.addEventListener('pointermove', function (e) {
+          var rect = card.getBoundingClientRect();
+          card.style.setProperty('--mx', (e.clientX - rect.left) + 'px');
+          card.style.setProperty('--my', (e.clientY - rect.top) + 'px');
+        });
+      });
+
+      // Preview tabs
+      var tabs = document.querySelectorAll('.preview-tab');
+      var panels = {
+        workspace: document.getElementById('panel-workspace'),
+        sync: document.getElementById('panel-sync')
+      };
+
+      tabs.forEach(function (tab) {
+        tab.addEventListener('click', function () {
+          var target = tab.getAttribute('data-tab');
+          tabs.forEach(function (t) {
+            t.setAttribute('aria-selected', t === tab ? 'true' : 'false');
+          });
+          Object.keys(panels).forEach(function (key) {
+            panels[key].classList.toggle('active', key === target);
+          });
+        });
+      });
+
+      // Interactive transfer replay in the hero preview
+      var replayBtn = document.getElementById('replay-btn');
+      var liveState = document.getElementById('live-state');
+      var liveBar = document.getElementById('live-bar');
+      var liveHash = document.getElementById('live-hash');
+      var timerId = null;
+
+      function runTransferPreview() {
+        if (timerId) clearTimeout(timerId);
+        // Switch to workspace tab if on sync tab
+        var wsTab = document.querySelector('[data-tab="workspace"]');
+        if (wsTab && wsTab.getAttribute('aria-selected') !== 'true') wsTab.click();
+
+        liveState.textContent = 'Streaming 34%';
+        liveState.classList.add('streaming');
+        liveBar.classList.add('streaming');
+        liveBar.style.transform = 'scaleX(0.34)';
+        liveHash.textContent = 'QUIC frame 18/52';
+
+        timerId = setTimeout(function () {
+          liveState.textContent = 'Verifying SHA-256';
+          liveBar.style.transform = 'scaleX(0.88)';
+          liveHash.textContent = 'sha256:9f4a…';
+
+          timerId = setTimeout(function () {
+            liveState.textContent = 'Delivered';
+            liveState.classList.remove('streaming');
+            liveBar.classList.remove('streaming');
+            liveBar.style.transform = 'scaleX(1)';
+            liveHash.textContent = 'sha256:9f4a…c21e';
+          }, 340);
+        }, 380);
+      }
+
+      if (replayBtn) {
+        replayBtn.addEventListener('click', runTransferPreview);
+      }
+
+      // Platform download filter
+      var filterBtns = document.querySelectorAll('.filter-btn');
+      var rows = document.querySelectorAll('tbody tr[data-platform]');
+
+      filterBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var filter = btn.getAttribute('data-filter');
+          filterBtns.forEach(function (b) {
+            b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+          });
+          rows.forEach(function (row) {
+            var match = filter === 'all' || row.getAttribute('data-platform') === filter;
+            row.hidden = !match;
+          });
+        });
+      });
+    })();
+  </script>
 </body>
 </html>
