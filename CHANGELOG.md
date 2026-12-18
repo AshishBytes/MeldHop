@@ -9,12 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.3.0] - 2026-12-18
 
+Customize your workspace on Windows and Android, with fixes for folder access, remote sessions and download links.
+
 ### Changed
-- **Native UI/UX Redesign & Appearance System:** Refreshed Windows desktop and Android screens with bundled Geist, Space Grotesk, and Space Mono fonts, streamlined navigation (`Workspace`, `Files`, `Devices`, and `Settings`, with `Remote` launched from `Devices`), Light/Dark/Follow System theme modes, 7 accent presets, and local custom theme management (`AppearanceTest`).
-- **Landing Page & Ecosystem:** Registered MeldHop in the Meld family (`meld.json` + CI metadata validation) and refined `site/index.html` with interactive previews.
+- Windows and Android now share four destinations and local appearance settings. Open Devices for Remote control.
+- Choose System, Light or Dark, six preset accents or a custom color, and save up to five themes. Both apps bundle Geist, Space Grotesk and Space Mono.
+- MeldHop now appears in the Meld catalogue. The website includes an interactive preview.
 
 ### Fixed
-- **Beta QA & Stability:** Hardened revoked-root browsing and delayed listing guards, remote control session lifecycle and frame filtering, UDP port conflict retry, download handoff URL validation, denied-file error redaction, reachability probe invalidation, crash-safe legacy migration recovery, and Windows `VERSIONINFO` resource metadata.
+- Revoking folder access clears stale listings. Ending a remote session discards late preview frames.
+- Improved reachability checks, download link validation, denied-file error messages and recovery during legacy migration.
+- Windows retries local UDP address conflicts and includes desktop file version metadata.
+
+### Known Issues
+- Windows builds are unsigned. SmartScreen may warn on launch.
+- Android limits background clipboard access. Remote functions depend on platform permissions.
 
 ## [0.3.0-beta] - 2026-12-16
 

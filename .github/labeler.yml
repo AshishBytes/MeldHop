@@ -1,45 +1,13 @@
-android:
-  - changed-files:
-      - any-glob-to-any-file:
-          - 'apps/android/**'
-          - 'scripts/build-android.ps1'
-
-desktop:
-  - changed-files:
-      - any-glob-to-any-file:
-          - 'apps/desktop/**'
-          - 'installer/**'
-          - 'assets/**'
-
-protocol:
-  - changed-files:
-      - any-glob-to-any-file:
-          - 'crates/protocol/**'
-          - 'docs/protocol.md'
-
-transfer:
-  - changed-files:
-      - any-glob-to-any-file:
-          - 'crates/transfer/**'
-          - 'apps/cli/**'
-
-docs:
-  - changed-files:
-      - any-glob-to-any-file:
-          - '**/*.md'
-          - 'docs/**'
-          - 'site/**'
-
-ci:
-  - changed-files:
-      - any-glob-to-any-file:
-          - '.github/**'
-          - 'scripts/check-links.ps1'
-
-dependencies:
-  - changed-files:
-      - any-glob-to-any-file:
-          - 'Cargo.toml'
-          - 'Cargo.lock'
-          - '**/build.gradle'
-          - '**/gradle-wrapper.properties'
+{
+  "android": ["apps/android/*", "scripts/build-android.ps1", "scripts/automation/android.sh"],
+  "desktop": ["apps/desktop/*", "installer/*", "assets/*", "scripts/automation/windows.ps1"],
+  "protocol": ["crates/protocol/*", "docs/protocol.md"],
+  "transfer": ["crates/transfer/*", "apps/cli/*", "docs/trusted-sharing.md"],
+  "documentation": ["*.md", "docs/*", "LICENSE"],
+  "dependencies": ["Cargo.*", "*/Cargo.toml", "*/Cargo.lock", "*.gradle", "*.gradle.kts", "*/gradle-wrapper.properties", "*/libs.versions.toml", ".github/dependabot.yml"],
+  "ci": [".github/*", "scripts/*"],
+  "accessibility": ["*accessibility*", "*a11y*", "assets/fonts/*", "*/theme.rs", "*/Theme.kt", "*/res/values/strings.xml"],
+  "security": ["SECURITY.md", "docs/code-signing.md", "*/trusted.rs", "*keystore*", "*pairing*", "scripts/automation/android.sh", "scripts/automation/delivery.py", ".github/workflows/release.yml"],
+  "website": ["site/*", ".github/workflows/pages.yml", "meld.json"],
+  "installer": ["installer/*", "scripts/automation/windows.ps1"]
+}

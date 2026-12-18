@@ -1,0 +1,94 @@
+import contextlib
+import io
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+from checks import aggregate, changed, classify, live, validate_product
+from nightly import plan, selection
+from release import REPO
+from test_release import entry
+
+
+class CheckTests(unittest.TestCase):
+    def test_paths(self):
+        for path in ("README.md", "docs/readme/screen.png", "site/index.html"):
+            self.assertFalse(any(classify([path]).values()))
+        for path in ("Cargo.toml", "Cargo.lock", "apps/android/native/Cargo.toml", "crates/transfer/src/lib.rs",
+                     ".cargo/config.toml", "assets/fonts/foo", "scripts/automation/windows.ps1",
+                     ".github/workflows/ci.yml", ".github/workflows/release.yml", "unknown"):
+            self.assertTrue(all(classify([path]).values()), path)
+        self.assertEqual(classify(["apps/desktop/src/app.rs", "docs/renamed.md"]), dict(windows=True, android=False))
+        self.assertEqual(classify(["apps/android/app/build.gradle"]), dict(windows=False, android=True))
+        self.assertTrue(all(changed("push", {}).values()))
+        with patch("checks.run", return_value="a" * 40), patch("checks.subprocess.check_output", return_value=b"docs/new.md\0Cargo.lock\0"):
+            for fork in [True, False]:
+                self.assertTrue(all(changed("pull_request", {"pull_request": {"base": {"sha": "a"*40},
+                    "head": {"sha": "b"*40, "repo": {"fork": fork}}}}).values()))
+
+    def test_results(self):
+        needs = {job: dict(result="success") for job in ("changes", "quality", "windows", "android")}
+        needs["changes"]["outputs"] = dict(windows="true", android="false")
+        needs["android"]["result"] = "skipped"
+        with contextlib.redirect_stdout(io.StringIO()):
+            aggregate(needs)
+            for bad in ["skipped", "failure", "cancelled", "neutral"]:
+                self.assertRaises(ValueError, aggregate, {**needs, "windows": {"result": bad}})
+            self.assertRaises(ValueError, aggregate, {**needs, "android": {"result": "success"}})
+            self.assertRaises(ValueError, aggregate, {**needs, "changes": {"result": "failure", "outputs": {}}})
+
+    def test_nightly(self):
+        self.assertTrue(selection("b", "a", set(), ["apps/android/a.kt"]))
+        self.assertFalse(selection("b", "a", set(), ["docs/build.md"]))
+        self.assertFalse(selection("b", "a", {"b"}, ["crates/a.rs"]))
+        self.assertFalse(selection("a", "a", set(), ["crates/a.rs"]))
+
+    @patch("nightly.run")
+    def test_nightly_history(self, command):
+        previous, head = "a" * 40, "b" * 40
+        runs = [{"conclusion": "success", "display_title": "MeldHop nightly preview",
+                 "head_sha": previous, "head_branch": "main"}]
+        command.side_effect = [json.dumps([{"workflow_runs": runs}]), previous,
+                               previous, previous, previous, "apps/desktop/src/main.rs", "- Change"]
+        tag, commit, sections, build = plan(head, [entry("v2.9.0"), entry("v2.10.0")])
+        self.assertTrue(build)
+        self.assertTrue(tag.startswith("v2.10.1-nightly."))
+        self.assertEqual(previous, commit)
+        self.assertIn(head, sections["Changed"])
+        self.assertFalse(selection(head, previous, set(), [".github/workflows/stale.yml"]))
+
+    def test_workflow_boundaries(self):
+        directory = Path(".github/workflows")
+        for path in directory.glob("*.yml"):
+            text = path.read_text(encoding="utf8")
+            for line in text.splitlines():
+                if line.lstrip("- ").startswith("uses:"):
+                    self.assertRegex(line, r"@[0-9a-f]{40} # \S+")
+            if path.name != "release.yml":
+                self.assertNotIn("secrets.", text)
+        labeler = (directory / "pr-labels.yml").read_text(encoding="utf8")
+        self.assertIn("github.event.pull_request.base.sha", labeler)
+        self.assertNotIn("pull_request.head", labeler)
+        workflow = (directory / "release.yml").read_text(encoding="utf8")
+        self.assertNotIn("dry_run", workflow)
+        for step in workflow.split("      - ")[1:]:
+            if "secrets." in step:
+                self.assertIn("github.ref_protected", step)
+                self.assertIn("github.event_name == 'push'", step)
+                self.assertIn("needs.preflight.outputs.production == 'true'", step)
+        publish = workflow.split("\n  publish:\n")[1].split("\n  post:\n")[0]
+        self.assertIn("github.event_name == 'push'", publish)
+        self.assertIn("github.ref_protected", publish)
+        self.assertIn("needs: [preflight, package]", publish)
+
+    def test_catalogue(self):
+        tag = "v4.0.0"
+        latest = entry(tag)
+        for a in latest["assets"]:
+            a["browser_download_url"] = f"https://github.com/{REPO}/releases/download/{tag}/{a['name']}"
+        live([latest, entry("v4.1.0-beta.1")], latest)
+        self.assertRaises(ValueError, live, [latest, entry("v5.0.0")], latest)
+        latest["assets"][0]["browser_download_url"] = "https://example.invalid"
+        self.assertRaises(ValueError, live, [latest], latest)
+        self.assertRaises(ValueError, validate_product, {"name": "Other"})

@@ -1,103 +1,70 @@
 name: Release
+run-name: ${{ github.event_name == 'push' && format('MeldHop {0}', github.ref_name) || format('MeldHop {0} preview', inputs.channel) }}
 
 on:
   push:
-    tags:
-      - 'v*.*.*'
+    tags: ['v*.*.*']
   workflow_dispatch:
     inputs:
-      dry_run:
-        description: 'Build, package, and smoke test without publishing a GitHub Release'
-        required: true
-        type: boolean
-        default: true
+      channel:
+        type: choice
+        description: Non-publishing preview with a temporary Android signer
+        default: release
+        options: [release, nightly]
 
 permissions:
   contents: read
+
+concurrency:
+  group: meldhop-release-${{ github.event_name == 'push' && 'production' || inputs.channel }}
+  cancel-in-progress: false
 
 jobs:
   preflight:
     name: Preflight Version Check
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
-      is_dry_run: ${{ steps.meta.outputs.is_dry_run }}
+      code: ${{ steps.meta.outputs.code }}
+      production: ${{ steps.meta.outputs.production }}
+      build: ${{ steps.meta.outputs.build }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           fetch-depth: 0
-
-      - name: Validate workspace, Android, and tag versions
+      - name: Check release policy and build notes
         id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIEW: ${{ inputs.channel }}
         run: |
           set -euo pipefail
-
-          CARGO_VERSION="$(python3 -c '
-          import pathlib, re
-          text = pathlib.Path("Cargo.toml").read_text(encoding="utf-8")
-          m = re.search(r"(?ms)^\[workspace\.package\].*?^version\s*=\s*\"([^\"]+)\"", text)
-          assert m, "Missing [workspace.package] version in Cargo.toml"
-          print(m.group(1))
-          ')"
-
-          read -r ANDROID_VERSION ANDROID_CODE <<<"$(python3 -c '
-          import pathlib, re
-          text = pathlib.Path("apps/android/app/build.gradle").read_text(encoding="utf-8")
-          mv = re.search(r"versionName\s+[\x27\"]([^\x27\"]+)[\x27\"]", text)
-          mc = re.search(r"versionCode\s+(\d+)", text)
-          assert mv and mc, "Missing versionName or versionCode in apps/android/app/build.gradle"
-          print(mv.group(1), mc.group(1))
-          ')"
-
-          echo "Cargo workspace version : $CARGO_VERSION"
-          echo "Android versionName     : $ANDROID_VERSION"
-          echo "Android versionCode     : $ANDROID_CODE"
-
-          if [ "$CARGO_VERSION" != "$ANDROID_VERSION" ]; then
-            echo "::error::Version mismatch: Cargo.toml ($CARGO_VERSION) != Android versionName ($ANDROID_VERSION)"
+          if [[ "$PREVIEW" == nightly && "$GITHUB_REF" != refs/heads/main ]]; then
+            echo '::error::Nightly previews use main only.'
             exit 1
           fi
+          python3 -m unittest discover -s scripts/automation
+          python3 scripts/automation/release.py --ci
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: steps.meta.outputs.build == 'true'
+        with:
+          name: notes-${{ github.sha }}
+          path: release-notes.md
+          if-no-files-found: error
+          retention-days: 5
 
-          if [ "${{ github.event_name }}" = "push" ]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-            TAG_VERSION="${TAG#v}"
-            IS_DRY_RUN="false"
-
-            if [ "$TAG_VERSION" != "$CARGO_VERSION" ]; then
-              echo "::error::Tag version ($TAG_VERSION from $TAG) does not match Cargo.toml ($CARGO_VERSION)"
-              exit 1
-            fi
-
-            PREV_TAG="$(git tag -l 'v*.*.*' --sort=-v:refname | grep -Fxv "$TAG" | head -n 1 || true)"
-            if [ -n "$PREV_TAG" ]; then
-              PREV_CODE="$(git show "${PREV_TAG}:apps/android/app/build.gradle" | python3 -c '
-          import sys, re
-          text = sys.stdin.read()
-          mc = re.search(r"versionCode\s+(\d+)", text)
-          print(mc.group(1) if mc else "0")
-          ')"
-              echo "Previous tag ($PREV_TAG) Android versionCode: $PREV_CODE"
-              if [ "$ANDROID_CODE" -le "$PREV_CODE" ]; then
-                echo "::error::Android versionCode ($ANDROID_CODE) must be strictly greater than $PREV_TAG ($PREV_CODE)"
-                exit 1
-              fi
-            fi
-          else
-            TAG="v${CARGO_VERSION}"
-            IS_DRY_RUN="${{ inputs.dry_run }}"
-          fi
-
-          {
-            echo "tag=$TAG"
-            echo "version=$CARGO_VERSION"
-            echo "is_dry_run=$IS_DRY_RUN"
-          } >> "$GITHUB_OUTPUT"
-
-  build-windows:
+  windows:
     name: Build Windows (${{ matrix.arch }})
     needs: preflight
+    if: needs.preflight.outputs.build == 'true'
     runs-on: windows-latest
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -106,491 +73,230 @@ jobs:
             target: x86_64-pc-windows-msvc
           - arch: arm64
             target: aarch64-pc-windows-msvc
+    env:
+      TAG: ${{ needs.preflight.outputs.tag }}
+      VERSION: ${{ needs.preflight.outputs.version }}
+      CODE: ${{ needs.preflight.outputs.code }}
+      PRODUCTION: ${{ needs.preflight.outputs.production }}
     steps:
-      - uses: actions/checkout@v7
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
           components: rustfmt, clippy
           targets: ${{ matrix.target }}
-
-      - name: Ensure LLVM/Clang on PATH for ARM64 C/asm crates
-        if: matrix.arch == 'arm64'
+      - name: Compile, package and smoke test native x64
         shell: pwsh
-        run: |
-          if (Test-Path "C:\Program Files\LLVM\bin\clang.exe") {
-            echo "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
-          } elseif (!(Get-Command clang -ErrorAction SilentlyContinue)) {
-            choco install llvm -y --no-progress
-            echo "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
-          }
-
-      - name: Cache Cargo
-        uses: actions/cache@v6
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: ./scripts/automation/windows.ps1 -Arch $env:ARCH -Smoke:($env:ARCH -eq 'x64')
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-${{ matrix.arch }}-release-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ matrix.arch }}-release-cargo-
+          name: windows-${{ matrix.arch }}-${{ github.sha }}
+          path: windows-dist/
+          retention-days: 5
+          if-no-files-found: error
 
-      - name: Check formatting, lints, and tests (x64)
-        if: matrix.arch == 'x64'
-        run: |
-          cargo fmt --all -- --check
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo test --workspace --locked
-
-      - name: Build CLI and Desktop executables
-        run: |
-          cargo build --locked --release --target ${{ matrix.target }} -p meldhop
-          cargo build --locked --release --target ${{ matrix.target }} -p meldhop-desktop
-
-      - name: Stage Windows binaries
-        shell: pwsh
-        run: |
-          $binDir = "target\${{ matrix.target }}\release"
-          New-Item -ItemType Directory -Force -Path staged-bin | Out-Null
-          Copy-Item "$binDir\meldhop.exe" staged-bin\meldhop.exe
-          Copy-Item "$binDir\meldhop-desktop.exe" staged-bin\meldhop-desktop.exe
-
-      - name: Upload Windows binaries
-        uses: actions/upload-artifact@v7
-        with:
-          name: bin-windows-${{ matrix.arch }}
-          path: staged-bin/
-
-  build-android:
-    name: Build & Sign Android APK
+  android:
+    name: Build unsigned Android APK
     needs: preflight
+    if: needs.preflight.outputs.build == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Install Rust Android target
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           targets: aarch64-linux-android
-
-      - name: Setup Android SDK & NDK
-        uses: android-actions/setup-android@v4
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
           packages: platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.0.12077973
-
-      - name: Configure Android NDK environment
-        run: echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.0.12077973" >> "$GITHUB_ENV"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v5
+          log-accepted-android-sdk-licenses: false
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
         with:
           gradle-version: '8.7'
-
-      - name: Cache Cargo
-        uses: actions/cache@v6
+          cache-disabled: true
+      - run: bash scripts/automation/android.sh release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-android-release-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-android-release-cargo-
+          name: unsigned-${{ github.sha }}
+          path: apps/android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 3
 
-      - name: Build Android native library
-        run: |
-          export CC_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
-          export AR_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
-          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
-          cargo build --locked --release --target aarch64-linux-android -p meldhop -p meldhop-android
-
-      - name: Build Android release APK
-        run: gradle -p apps/android :app:assembleRelease
-
-      - name: Align, sign, and verify release APK
+  package:
+    name: Sign, package and verify all targets
+    needs: [preflight, windows, android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      digest: ${{ steps.check.outputs.digest }}
+    env:
+      TAG: ${{ needs.preflight.outputs.tag }}
+      VERSION: ${{ needs.preflight.outputs.version }}
+      CODE: ${{ needs.preflight.outputs.code }}
+      PRODUCTION: ${{ needs.preflight.outputs.production }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: build-tools;35.0.0
+          log-accepted-android-sdk-licenses: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: windows-*-${{ github.sha }}
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: unsigned-${{ github.sha }}
+          path: unsigned
+      - name: Recheck protected release before signing
+        if: github.repository == 'AshishBytes/MeldHop' && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && needs.preflight.outputs.production == 'true'
         env:
-          TAG: ${{ needs.preflight.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/automation/release.py --ci
+      - name: Sign trusted production APK
+        if: github.repository == 'AshishBytes/MeldHop' && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && needs.preflight.outputs.production == 'true'
+        env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          if [ -z "$ANDROID_KEYSTORE_B64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
-            echo "::error::Android release signing secrets are not configured."
-            exit 1
-          fi
-
-          BUILD_TOOLS="$ANDROID_SDK_ROOT/build-tools/35.0.0"
-          UNSIGNED_APK="apps/android/app/build/outputs/apk/release/app-release-unsigned.apk"
-          if [ ! -f "$UNSIGNED_APK" ]; then
-            UNSIGNED_APK="apps/android/app/build/outputs/apk/release/app-release.apk"
-          fi
-          if [ ! -f "$UNSIGNED_APK" ]; then
-            echo "::error::Expected Gradle APK output was not found."
-            exit 1
-          fi
-
-          ALIGNED_APK="app-release-aligned.apk"
-          FINAL_APK="meldhop-android-${TAG}.apk"
-          KEYSTORE_FILE="$(mktemp -t meldhop-ks-XXXXXX.jks)"
-          trap 'rm -f "$KEYSTORE_FILE" "$ALIGNED_APK"' EXIT
-
-          "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
-          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > "$KEYSTORE_FILE"
-
-          "$BUILD_TOOLS/apksigner" sign \
-            --ks "$KEYSTORE_FILE" \
-            --ks-key-alias "$ANDROID_KEY_ALIAS" \
-            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
-            --key-pass env:ANDROID_KEY_PASSWORD \
-            --out "$FINAL_APK" \
-            "$ALIGNED_APK"
-
-          "$BUILD_TOOLS/apksigner" verify --print-certs "$FINAL_APK"
-          "$BUILD_TOOLS/aapt" dump badging "$FINAL_APK" | head -n 5
-
-      - name: Upload Android APK artifact
-        uses: actions/upload-artifact@v7
+        run: bash scripts/automation/android.sh sign
+      - name: Sign preview with a disposable key
+        if: github.event_name == 'workflow_dispatch'
+        run: bash scripts/automation/android.sh sign
+      - name: Verify identity, architecture, portable markers and hashes
+        id: check
+        run: python3 scripts/automation/bundle.py --generate
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.repository == 'AshishBytes/MeldHop' && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && needs.preflight.outputs.production == 'true'
         with:
-          name: android-apk
-          path: meldhop-android-${{ needs.preflight.outputs.tag }}.apk
-
-  package:
-    name: Package Windows Installers, Zips & Checksums
-    needs: [preflight, build-windows, build-android]
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Download Windows x64 binaries
-        uses: actions/download-artifact@v8
+          name: bundle-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: github.event_name == 'workflow_dispatch'
         with:
-          name: bin-windows-x64
-          path: staging/x64
-
-      - name: Download Windows ARM64 binaries
-        uses: actions/download-artifact@v8
+          name: notes-${{ github.sha }}
+          path: dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.event_name == 'workflow_dispatch'
         with:
-          name: bin-windows-arm64
-          path: staging/arm64
-
-      - name: Download signed Android APK
-        uses: actions/download-artifact@v8
-        with:
-          name: android-apk
-          path: release-assets
-
-      - name: Ensure Inno Setup 6.3+ is installed
-        shell: pwsh
-        run: |
-          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
-          if (!$iscc) {
-            foreach ($p in @(
-              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
-              "C:\Program Files\Inno Setup 6\ISCC.exe"
-            )) {
-              if (Test-Path $p) { $iscc = $p; break }
-            }
-          }
-          if (!$iscc) {
-            choco install innosetup -y --no-progress
-            foreach ($p in @(
-              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
-              "C:\Program Files\Inno Setup 6\ISCC.exe"
-            )) {
-              if (Test-Path $p) { $iscc = $p; break }
-            }
-          }
-          if (!$iscc) { throw "ISCC.exe was not found after Inno Setup setup." }
-          $innoDir = Split-Path -Parent $iscc
-          echo "$innoDir" >> $env:GITHUB_PATH
-          & $iscc /? | Select-Object -First 2
-
-      - name: Build portable zips and Windows installers
-        shell: pwsh
-        env:
-          TAG: ${{ needs.preflight.outputs.tag }}
-          VERSION: ${{ needs.preflight.outputs.version }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $repoRoot = (Get-Location).Path
-          $releaseAssets = Join-Path $repoRoot "release-assets"
-          New-Item -ItemType Directory -Force -Path $releaseAssets | Out-Null
-
-          foreach ($arch in @("x64", "arm64")) {
-            $binDir = Join-Path $repoRoot "staging\$arch"
-
-            # Portable archive with portable.txt marker
-            $portableDir = Join-Path $repoRoot "portable-$arch"
-            Remove-Item -Recurse -Force $portableDir -ErrorAction SilentlyContinue
-            New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
-            Copy-Item (Join-Path $binDir "meldhop.exe") $portableDir
-            Copy-Item (Join-Path $binDir "meldhop-desktop.exe") $portableDir
-            Copy-Item (Join-Path $repoRoot "installer\portable.txt") $portableDir
-            Copy-Item (Join-Path $repoRoot "installer\README-portable.txt") $portableDir
-            Copy-Item (Join-Path $repoRoot "README.md") $portableDir
-            Copy-Item (Join-Path $repoRoot "LICENSE") $portableDir
-
-            $zipPath = Join-Path $releaseAssets "meldhop-windows-$arch-$env:TAG.zip"
-            Compress-Archive -Force -Path "$portableDir\*" -DestinationPath $zipPath
-
-            # Inno Setup installer (no portable.txt bundled)
-            $issPath = Join-Path $repoRoot "installer\meldhop.iss"
-            & ISCC.exe `
-              "/DAppVersion=$env:VERSION" `
-              "/DTag=$env:TAG" `
-              "/DArch=$arch" `
-              "/DBinDir=$binDir" `
-              "/DRepoRoot=$repoRoot" `
-              "/DOutDir=$releaseAssets" `
-              $issPath
-            if ($LASTEXITCODE -ne 0) { throw "ISCC failed for $arch with exit code $LASTEXITCODE" }
-          }
-
-      - name: Generate SHA256SUMS.txt
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $releaseAssets = Join-Path (Get-Location).Path "release-assets"
-          $files = Get-ChildItem -Path $releaseAssets -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name
-          $lines = foreach ($f in $files) {
-            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $f.FullName).Hash.ToLowerInvariant()
-            "$hash  $($f.Name)"
-          }
-          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-          [IO.File]::WriteAllText((Join-Path $releaseAssets "SHA256SUMS.txt"), (($lines -join "`n") + "`n"), $utf8NoBom)
-          Get-Content (Join-Path $releaseAssets "SHA256SUMS.txt")
-
-      - name: Installer smoke test (x64)
-        shell: pwsh
-        env:
-          TAG: ${{ needs.preflight.outputs.tag }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $setup = Join-Path (Get-Location).Path "release-assets\meldhop-windows-x64-$env:TAG-setup.exe"
-          $installDir = Join-Path $env:RUNNER_TEMP "meldhop-smoke-install"
-          Remove-Item -Recurse -Force $installDir -ErrorAction SilentlyContinue
-
-          $installProc = Start-Process -FilePath $setup -ArgumentList @(
-            "/VERYSILENT",
-            "/SUPPRESSMSGBOXES",
-            "/NORESTART",
-            "/CURRENTUSER",
-            "/DIR=$installDir"
-          ) -Wait -PassThru
-          if ($installProc.ExitCode -ne 0) {
-            throw "Installer failed with exit code $($installProc.ExitCode)"
-          }
-
-          if (!(Test-Path (Join-Path $installDir "meldhop-desktop.exe"))) {
-            throw "Missing installed meldhop-desktop.exe"
-          }
-          $cliExe = Join-Path $installDir "meldhop.exe"
-          if (!(Test-Path $cliExe)) {
-            throw "Missing installed meldhop.exe"
-          }
-          if (Test-Path (Join-Path $installDir "portable.txt")) {
-            throw "Installer unexpectedly bundled portable.txt"
-          }
-
-          & $cliExe --help
-          if ($LASTEXITCODE -ne 0) {
-            throw "Installed meldhop.exe --help failed with exit code $LASTEXITCODE"
-          }
-
-          $uninstaller = Get-ChildItem -Path $installDir -Filter "unins*.exe" | Select-Object -First 1
-          if (!$uninstaller) {
-            throw "Missing uninstaller in $installDir"
-          }
-          $uninstallProc = Start-Process -FilePath $uninstaller.FullName -ArgumentList @(
-            "/VERYSILENT",
-            "/SUPPRESSMSGBOXES",
-            "/NORESTART"
-          ) -Wait -PassThru
-          if ($uninstallProc.ExitCode -ne 0) {
-            throw "Uninstaller failed with exit code $($uninstallProc.ExitCode)"
-          }
-
-          $deadline = (Get-Date).AddSeconds(30)
-          while ((Test-Path (Join-Path $installDir "meldhop-desktop.exe")) -or (Test-Path $cliExe) -or (Test-Path $installDir)) {
-            if ((Get-Date) -gt $deadline) {
-              throw "Files or install directory remained after uninstall: $installDir"
-            }
-            Start-Sleep -Milliseconds 500
-          }
-          Write-Host "Installer smoke test passed: install, CLI invocation, and clean uninstall verified."
-
-      - name: Upload release bundle artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: meldhop-release-bundle
-          path: release-assets/
-          retention-days: 14
+          name: preview-${{ needs.preflight.outputs.tag }}-${{ github.sha }}
+          path: dist/
+          retention-days: ${{ inputs.channel == 'nightly' && 3 || 10 }}
+          if-no-files-found: error
 
   publish:
     name: Verify & Publish GitHub Release
     needs: [preflight, package]
-    if: github.event_name == 'push' || needs.preflight.outputs.is_dry_run == 'false'
+    if: github.repository == 'AshishBytes/MeldHop' && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && needs.preflight.outputs.production == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     permissions:
       contents: write
       id-token: write
       attestations: write
+    env:
+      TAG: ${{ needs.preflight.outputs.tag }}
+      VERSION: ${{ needs.preflight.outputs.version }}
+      CODE: ${{ needs.preflight.outputs.code }}
+      PRODUCTION: ${{ needs.preflight.outputs.production }}
+      DIGEST: ${{ needs.package.outputs.digest }}
     steps:
-      - uses: actions/checkout@v7
-
-      - name: Download packaged release bundle
-        uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          name: meldhop-release-bundle
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: bundle-${{ github.sha }}
           path: dist
-
-      - name: Assert exact asset set and checksums before upload
-        env:
-          TAG: ${{ needs.preflight.outputs.tag }}
-        run: |
-          set -euo pipefail
-          expected="$(printf '%s\n' \
-            "SHA256SUMS.txt" \
-            "meldhop-android-${TAG}.apk" \
-            "meldhop-windows-arm64-${TAG}-setup.exe" \
-            "meldhop-windows-arm64-${TAG}.zip" \
-            "meldhop-windows-x64-${TAG}-setup.exe" \
-            "meldhop-windows-x64-${TAG}.zip" | sort)"
-          actual="$(find dist -maxdepth 1 -type f -printf '%f\n' | sort)"
-          if [ "$expected" != "$actual" ]; then
-            echo "::error::Asset mismatch. Expected:"
-            echo "$expected"
-            echo "Actual:"
-            echo "$actual"
-            exit 1
-          fi
-          (cd dist && sha256sum -c SHA256SUMS.txt)
-
-      - name: Build structured release notes
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.preflight.outputs.tag }}
-          VERSION: ${{ needs.preflight.outputs.version }}
-        run: |
-          set -euo pipefail
-          AUTO_NOTES="$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" -f tag_name="${TAG}" --jq '.body' || true)"
-          export AUTO_NOTES
-          python3 - <<'PY'
-          import os, pathlib, textwrap
-
-          repo = os.environ["GITHUB_REPOSITORY"]
-          tag = os.environ["TAG"]
-          version = os.environ["VERSION"]
-          auto_notes = os.environ.get("AUTO_NOTES", "").strip()
-          base_dl = f"https://github.com/{repo}/releases/download/{tag}"
-
-          body = textwrap.dedent(f"""\
-          ## MeldHop {version}
-
-          **Your devices. One workspace. Private, offline-first file transfer, messaging, remote control, and folder sync between Android and Windows — no cloud, no internet, no account.**
-
-          ### Which file do I download?
-
-          | Platform | Package | Download |
-          |----------|---------|----------|
-          | **Windows (64-bit x64)** | Per-user installer (Start menu, optional desktop shortcut, Settings > Apps uninstall) | [meldhop-windows-x64-{tag}-setup.exe]({base_dl}/meldhop-windows-x64-{tag}-setup.exe) |
-          | **Windows (64-bit x64)** | Portable archive (stores data in `./data` beside the executable) | [meldhop-windows-x64-{tag}.zip]({base_dl}/meldhop-windows-x64-{tag}.zip) |
-          | **Windows on ARM (ARM64)** | Per-user installer | [meldhop-windows-arm64-{tag}-setup.exe]({base_dl}/meldhop-windows-arm64-{tag}-setup.exe) |
-          | **Windows on ARM (ARM64)** | Portable archive | [meldhop-windows-arm64-{tag}.zip]({base_dl}/meldhop-windows-arm64-{tag}.zip) |
-          | **Android (arm64-v8a, Android 7.0+)** | Signed APK (SHA-256 cert verified in [docs/code-signing.md](https://github.com/{repo}/blob/{tag}/docs/code-signing.md)) | [meldhop-android-{tag}.apk]({base_dl}/meldhop-android-{tag}.apk) |
-          | **Checksums** | SHA-256 digests for all artifacts | [SHA256SUMS.txt]({base_dl}/SHA256SUMS.txt) |
-
-          ### Verify your download
-
-          **Windows (PowerShell):**
-          ```powershell
-          Get-FileHash meldhop-windows-x64-{tag}-setup.exe -Algorithm SHA256
-          # Compare with SHA256SUMS.txt
-          ```
-
-          **Linux / macOS / Git Bash:**
-          ```bash
-          sha256sum -c SHA256SUMS.txt --ignore-missing
-          ```
-
-          ### Installation notes
-
-          - **Windows SmartScreen:** Release executables are not signed with a paid EV/OV Authenticode certificate yet. Windows SmartScreen may display *Windows protected your PC*; verify the SHA-256 checksum against `SHA256SUMS.txt`, then click **More info -> Run anyway**.
-          - **Android sideloading:** When installing the APK outside Google Play, allow installs from your browser/file manager under **Settings -> Install unknown apps**. All `v0.2.0+` builds (including legacy NexRelay installs using `dev.nexrelay.sender`) share the pinned release key so future updates preserve app data.
-
-          ---
-          """).lstrip()
-          if auto_notes:
-              body = f"{body}\n{auto_notes}\n"
-          pathlib.Path("release-body.md").write_text(body, encoding="utf-8")
-          PY
-
-      - name: Create draft release with assets
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.preflight.outputs.tag }}
-          VERSION: ${{ needs.preflight.outputs.version }}
-        run: |
-          set -euo pipefail
-          EXTRA_ARGS=()
-          if [[ "$TAG" == *-* ]]; then
-            EXTRA_ARGS+=(--prerelease)
-          fi
-          gh release create "$TAG" \
-            --repo "$GITHUB_REPOSITORY" \
-            --draft \
-            "${EXTRA_ARGS[@]}" \
-            --title "MeldHop ${VERSION}" \
-            --notes-file release-body.md \
-            dist/*
-
-      - name: Download draft assets and verify checksums
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.preflight.outputs.tag }}
-        run: |
-          set -euo pipefail
-          mkdir -p verify-download
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -D verify-download --clobber
-          expected="$(printf '%s\n' \
-            "SHA256SUMS.txt" \
-            "meldhop-android-${TAG}.apk" \
-            "meldhop-windows-arm64-${TAG}-setup.exe" \
-            "meldhop-windows-arm64-${TAG}.zip" \
-            "meldhop-windows-x64-${TAG}-setup.exe" \
-            "meldhop-windows-x64-${TAG}.zip" | sort)"
-          actual="$(find verify-download -maxdepth 1 -type f -printf '%f\n' | sort)"
-          if [ "$expected" != "$actual" ]; then
-            echo "::error::Draft release asset mismatch. Expected:"
-            echo "$expected"
-            echo "Actual:"
-            echo "$actual"
-            exit 1
-          fi
-          (cd verify-download && sha256sum -c SHA256SUMS.txt)
-
-      - name: Attest build provenance
-        uses: actions/attest-build-provenance@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: notes-${{ github.sha }}
+      - name: Compare the complete verified asset manifest
+        run: python3 scripts/automation/bundle.py --compare
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-path: dist/*
-
-      - name: Publish release
+          create-storage-record: false
+      - name: Verify provenance for the exact tag and source
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.preflight.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ "$TAG" == *-* ]]; then
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
-          else
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
-          fi
+          set -euo pipefail
+          for file in dist/*; do
+            gh attestation verify "$file" -R "$GITHUB_REPOSITORY" --source-ref "$GITHUB_REF" \
+              --source-digest "$GITHUB_SHA" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          done
+      - name: Stage draft, compare downloaded bytes and publish once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGE: publish
+        run: python3 scripts/automation/delivery.py
+      - if: failure()
+        run: echo 'Publication stopped. Inspect the existing release and draft before retrying. See docs/code-signing.md.' >> "$GITHUB_STEP_SUMMARY"
+
+  post:
+    name: Verify public assets and Meld metadata
+    needs: [preflight, package, publish]
+    if: github.repository == 'AshishBytes/MeldHop' && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && needs.preflight.outputs.production == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      TAG: ${{ needs.preflight.outputs.tag }}
+      VERSION: ${{ needs.preflight.outputs.version }}
+      CODE: ${{ needs.preflight.outputs.code }}
+      PRODUCTION: ${{ needs.preflight.outputs.production }}
+      DIGEST: ${{ needs.package.outputs.digest }}
+      GH_TOKEN: ${{ github.token }}
+      STAGE: post
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: bundle-${{ github.sha }}
+          path: dist
+      - run: python3 scripts/automation/delivery.py
+      - name: Verify provenance for the exact tag and source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for file in dist/*; do
+            gh attestation verify "$file" -R "$GITHUB_REPOSITORY" --source-ref "$GITHUB_REF" \
+              --source-digest "$GITHUB_SHA" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          done
+      - run: python3 scripts/automation/checks.py --live
+      - name: Record read-only recovery instructions
+        if: failure()
+        run: |
+          echo "Post-verification failed for $TAG at $GITHUB_SHA. Expected SHA256SUMS.txt digest $DIGEST. Do not rerun publication. Compare public hashes, tag and attestations with this run and follow docs/code-signing.md." | tee recovery.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: failure()
+        with:
+          name: recovery-${{ github.run_id }}
+          path: recovery.txt
+          retention-days: 14

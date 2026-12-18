@@ -153,9 +153,9 @@ Note on Windows GNU cross-toolchains (when MSVC is unavailable locally): run `.\
 
 Releases run through [`.github/workflows/release.yml`](.github/workflows/release.yml):
 
-1. Keep `[workspace.package]` `version` in `Cargo.toml`, `Cargo.lock`, and `versionName` in `apps/android/app/build.gradle` synchronized, and strictly increment `versionCode` in `apps/android/app/build.gradle` before every release tag.
-2. Run a manual workflow dispatch with `dry_run=true` first (`preflight`, Windows x64/ARM64 builds, signed Android APK, `package` zips/installers/checksums + x64 installer smoke test) before tagging.
-3. Update `CHANGELOG.md`, push an annotated `v*.*.*` tag, and verify the published draft-to-latest release assets, `SHA256SUMS.txt`, APK signature (`apksigner verify`), and build provenance attestations. Never overwrite published historical releases or force-push `main`.
+Follow the [release procedure](CONTRIBUTING.md#release-process). Keep manifest, lockfile, Android and Windows version resources synchronized. Increase the Android version code above every distributed build and prepare the exact changelog section. Run the read-only release validator before any proposed release.
+
+Manual release and nightly previews are always non-publishing and use a disposable Android signer. Production requires a separately authorized protected tag push at the reviewed main commit. Keep the production signing key isolated and follow [release recovery](docs/code-signing.md) on conflicts. Never overwrite published assets or move tags.
 
 ## Coding & documentation conventions
 

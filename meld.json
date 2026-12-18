@@ -2,14 +2,14 @@
   "name": "MeldHop",
   "category": "Device connectivity",
   "platform": "Android + Windows",
-  "accent": "#204ed6",
+  "accent": "#2563EB",
   "old": "NexRelay",
   "summary": "Send files, links and clipboard text between your phone and PC over local Wi-Fi or a hotspot.",
   "action": "Find installers",
   "path": "/releases",
   "steps": [
     "Install the Windows and Android builds from the same release. Connect both devices to the same Wi-Fi network or hotspot.",
-    "Choose Add device and confirm the pairing on both screens.",
-    "Share a file to MeldHop on Android. Check the Windows inbox before deleting the original."
+    "In Devices, choose Add device and confirm the pairing on both screens.",
+    "Share a file to MeldHop on Android. Check Workspace on Windows before deleting the original."
   ]
 }

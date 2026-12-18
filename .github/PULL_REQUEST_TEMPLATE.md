@@ -2,7 +2,7 @@
 
 <!-- Briefly describe what this pull request changes and why. -->
 
-Closes #
+<!-- Link related issues here. -->
 
 ## Cross-Platform Impact
 
@@ -13,6 +13,8 @@ Closes #
 - [ ] Documentation / workflows only
 
 ## Verification Checklist
+
+List actual results and explain any skipped or blocked checks. For automation changes include the affected triggers, token permissions and fixture tests. Never use a production release to test a workflow.
 
 - [ ] `cargo fmt --all -- --check` passes
 - [ ] `cargo clippy --workspace --all-targets --locked -- -D warnings` passes

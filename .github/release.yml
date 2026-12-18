@@ -7,14 +7,15 @@ changelog:
       - github-actions
       - copilot-swe-agent[bot]
   categories:
+    - title: Security
+      labels:
+        - security
     - title: Features
       labels:
         - enhancement
-        - feature
     - title: Fixes
       labels:
         - bug
-        - fix
     - title: Docs
       labels:
         - docs
@@ -28,7 +29,8 @@ changelog:
     - title: Maintenance
       labels:
         - ci
-        - chore
+        - installer
+        - website
     - title: Other Changes
       labels:
         - "*"

@@ -11,7 +11,7 @@ if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
 }
 
 $markdownFiles = Get-ChildItem -Path $RepoRoot -Filter '*.md' -Recurse -File | Where-Object {
-    $_.FullName -notmatch '([\\/])(\.git|target|\.gradle|build|\.demo)([\\/]|$)'
+    $_.Name -ne '.automation-progress.md' -and $_.FullName.Substring($RepoRoot.Length) -notmatch '([\\/])(\.git|target|\.gradle|build|\.demo)([\\/]|$)'
 }
 
 $failures = [System.Collections.Generic.List[string]]::new()

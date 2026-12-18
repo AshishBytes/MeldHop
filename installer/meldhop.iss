@@ -34,11 +34,19 @@
   #define ArchMode "x64compatible"
 #endif
 
+#ifndef NumericVersion
+  #define NumericVersion AppVersion
+#endif
+
 [Setup]
 ; Intentional legacy AppId preserved so upgrades from NexRelay preserve existing install & identity.
 AppId={{8D6D473A-89F1-4E53-A1C9-6F7204D4890B}
 AppName=MeldHop
 AppVersion={#AppVersion}
+VersionInfoVersion={#NumericVersion}
+VersionInfoProductVersion={#NumericVersion}
+VersionInfoTextVersion={#AppVersion}
+VersionInfoProductTextVersion={#AppVersion}
 AppVerName=MeldHop {#AppVersion}
 AppPublisher=Ashish Singh
 AppPublisherURL=https://github.com/AshishBytes/MeldHop
