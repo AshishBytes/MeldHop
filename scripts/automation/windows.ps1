@@ -26,7 +26,15 @@ $kit = Get-ChildItem "$sdk\Include" -Directory | Where-Object {Test-Path "$sdk\b
     Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
 if (!$kit) { throw 'Windows SDK resource compiler was not found' }
 $include = $kit.FullName
-$env:INCLUDE = "$include\um;$include\shared;$include\ucrt;$env:INCLUDE"
+$vswhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
+$msvcInclude = if (Test-Path -LiteralPath $vswhere) {
+    $vsPath = & $vswhere -latest -products * -property installationPath
+    if ($vsPath) {
+        Get-ChildItem "$vsPath\VC\Tools\MSVC\*\include" -Directory -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty FullName
+    }
+}
+$env:INCLUDE = (@($msvcInclude, "$include\um", "$include\shared", "$include\ucrt", $env:INCLUDE) | Where-Object { $_ }) -join ';'
 if ($Arch -eq 'x64') {
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
