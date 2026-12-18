@@ -1,10 +1,12 @@
 import contextlib
 import io
+import json
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
 from checks import aggregate, changed, classify, live, validate_product
-from nightly import selection
+from nightly import plan, selection
 from release import REPO
 from test_release import entry
 
@@ -41,6 +43,44 @@ class CheckTests(unittest.TestCase):
         self.assertFalse(selection("b", "a", set(), ["docs/build.md"]))
         self.assertFalse(selection("b", "a", {"b"}, ["crates/a.rs"]))
         self.assertFalse(selection("a", "a", set(), ["crates/a.rs"]))
+
+    @patch("nightly.run")
+    def test_nightly_history(self, command):
+        previous, head = "a" * 40, "b" * 40
+        runs = [{"conclusion": "success", "display_title": "MeldHop nightly preview",
+                 "head_sha": previous, "head_branch": "main"}]
+        command.side_effect = [json.dumps([{"workflow_runs": runs}]), previous,
+                               previous, previous, previous, "apps/desktop/src/main.rs", "- Change"]
+        tag, commit, sections, build = plan(head, [entry("v2.9.0"), entry("v2.10.0")])
+        self.assertTrue(build)
+        self.assertTrue(tag.startswith("v2.10.1-nightly."))
+        self.assertEqual(previous, commit)
+        self.assertIn(head, sections["Changed"])
+        self.assertFalse(selection(head, previous, set(), [".github/workflows/stale.yml"]))
+
+    def test_workflow_boundaries(self):
+        directory = Path(".github/workflows")
+        for path in directory.glob("*.yml"):
+            text = path.read_text(encoding="utf8")
+            for line in text.splitlines():
+                if line.lstrip("- ").startswith("uses:"):
+                    self.assertRegex(line, r"@[0-9a-f]{40} # \S+")
+            if path.name != "release.yml":
+                self.assertNotIn("secrets.", text)
+        labeler = (directory / "pr-labels.yml").read_text(encoding="utf8")
+        self.assertIn("github.event.pull_request.base.sha", labeler)
+        self.assertNotIn("pull_request.head", labeler)
+        workflow = (directory / "release.yml").read_text(encoding="utf8")
+        self.assertNotIn("dry_run", workflow)
+        for step in workflow.split("      - ")[1:]:
+            if "secrets." in step:
+                self.assertIn("github.ref_protected", step)
+                self.assertIn("github.event_name == 'push'", step)
+                self.assertIn("needs.preflight.outputs.production == 'true'", step)
+        publish = workflow.split("\n  publish:\n")[1].split("\n  post:\n")[0]
+        self.assertIn("github.event_name == 'push'", publish)
+        self.assertIn("github.ref_protected", publish)
+        self.assertIn("needs: [preflight, package]", publish)
 
     def test_catalogue(self):
         tag = "v4.0.0"

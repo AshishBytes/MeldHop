@@ -94,6 +94,33 @@ class ReleaseTests(unittest.TestCase):
             self.assertRaises(ValueError, release.policy, TAG, 10, prior + [entry(TAG, draft)], codes.get)
         release.policy(TAG, 10, prior + [entry(TAG)], codes.get, production=False)
 
+    @patch("release.history")
+    @patch("release.run")
+    def test_manual_preview(self, command, history):
+        import os
+        import sys
+        import tomllib
+        from contextlib import redirect_stdout
+        from io import StringIO
+        version = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
+        tag = "v" + version
+        command.return_value = SHA
+        history.return_value = [entry(tag)]
+        with tempfile.TemporaryDirectory() as tmp:
+            notes = Path(tmp) / "notes.md"
+            output = Path(tmp) / "out"
+            summary = Path(tmp) / "summary"
+            env = dict(GITHUB_EVENT_NAME="workflow_dispatch", PREVIEW="release", GITHUB_SHA=SHA,
+                       GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary))
+            with patch.dict(os.environ, env, clear=True), patch.object(sys, "argv",
+                    ["release.py", "--ci", "--notes", str(notes)]), redirect_stdout(StringIO()):
+                release.main()
+            self.assertIn("production=false", output.read_text())
+            self.assertIn("test-signed", notes.read_text(encoding="utf-8"))
+            self.assertNotIn("/releases/download/", notes.read_text(encoding="utf-8"))
+            self.assertIn("Production signing continuity was not verified", summary.read_text())
+            command.assert_called_once_with("git", "rev-parse", "HEAD")
+
     def test_certificate_and_apk(self):
         self.assertEqual(len(bundle.anchor()), 64)
         line = "Signer #1 certificate SHA-256 digest: " + "a" * 64

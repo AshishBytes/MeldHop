@@ -199,7 +199,7 @@ jobs:
         with:
           name: preview-${{ needs.preflight.outputs.tag }}-${{ github.sha }}
           path: dist/
-          retention-days: 10
+          retention-days: ${{ inputs.channel == 'nightly' && 3 || 10 }}
           if-no-files-found: error
 
   publish:
@@ -235,6 +235,7 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-path: dist/*
+          create-storage-record: false
       - name: Verify provenance for the exact tag and source
         env:
           GH_TOKEN: ${{ github.token }}

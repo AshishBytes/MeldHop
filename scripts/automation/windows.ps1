@@ -24,6 +24,7 @@ $env:Path = "$llvm;$env:Path"
 $sdk = 'C:\Program Files (x86)\Windows Kits\10'
 $kit = Get-ChildItem "$sdk\Include" -Directory | Where-Object {Test-Path "$sdk\bin\$($_.Name)\x64\rc.exe"} |
     Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+if (!$kit) { throw 'Windows SDK resource compiler was not found' }
 $include = $kit.FullName
 $env:INCLUDE = "$include\um;$include\shared;$include\ucrt;$env:INCLUDE"
 if ($Arch -eq 'x64') {
@@ -47,9 +48,19 @@ foreach ($name in 'meldhop.exe','meldhop-desktop.exe') {
     $info = (Get-Item "$bin/$name").VersionInfo
     if ($info.ProductVersion -ne $version -or $info.FileVersion -ne $version) { throw "$name version mismatch" }
 }
-$compiler = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
-if (!(Test-Path $compiler)) { choco install innosetup -y --no-progress }
-if (!(Test-Path $compiler)) { $compiler = (Get-Command ISCC.exe).Source }
+function Find-InnoCompiler {
+    foreach ($base in 'C:\Program Files (x86)', 'C:\Program Files') {
+        $path = Join-Path $base 'Inno Setup 6\ISCC.exe'
+        if (Test-Path -LiteralPath $path) { return $path }
+    }
+    return (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+}
+$compiler = Find-InnoCompiler
+if (!$compiler) {
+    choco install innosetup -y --no-progress
+    $compiler = Find-InnoCompiler
+}
+if (!$compiler) { throw 'Inno Setup compiler was not found' }
 & $compiler "/DAppVersion=$version" "/DNumericVersion=$numeric" "/DTag=$tag" "/DArch=$Arch" "/DBinDir=$bin" "/DRepoRoot=$PWD" "/DOutDir=$out" $iss
 $setup = Get-Item "$out/meldhop-windows-$Arch-$tag-setup.exe"
 if ($setup.VersionInfo.ProductVersion -ne $version -or $setup.VersionInfo.FileVersion -ne $version) {

@@ -5,8 +5,11 @@ from release import REPO, run, version, nightly_tag, require
 
 
 def selection(head, baseline, successful, paths):
-    from checks import classify
-    return head != baseline and head not in successful and any(classify(paths).values())
+    app_changed = any(path.startswith(("apps/", "crates/", "assets/", "installer/", ".cargo/"))
+                      or path in {"Cargo.lock", "Cargo.toml", "rust-toolchain", "rust-toolchain.toml",
+                                  "scripts/build-android.ps1", "scripts/automation/windows.ps1",
+                                  "scripts/automation/android.sh"} for path in paths)
+    return head != baseline and head not in successful and app_changed
 
 
 def plan(head, releases):
