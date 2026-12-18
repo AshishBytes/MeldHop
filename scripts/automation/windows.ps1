@@ -1,0 +1,81 @@
+[CmdletBinding()]
+param([ValidateSet('x64','arm64')][string]$Arch='x64', [switch]$Smoke)
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
+    throw 'Packaging and smoke tests require a GitHub-hosted Windows runner.'
+}
+$target = if ($Arch -eq 'x64') { 'x86_64-pc-windows-msvc' } else { 'aarch64-pc-windows-msvc' }
+$version = $env:VERSION
+$tag = $env:TAG
+if (!$version) {
+    $version = (cargo metadata --no-deps --locked --format-version 1 | ConvertFrom-Json).packages[0].version
+    $tag = "v$version"
+}
+$numeric = ($version -split '-')[0] + '.0'
+$iss = (Resolve-Path installer/meldhop.iss).Path
+$raw = Get-Content -Raw -LiteralPath $iss
+if ($raw -notmatch 'PrivilegesRequired=lowest' -or $raw -notmatch 'ArchitecturesAllowed=' -or $raw -match 'portable\.txt') {
+    throw 'Unexpected privilege, architecture or portable marker policy'
+}
+$llvm = 'C:\Program Files\LLVM\bin'
+if (!(Test-Path "$llvm\llvm-rc.exe")) { choco install llvm -y --no-progress }
+$env:Path = "$llvm;$env:Path"
+$sdk = 'C:\Program Files (x86)\Windows Kits\10'
+$kit = Get-ChildItem "$sdk\Include" -Directory | Where-Object {Test-Path "$sdk\bin\$($_.Name)\x64\rc.exe"} |
+    Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+$include = $kit.FullName
+$env:INCLUDE = "$include\um;$include\shared;$include\ucrt;$env:INCLUDE"
+if ($Arch -eq 'x64') {
+    cargo fmt --all -- --check
+    cargo clippy --workspace --all-targets --locked -- -D warnings
+    cargo test --workspace --locked
+}
+
+# Give the CLI the same Windows version resource without changing its Rust code.
+$dir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "metadata-$Arch")
+$resource = Join-Path $dir 'cli.res'
+$rc = (Get-Content -Raw apps/desktop/meldhop.rc).Replace('meldhop-desktop','meldhop')
+Copy-Item assets/meldhop.ico "$dir/icon.ico"
+Set-Content -LiteralPath "$dir/cli.rc" -Value $rc -Encoding ascii
+& "$sdk\bin\$($kit.Name)\x64\rc.exe" /nologo /i $dir.FullName /fo $resource "$dir/cli.rc"
+cargo rustc --locked --release --target $target -p meldhop --bin meldhop -- -C "link-arg=$resource"
+cargo build --locked --release --target $target -p meldhop-desktop
+$bin = (Resolve-Path "target/$target/release").Path
+$out = (New-Item -ItemType Directory -Path 'windows-dist').FullName
+foreach ($name in 'meldhop.exe','meldhop-desktop.exe') {
+    $info = (Get-Item "$bin/$name").VersionInfo
+    if ($info.ProductVersion -ne $version -or $info.FileVersion -ne $version) { throw "$name version mismatch" }
+}
+$compiler = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+if (!(Test-Path $compiler)) { choco install innosetup -y --no-progress }
+if (!(Test-Path $compiler)) { $compiler = (Get-Command ISCC.exe).Source }
+& $compiler "/DAppVersion=$version" "/DNumericVersion=$numeric" "/DTag=$tag" "/DArch=$Arch" "/DBinDir=$bin" "/DRepoRoot=$PWD" "/DOutDir=$out" $iss
+$setup = Get-Item "$out/meldhop-windows-$Arch-$tag-setup.exe"
+if ($setup.VersionInfo.ProductVersion -ne $version -or $setup.VersionInfo.FileVersion -ne $version) {
+    throw 'Installer version mismatch'
+}
+$files = @("$bin/meldhop.exe", "$bin/meldhop-desktop.exe", 'installer/portable.txt',
+           'installer/README-portable.txt', 'README.md', 'LICENSE')
+Compress-Archive -LiteralPath $files -DestinationPath "$out/meldhop-windows-$Arch-$tag.zip"
+
+if ($Smoke) {
+    if ($Arch -ne 'x64') { throw 'Native smoke test requires x64' }
+    $dest = Join-Path $env:RUNNER_TEMP "smoke-$([guid]::NewGuid())"
+    $flags = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER',"/DIR=`"$dest`"")
+    $install = Start-Process -FilePath $setup.FullName -ArgumentList $flags -Wait -PassThru -WindowStyle Hidden
+    if ($install.ExitCode -or (Test-Path "$dest/portable.txt")) { throw 'Incorrect installation' }
+    foreach ($name in 'meldhop.exe','meldhop-desktop.exe') {
+        if ((Get-FileHash "$bin/$name").Hash -ne (Get-FileHash "$dest/$name").Hash) { throw 'Installed bytes differ' }
+    }
+    & "$dest/meldhop.exe" --help
+    $uninstaller = Get-ChildItem -Path $dest -Filter 'unins*.exe' -File | Select-Object -First 1
+    $remove = Start-Process -FilePath $uninstaller.FullName -ArgumentList $flags[0..2] -Wait -PassThru -WindowStyle Hidden
+    if ($remove.ExitCode) { throw 'Uninstall failed' }
+    $deadline = (Get-Date).AddSeconds(30)
+    while (Test-Path -LiteralPath $dest) {
+        if ((Get-Date) -gt $deadline) { throw 'Uninstall left files behind' }
+        Start-Sleep -Milliseconds 500
+    }
+}
+"Windows $Arch compiled and packaged. Native install smoke: $Smoke" >> $env:GITHUB_STEP_SUMMARY
