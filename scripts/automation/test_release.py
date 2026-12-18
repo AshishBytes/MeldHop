@@ -49,7 +49,10 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(release.changelog(unreleased + section + near, tag), {"Added": "- Item"})
             for bad in [unreleased, near, section * 2, section.replace("- Item", "<!-- TODO -->"), ""]:
                 self.assertRaises(ValueError, release.changelog, bad, tag)
-            notes = release.notes(tag, {"Fixed": "- Regression"}, "v0.2.0", ["Fixture"])
+            sections = release.changelog(section.replace("### Added", "Overview.\n### Added"), tag)
+            notes = release.notes(tag, sections, "v0.2.0", ["Fixture"])
+            self.assertEqual(notes.count("Overview."), 1)
+            self.assertNotIn("### Summary", notes)
             self.assertIn("compare/v0.2.0...", notes)
             self.assertNotIn("Unreleased", notes)
             for name in release.assets(tag):

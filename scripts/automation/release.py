@@ -66,14 +66,19 @@ def changelog(text, tag):
     require(len(exact) == 1, f"Missing or ambiguous CHANGELOG.md section for {tag}")
     chunks = re.split(r"^### +", exact[0], flags=re.M)
     sections = {}
+    headings = set()
     for chunk in chunks[1:]:
         name, _, body = chunk.partition("\n")
         name = name.strip()
-        require(name in SECTIONS and name not in sections, f"Unexpected or repeated section {name}")
+        require(name in SECTIONS and name not in headings, f"Unexpected or repeated section {name}")
+        headings.add(name)
         body = re.sub(r"<!--.*?-->", "", body, flags=re.S).strip()
         if body:
             sections[name] = body
     require(sections, f"Empty changelog for {tag}")
+    intro = re.sub(r"<!--.*?-->", "", chunks[0], flags=re.S).strip()
+    if intro:
+        sections["Summary"] = intro
     return sections
 
 
@@ -181,11 +186,12 @@ def notes(tag, sections, previous=None, contributors=(), preview=False, commit="
     out = [f"# MeldHop {tag}", ""]
     if preview:
         out += ["**Preview only.** Download the workflow artifact. Its test-signed APK cannot update a production install.", ""]
-    headline = f"MeldHop {tag} for Windows and Android includes updates in " + ", ".join(sections) + "."
-    if tag == "v0.3.0":
-        headline = "Customize your workspace on Windows and Android, with fixes for folder access, remote sessions and download links."
-    if not preview:
+    sections = sections.copy()
+    headline = sections.pop("Summary", None)
+    if headline:
         out += [headline, ""]
+    elif not preview:
+        out += [f"Get MeldHop {tag} for Windows and Android. Review the changes and verify your download below.", ""]
     out += ["| Platform | Download |", "| --- | --- |"]
     for label, name in zip(labels, files):
         href = name if preview else f"{url}/releases/download/{tag}/{name}"

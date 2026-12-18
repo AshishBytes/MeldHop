@@ -10,7 +10,7 @@ This document describes the cryptographic signing status, verification steps, an
 | **Windows (x64 & ARM64)** | `meldhop-windows-*-<tag>-setup.exe`, `meldhop-windows-*-<tag>.zip` | **Unsigned** (no EV/OV Authenticode certificate) | `SHA256SUMS.txt`, `gh attestation verify` |
 
 > [!NOTE]
-> The initial `v0.1.0` proof-of-concept release published an unsigned Android APK (`app-release-unsigned.apk`). Starting with `v0.2.0`, every release workflow run runs `zipalign` and `apksigner sign` in CI using repository secrets (`ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) and checks `apksigner verify --print-certs` before publishing.
+The original v0.1.0 APK was unsigned. Official APKs since v0.2.0 use a continuous release signer. The public fingerprint below predates this automation change. Independently compare it with a known-good, previously distributed APK and the maintainer's release records before authorizing production. Never learn the expected signer from a candidate build.
 
 ## Android Release Certificate Fingerprint
 
@@ -43,7 +43,7 @@ Confirm that the printed SHA-256 digest matches `D8:40:C6:B7:4B:30:75:16:08:90:C
 
 Windows installers and portable executables do not yet carry a commercial Authenticode signature, so Windows Defender SmartScreen may show **Windows protected your PC** on first launch.
 
-Always verify integrity against the release checksums and GitHub build provenance before bypassing SmartScreen:
+Always verify integrity against the release checksums and GitHub build provenance before opening any downloaded executable:
 
 1. **SHA-256 checksums (`SHA256SUMS.txt`):**
 
@@ -70,3 +70,22 @@ Always verify integrity against the release checksums and GitHub build provenanc
 ## Future Windows Signing Path
 
 Community open-source Windows binaries may adopt trusted code signing (such as SignPath Foundation, Azure Trusted Signing, or an OSS certificate) in a future release once maintainer verification is complete. Until then, `SHA256SUMS.txt` + `gh attestation verify` provide cryptographic proof that binaries match GitHub Actions builds from tagged commits.
+
+
+## Production trust boundary
+
+The validation step checks the protected tag, repository, push event, main ancestry, local and remote peeled commit, version resources, changelog, published history and prior Android codes. The package job checks again before making the four existing Android signing inputs available to the single production signing step. No build script or Gradle task receives production credentials. The standalone signing script uses a temporary directory and removes its temporary key on exit.
+
+The verifier requires exactly one APK signer, a matching public fingerprint, package identity, embedded versions, alignment and the ARM64 JNI library. Missing, multiple or mismatched certificates block promotion. Test-signed previews check signature integrity while explicitly omitting production continuity. No preview build supplies a production artifact.
+
+Only the publication job receives release write and attestation permissions. It verifies the manifest and attestations against the exact workflow, SHA and tag, creates a draft for an existing tag, then downloads and hashes all six assets. It rechecks draft identity, remote tag and release ordering before promoting the draft. Prereleases cannot become latest. Post-verification is read-only.
+
+## Recovery
+
+1. Freeze further publication. Record the run URL, commit, tag and expected manifest digest. Do not copy secrets or signing output into an issue. Inspect the release and any private draft with authorized read access.
+2. Before a draft exists, correct transient infrastructure problems and retry the failed jobs against the unchanged trusted tag only after rechecking the commit and release state. If any source change is needed, use a separately reviewed future version.
+3. An interrupted draft blocks a fresh publication. Compare its ID, metadata, every downloaded byte, signer, checksums and attestations with the original run. Leave it unpublished and escalate for an explicit maintainer recovery decision. The automation never adopts, overwrites or deletes an existing draft.
+4. If already published, run only read-only checks. Inspect the recovery artifact and job summary, re-download the public assets and verify provenance, tag and stable pointer. A temporary API or catalogue failure calls for another metadata check. A confirmed integrity or identity failure calls for private incident response and a separately versioned correction. Never republish over the old files.
+5. On a signer mismatch, stop immediately. Verify the trusted fingerprint and key custody independently. Keep existing production installations intact. A new Android signer cannot silently upgrade them.
+
+See the [release procedure](../CONTRIBUTING.md#release-process) and [automation audit](automation-audit.md).

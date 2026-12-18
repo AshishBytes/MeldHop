@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.3.0] - 2026-12-18
 
+Customize your workspace on Windows and Android, with fixes for folder access, remote sessions and download links.
+
 ### Changed
 - Windows and Android now share four destinations and local appearance settings. Open Devices for Remote control.
 - Choose System, Light or Dark, six preset accents or a custom color, and save up to five themes. Both apps bundle Geist, Space Grotesk and Space Mono.

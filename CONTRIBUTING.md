@@ -113,16 +113,79 @@ For changes affecting the protocol or transfer state machine, run the CLI loopba
 
 ---
 
-## Release Process
+## Automation and required checks
 
-Maintainers ship releases via [`.github/workflows/release.yml`](.github/workflows/release.yml):
+Open pull requests against `main`. Wait for **CI result**. The platform jobs retain their existing display names. The aggregate expects the exact result for each job and fails on a missing plan, failure, cancellation or unexpected skip. See the [trigger and permission matrix](docs/automation-audit.md) for routing, rollout and operational checks.
 
-1. Update `[workspace.package].version` in `Cargo.toml`, refresh `Cargo.lock`, set matching `versionName` and strictly incremented `versionCode` in `apps/android/app/build.gradle`, and move unreleased notes into a dated heading in `CHANGELOG.md`.
-2. Run `.github/workflows/release.yml` via `workflow_dispatch` with `dry_run=true` to test preflight checks, Windows x64/ARM64 compilation, Android APK signing, Inno Setup packaging, and the silent x64 installer/uninstaller smoke test.
-3. Create and push an annotated `v*.*.*` tag (`git tag -a vX.Y.Z -m "MeldHop X.Y.Z"`). The workflow creates a draft release, downloads and checks `SHA256SUMS.txt`, generates SLSA build provenance attestations, and publishes the release.
-4. For signing keys and binary verification policy, see [docs/code-signing.md](docs/code-signing.md).
+For changes to automation, use Python 3.11+, Node.js 22+, PowerShell 7 and actionlint. Run from the repository root.
 
----
+```powershell
+python -B -m unittest discover -s scripts/automation
+python -B scripts/automation/checks.py
+node --test scripts/automation/downloads.test.cjs
+.\scripts\check-links.ps1
+actionlint
+```
+
+The tests simulate publication with mocks. Keep production keys out of local and CI fixtures. Run `bash -n scripts/automation/android.sh` in a Bash environment. Installer execution is confined to the GitHub-hosted Windows smoke job.
+
+### Dependency maintenance
+
+Dependabot separates routine Cargo patches, Android libraries and pinned Actions. Check Rust 0.x minor releases individually, especially eframe/egui and wgpu together, JNI bindings, rcgen and the TLS stack. Inspect the full Cargo.lock diff and test both platforms. Review stable Rust minor releases separately as well. Keep Gradle 8.7, AGP 8.6.1, Kotlin 1.9.25 and JDK 17 compatible as a set. A migration requires a separate PR and both debug and release build evidence. Security fixes receive individual review even when they need an API migration.
+
+For Actions, compare the old and proposed SHA with the upstream maintainer's release, review code and runner requirements, and keep the full hash plus its version comment. Check breaking releases separately. Re-run the affected workflow safely on a trusted ref after review. Never use production publication to test a dependency change. No automatic merging.
+
+### Labels and maintenance
+
+`.github/labeler.yml` uses JSON syntax within YAML. Patterns match whole paths with case-insensitive Python fnmatch, including slash characters. Review the rules and tests together. The label job reads base-branch policy only. Changed paths, including the former paths of renames, come from the PR API. Area labels are additive. Size labels count additions plus deletions in textual patches.
+
+| Size | Lines |
+| --- | --- |
+| XS | 0–9 |
+| S | 10–49 |
+| M | 50–199 |
+| L | 200–499 |
+| XL | 500 or more |
+
+Lockfiles, generated outputs, binary assets and missing patches are excluded. Size is an estimate when GitHub omits a large diff. Incomplete file lists or superseded heads skip changes with a warning. On forks or Dependabot PRs with restricted tokens, triage manually. The job never creates repository labels. Weekly inactivity checks use 60 idle days plus 14 days of notice. Bugs, protected labels and milestones are exempt.
+
+## Release process
+
+The [release workflow](.github/workflows/release.yml) has two entry points. Manual dispatch creates temporary preview artifacts only. Only a protected tag push from a reviewed commit on main can publish. Before the first production run, complete the [maintainer rollout checklist](docs/automation-audit.md) and review [certificate continuity and recovery](docs/code-signing.md).
+
+1. Pick the intended semantic version. Use `X.Y.Z` for stable or `X.Y.Z-alpha.N`, `X.Y.Z-beta.N` or `X.Y.Z-rc.N` for a numbered prerelease. The unnumbered historical `0.3.0-beta` is a compatibility exception. Never reuse an existing version or tag.
+2. Set the same unprefixed value in `Cargo.toml` under `[workspace.package]` and Android `versionName` in `apps/android/app/build.gradle`. Run `cargo metadata --format-version 1` to refresh workspace package versions in `Cargo.lock`. Review the diff for unrelated dependency changes. Set both version strings in `apps/desktop/meldhop.rc` and its two numeric fields to `X,Y,Z,0`. Installer versions derive from these inputs.
+3. Set Android `versionCode` strictly above every distributed APK, including betas and release candidates. Check all channels and any distribution outside GitHub. The existing sequence is 1, 2, 3, 4 through v0.3.0. Keep application identity and the production signer unchanged.
+4. Keep `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md). Move the relevant changes, including direct commits, to exactly one `## [X.Y.Z] - YYYY-MM-DD` heading, including any prerelease suffix inside the brackets. Lead with a one-sentence user summary before the first subsection. Group actual changes under Added, Changed, Fixed, Security, Deprecated, Removed or Known Issues. Mention platform-specific effects in the entries.
+5. From a full clone with the release tags available, run the checks above and the platform checks. In PowerShell validate your intended tag with the following commands. The dry run only reads local source and history.
+
+```powershell
+$tag = Read-Host 'Intended release tag including v'
+python -B scripts/automation/release.py $tag --dry-run
+if ($LASTEXITCODE) { throw 'Release validation failed' }
+```
+
+6. Commit the reviewed files, push the preparation branch and obtain a passing **CI result** and review. After merge, select **Actions → Release → Run workflow** on the reviewed main commit with channel **release**. Inspect the preview's notes, checksums, disposable APK, both Windows packages and hosted x64 smoke results. There is no manual publication switch.
+7. For a future approved release only, confirm that the preview SHA is still the exact reviewed main commit, the working tree is clean and the tag does not exist locally or remotely. From an updated local main, repeat the dry run and use this explicit, single-tag push with the reviewed SHA.
+
+```powershell
+$reviewed = Read-Host 'Full reviewed main SHA'
+if ($reviewed -notmatch '^[0-9a-f]{40}$' -or (git rev-parse HEAD) -ne $reviewed -or
+    (git branch --show-current) -ne 'main' -or (git status --porcelain)) { throw 'Check main and the working tree' }
+python -B scripts/automation/release.py $tag --dry-run
+if ($LASTEXITCODE) { throw 'Release validation failed' }
+git tag -a $tag $reviewed -m "MeldHop $tag"
+if ($LASTEXITCODE) { throw 'Could not create a new release tag' }
+git -c push.followTags=false push origin "refs/tags/$tag"
+```
+
+8. Monitor Validate → Build → Package → Verify → Publish → Post-verify. Confirm the tag, SHA, six downloads, attestations, latest stable pointer and the subsequent Meld catalogue poll. On any conflict, stop and follow the recovery guide. Never move an existing tag or replace published assets.
+
+### Manual nightly previews
+
+Choose **Release → Run workflow → main → nightly**. There is no scheduled or public nightly channel. The job compares application inputs against the last successful main nightly or the latest stable commit and skips repeated SHAs and unrelated changes. It relies on retained workflow history. Check that history before attempting recovery after a run expires. The archive label uses the next stable patch and UTC date, with the source SHA in the artifact name and notes. Binaries retain the checked-in version and Android code. The archive label exception applies only in preview validation.
+
+Every preview uses a temporary Android key. It shares the production package ID, so it conflicts with production installs and other differently signed previews. Use an isolated emulator or a spare test device. An in-place upgrade needs the same signer and increasing code. Android generally blocks downgrades. Uninstalling can remove local data and pairing identities. Preserve the production installation. A public nightly would require a separate decision on package identity, key custody, storage separation, version codes and a migration plan.
 
 ## Reporting Issues & Asking Questions
 
