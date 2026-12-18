@@ -815,8 +815,8 @@
           Move files, screenshots, notes, links, and folders directly between your Android phone and Windows PC over hotspot or local Wi-Fi — no cloud, no internet, no accounts.
         </p>
         <div class="actions">
-          <a class="btn btn-primary" href="https://github.com/AshishBytes/MeldHop/releases/latest">
-            Download latest release
+          <a class="btn btn-primary" href="#downloads">
+            Choose a download
           </a>
           <a class="btn btn-secondary" href="https://github.com/AshishBytes/MeldHop#quick-start">
             Quick start guide
@@ -1003,7 +1003,7 @@
     <section id="downloads">
       <div class="section-head">
         <h2>Downloads</h2>
-        <p class="section-sub">Grab binaries, installers, and <code>SHA256SUMS.txt</code> directly from GitHub Releases.</p>
+        <p class="section-sub"><span id="release-status" aria-live="polite">Choose a package on GitHub Releases.</span></p>
       </div>
 
       <div class="downloads-panel">
@@ -1013,7 +1013,7 @@
             <button class="filter-btn" type="button" aria-pressed="false" data-filter="windows">Windows</button>
             <button class="filter-btn" type="button" aria-pressed="false" data-filter="android">Android</button>
           </div>
-          <a href="https://github.com/AshishBytes/MeldHop/releases/latest" style="font-size: 13px;">View all release assets</a>
+          <span><a href="https://github.com/AshishBytes/MeldHop/releases">All releases</a> · <a id="prereleases" href="https://github.com/AshishBytes/MeldHop/releases">Prereleases</a></span>
         </div>
 
         <table>
@@ -1027,28 +1027,40 @@
           </thead>
           <tbody>
             <tr data-platform="windows">
-              <td class="platform-name">Windows (x64)</td>
-              <td><code>*-setup.exe</code></td>
-              <td>Per-user installer, Start menu shortcut, Settings uninstall</td>
-              <td><a href="https://github.com/AshishBytes/MeldHop/releases/latest">Get setup</a></td>
+              <td class="platform-name">Windows x64</td>
+              <td>Installer</td>
+              <td>For most Windows PCs</td>
+              <td><a data-asset="x64-setup" href="https://github.com/AshishBytes/MeldHop/releases">Get installer</a></td>
             </tr>
             <tr data-platform="windows">
-              <td class="platform-name">Windows (x64)</td>
-              <td><code>*.zip</code></td>
-              <td>Portable build with <code>portable.txt</code>; data saved in <code>./data</code></td>
-              <td><a href="https://github.com/AshishBytes/MeldHop/releases/latest">Get portable</a></td>
+              <td class="platform-name">Windows x64</td>
+              <td>Portable ZIP</td>
+              <td>Extract to a writable folder</td>
+              <td><a data-asset="x64-zip" href="https://github.com/AshishBytes/MeldHop/releases">Get ZIP</a></td>
             </tr>
             <tr data-platform="windows">
-              <td class="platform-name">Windows on ARM (ARM64)</td>
-              <td><code>*arm64*-setup.exe</code> / <code>.zip</code></td>
-              <td>Native ARM64 installer and portable archive</td>
-              <td><a href="https://github.com/AshishBytes/MeldHop/releases/latest">Get ARM64</a></td>
+              <td class="platform-name">Windows ARM64</td>
+              <td>Installer</td>
+              <td>For Windows on ARM</td>
+              <td><a data-asset="arm64-setup" href="https://github.com/AshishBytes/MeldHop/releases">Get installer</a></td>
+            </tr>
+            <tr data-platform="windows">
+              <td class="platform-name">Windows ARM64</td>
+              <td>Portable ZIP</td>
+              <td>No installation needed</td>
+              <td><a data-asset="arm64-zip" href="https://github.com/AshishBytes/MeldHop/releases">Get ZIP</a></td>
             </tr>
             <tr data-platform="android">
-              <td class="platform-name">Android (arm64-v8a)</td>
-              <td><code>meldhop-android-*.apk</code></td>
-              <td>Android 7.0+ (API 24+), signed release APK</td>
-              <td><a href="https://github.com/AshishBytes/MeldHop/releases/latest">Get APK</a></td>
+              <td class="platform-name">Android ARM64</td>
+              <td>Signed APK</td>
+              <td>Android 7.0 or newer</td>
+              <td><a data-asset="apk" href="https://github.com/AshishBytes/MeldHop/releases">Get APK</a></td>
+            </tr>
+            <tr data-platform="all">
+              <td class="platform-name">All platforms</td>
+              <td>SHA-256</td>
+              <td>Verify the files you download</td>
+              <td><a data-asset="checksums" href="https://github.com/AshishBytes/MeldHop/releases">Checksums</a></td>
             </tr>
           </tbody>
         </table>
@@ -1156,12 +1168,13 @@
             b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
           });
           rows.forEach(function (row) {
-            var match = filter === 'all' || row.getAttribute('data-platform') === filter;
+            var match = filter === 'all' || row.dataset.platform === 'all' || row.getAttribute('data-platform') === filter;
             row.hidden = !match;
           });
         });
       });
     })();
   </script>
+  <script defer src="./downloads.js"></script>
 </body>
 </html>
