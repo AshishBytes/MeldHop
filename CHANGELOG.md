@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-18
+
+Release automation, Windows packaging, and website download link improvements.
+
+### Changed
+- Overhauled CI, release preflight, preview isolation, and download link resolution on the website.
+- Windows installer packaging now includes ARM64 MSVC header discovery and trims Inno Setup padded version strings.
+
 ## [0.3.0] - 2026-12-18
 
 Customize your workspace on Windows and Android, with fixes for folder access, remote sessions and download links.
