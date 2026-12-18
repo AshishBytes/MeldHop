@@ -14,9 +14,18 @@ Send a photo, a file or a note between Android and Windows over Wi-Fi or a phone
 [![MIT license](https://img.shields.io/github/license/AshishBytes/MeldHop)](LICENSE)
 [![Windows and Android](https://img.shields.io/badge/Windows%20%7C%20Android-2563eb)](#installation)
 
-**[Download for Windows or Android](https://ashishbytes.github.io/MeldHop/#downloads)** · [All releases](https://github.com/AshishBytes/MeldHop/releases) · [Quick start](#quick-start)
+**[Download for Windows or Android](https://ashishbytes.github.io/MeldHop/#downloads)** · [All releases](https://github.com/AshishBytes/MeldHop/releases) · [Quick start](#quick-start) · [Troubleshooting](#troubleshooting)
 
 </div>
+
+## Choose a download
+
+| Device | Package |
+| --- | --- |
+| Windows PC | Choose the setup EXE for your processor. Use the portable ZIP to keep workspace data in the extracted folder. |
+| Android phone | Choose the ARM64 APK for Android 7.0 or newer. |
+
+Get both packages from the [same stable release](https://github.com/AshishBytes/MeldHop/releases/latest). [Check the downloads](#installation) before opening them.
 
 ## Why MeldHop
 
@@ -33,7 +42,7 @@ Get a phone recording onto your PC without uploading it first. Drop a folder int
 
 ## Installation
 
-Use the [stable download list](https://ashishbytes.github.io/MeldHop/#downloads). Choose **x64** for most Intel and AMD PCs or **ARM64** for Windows on Arm. Android requires an **ARM64** device running Android 7.0 or later. Download the matching **SHA256SUMS.txt** with your package.
+Use the [stable download list](https://ashishbytes.github.io/MeldHop/#downloads). Choose **x64** for most Intel and AMD PCs or **ARM64** for Windows on Arm. Download the matching **SHA256SUMS.txt** with your package.
 
 <details>
 <summary>Windows installation</summary>
@@ -111,12 +120,18 @@ External downloads contact the selected server. Report vulnerabilities privately
 - Android restricts background clipboard access. Remote controls and phone features depend on device permissions. SMS dispatch is unavailable.
 - Scheduled folder sync needs the desktop app running. Android providers can save an updated file as a sibling. Back up important folders first.
 
+## Troubleshooting
+
+**Paired but offline?** Check that both devices are still on the same local network. Guest Wi-Fi may block connections between devices. Try connecting the PC directly to the phone’s hotspot.
+
+**Can’t see a phone folder?** Open **Files** on Android and grant access to that folder again. Pairing alone does not share the phone’s storage.
+
 <details>
-<summary>Advanced troubleshooting</summary>
+<summary>Network ports and interrupted downloads</summary>
 
 Check the selected network and the firewall's private-network rules. Discovery uses UDP 5353 and trusted sharing uses UDP 46272. Pairing also uses a temporary UDP port. If multicast is blocked, try a manual IPv4 address in connection details. See the [hotspot test](docs/hotspot-test.md) and [paired sharing guide](docs/trusted-sharing.md).
 
-If a partial download cannot resume, the server may have changed the file or ignored the Range request. Restart with a new copy. On Android, reselect a shared folder if its storage provider revoked access.
+If a partial download cannot resume, the server may have changed the file or ignored the Range request. Restart with a new copy.
 
 </details>
 
