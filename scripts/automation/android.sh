@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export ANDROID_HOME="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
 case "$1" in
   debug|release)
     bin="$ANDROID_HOME/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/bin"

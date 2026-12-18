@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 
 from bundle import checksums, sha
-from release import REPO, assets, gate, history, production_context, remote_tag, require, run, source, version
+from release import REPO, assets, gate, git_code, history, policy, production_context, remote_tag, require, run, source, version
 
 
 def check_record(record, tag, draft):
@@ -31,7 +31,13 @@ def verify_download(record, tag, draft, expected):
         require(checksums(folder, tag) == expected, "Downloaded checksum manifest changed")
 
 
-def publish(tag, head, digest, channel):
+def draft_identity(record):
+    # Fetching the draft files can itself change the download counters.
+    files = sorted((a["name"], a["id"], a["size"], a.get("digest")) for a in record["assets"])
+    return record["id"], record["name"], record["body"], files
+
+
+def publish(tag, head, digest, channel, code):
     # No --clobber, tag creation, draft adoption or update of published releases.
     pre = channel != "stable"
     args = ["gh", "release", "create", tag, "--repo", REPO, "--verify-tag", "--draft",
@@ -47,7 +53,8 @@ def publish(tag, head, digest, channel):
     url = f"repos/{REPO}/releases/{int(record['id'])}"
     fresh = json.loads(run("gh", "api", url))
     check_record(fresh, tag, True)
-    require(fresh["assets"] == record["assets"] and remote_tag(tag) == head, "Draft or tag changed")
+    require(draft_identity(fresh) == draft_identity(record) and remote_tag(tag) == head, "Draft or tag changed")
+    policy(tag, code, [r for r in history() if r["id"] != record["id"]], git_code)
     require(checksums(Path("dist"), tag) == digest, "Local bundle changed")
     run("gh", "api", "--method", "PATCH", url, "-F", "draft=false",
         "-F", f"prerelease={str(pre).lower()}", "-f", f"make_latest={str(not pre).lower()}")
@@ -65,7 +72,7 @@ def main():
     require(checksums(Path("dist"), tag) == digest, "Build checksum mismatch")
     if env["STAGE"] == "publish":
         gate(tag, code, head)
-        publish(tag, head, digest, channel)
+        publish(tag, head, digest, channel, code)
     else:
         require(env["STAGE"] == "post", "Invalid stage")
         record = json.loads(run("gh", "api", f"repos/{REPO}/releases/tags/{tag}"))

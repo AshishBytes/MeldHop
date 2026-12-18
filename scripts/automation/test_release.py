@@ -17,8 +17,8 @@ SHA = "a" * 40
 
 
 def entry(tag, draft=False):
-    return dict(tag_name=tag, draft=draft, prerelease="-" in tag, id=5,
-                assets=[dict(name=s, state="uploaded", size=1) for s in release.assets(tag)])
+    return dict(tag_name=tag, draft=draft, prerelease="-" in tag, id=5, name=tag, body="notes",
+                assets=[dict(name=s, state="uploaded", size=1, id=i) for i, s in enumerate(release.assets(tag))])
 
 
 class ReleaseTests(unittest.TestCase):
@@ -150,14 +150,21 @@ class ReleaseTests(unittest.TestCase):
             command.reset_mock()
             draft = entry(tag, True)
             history.return_value = [draft]
-            command.return_value = json.dumps(draft)
-            delivery.publish(tag, SHA, "verified", release.version(tag)[1])
+            fresh = json.loads(json.dumps(draft))
+            fresh["assets"][0]["download_count"] = 1
+            fresh["assets"].reverse()
+            command.return_value = json.dumps(fresh)
+            delivery.publish(tag, SHA, "verified", release.version(tag)[1], 10)
             self.assertIn("--verify-tag", command.call_args_list[0].args)
             self.assertIn("--draft", command.call_args_list[0].args)
             self.assertIn("make_latest=" + str("-" not in tag).lower(), command.call_args.args)
         command.reset_mock()
+        fresh["assets"][0]["id"] = 100
+        command.return_value = json.dumps(fresh)
+        self.assertRaises(ValueError, delivery.publish, tag, SHA, "verified", "beta", 10)
+        self.assertNotIn("PATCH", str(command.call_args_list))
         download.side_effect = ValueError("download mismatch")
-        self.assertRaises(ValueError, delivery.publish, tag, SHA, "verified", "beta")
+        self.assertRaises(ValueError, delivery.publish, tag, SHA, "verified", "beta", 10)
         self.assertNotIn("PATCH", str(command.call_args_list))
         draft["assets"].pop()
         self.assertRaises(ValueError, delivery.check_record, draft, tag, True)

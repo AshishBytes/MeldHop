@@ -122,8 +122,8 @@ def policy(tag, current_code, releases, previous_code, production=True):
         if entry["draft"] or (not production and prior == tag):
             continue
         key, kind = version(prior)
+        require(entry["prerelease"] == (kind != "stable"), "Published channel inconsistency")
         if not entry["prerelease"]:
-            require(kind == "stable", "Published channel inconsistency")
             if channel == "stable":
                 require(order > key, "Stable version must exceed every existing stable release")
         if any(a["name"].lower().endswith(".apk") for a in entry["assets"]):
@@ -181,7 +181,7 @@ def notes(tag, sections, previous=None, contributors=(), preview=False, commit="
     out = [f"# MeldHop {tag}", ""]
     if preview:
         out += ["**Preview only.** Download the workflow artifact. Its test-signed APK cannot update a production install.", ""]
-    headline = " · ".join(sections) + f" for {tag} on Windows and Android."
+    headline = f"MeldHop {tag} for Windows and Android includes updates in " + ", ".join(sections) + "."
     if tag == "v0.3.0":
         headline = "Customize your workspace on Windows and Android, with fixes for folder access, remote sessions and download links."
     if not preview:
