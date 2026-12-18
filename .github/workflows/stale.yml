@@ -2,34 +2,47 @@ name: Stale Issues & PRs
 
 on:
   schedule:
-    - cron: '0 12 * * *'
+    - cron: '27 12 * * 1'
   workflow_dispatch:
 
-permissions:
-  issues: write
-  pull-requests: write
+permissions: {}
+
+concurrency:
+  group: stale
+  cancel-in-progress: false
 
 jobs:
   stale:
-    name: Mark and close inactive issues and PRs
+    name: Review inactive issues and PRs
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+      pull-requests: write
     steps:
-      - uses: actions/stale@v11
+      - name: Require the existing stale label
+        id: labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          labels=$(gh api --paginate "repos/$GITHUB_REPOSITORY/labels?per_page=100" --jq '.[].name')
+          if grep -Fxq stale <<< "$labels"; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Missing stale label. Skipping maintenance."
+          fi
+      - uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11
+        if: steps.labels.outputs.enabled == 'true'
         with:
-          stale-issue-message: >
-            This issue has been marked as stale after 60 days without activity.
-            If it is still relevant on the current release, please add a comment with updated details; otherwise it will close in 14 days.
-          close-issue-message: >
-            Closing this issue due to extended inactivity. Feel free to reopen it or open a new issue if the problem persists.
-          stale-pr-message: >
-            This pull request has been marked as stale after 60 days without activity.
-            Please rebase or reply if you plan to continue working on it; otherwise it will close in 14 days.
-          close-pr-message: >
-            Closing this pull request due to inactivity. Reopen it anytime when ready to continue.
+          stale-issue-message: Please share an update if this is still relevant. Inactive issues may close in 14 days.
+          stale-pr-message: Please reply if you plan to continue. Inactive pull requests may close in 14 days.
           days-before-stale: 60
           days-before-close: 14
           stale-issue-label: stale
           stale-pr-label: stale
-          exempt-issue-labels: pinned,security,roadmap,keep-open
-          exempt-pr-labels: pinned,security,keep-open
+          exempt-issue-labels: bug,accepted,security,roadmap,pinned,keep-open
+          exempt-pr-labels: bug,accepted,security,roadmap,pinned,keep-open
+          exempt-all-milestones: true
           operations-per-run: 50

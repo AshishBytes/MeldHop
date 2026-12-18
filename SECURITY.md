@@ -26,10 +26,7 @@ MeldHop is built for **offline, peer-to-peer transfer between nearby trusted dev
 
 ## Supported Versions
 
-| Version | Status | Notes |
-| --- | --- | --- |
-| `0.1.x` | Supported | Active release branch (`main` and `v0.1.x` tags) |
-| `< 0.1.0` | Unsupported | Pre-release development builds |
+Please reproduce issues on the [latest stable release](https://github.com/AshishBytes/MeldHop/releases/latest) where possible. Include the affected version and platform even if you can only reproduce an issue on an older build. Treat compromised pairing credentials, unexpected Android signing certificates and mismatched release checksums as security reports. Never attach a keystore, private key, invitation, workspace database or unredacted log.
 
 ---
 

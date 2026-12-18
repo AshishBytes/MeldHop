@@ -2,18 +2,30 @@ name: Pull Request Labels
 
 on:
   pull_request_target:
+    branches: [main]
     types: [opened, synchronize, reopened]
 
-permissions:
-  contents: read
-  pull-requests: write
+permissions: {}
+
+concurrency:
+  group: labels-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   labeler:
     name: Label PR by changed paths
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
-      - uses: actions/labeler@v7
+      # Only base code and rules. PR paths and line counts are API data.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-          configuration-path: .github/labeler.yml
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha }}
+      - name: Apply existing area and size labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/automation/labels.py

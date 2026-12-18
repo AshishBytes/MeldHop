@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thank you for reporting an issue. Please do not include invitation QR strings, private keys, or sensitive file contents in public bug reports.
+        Report vulnerabilities privately using SECURITY.md. Keep invitations, QR codes, keys, notifications and file contents out of public reports.
   - type: dropdown
     id: component
     attributes:
@@ -31,7 +31,7 @@ body:
     id: app_version
     attributes:
       label: App version or commit SHA
-      placeholder: "e.g., v0.1.0"
+      placeholder: "Release tag or short commit SHA"
     validations:
       required: true
   - type: dropdown
@@ -69,5 +69,5 @@ body:
     id: logs
     attributes:
       label: Relevant logs or error output
-      description: Paste any terminal output, adb logcat, or UI error banner. Redact IPv4 addresses or personal filenames if preferred; never post invitation secrets.
+      description: Include the smallest useful error excerpt. Remove addresses, device names, filenames, paths, tokens and personal data.
       render: text
