@@ -63,8 +63,13 @@ if (!$compiler) {
 if (!$compiler) { throw 'Inno Setup compiler was not found' }
 & $compiler "/DAppVersion=$version" "/DNumericVersion=$numeric" "/DTag=$tag" "/DArch=$Arch" "/DBinDir=$bin" "/DRepoRoot=$PWD" "/DOutDir=$out" $iss
 $setup = Get-Item "$out/meldhop-windows-$Arch-$tag-setup.exe"
-if ($setup.VersionInfo.ProductVersion -ne $version -or $setup.VersionInfo.FileVersion -ne $version) {
-    throw 'Installer version mismatch'
+# Inno Setup's SetupLdr version resource pads FileVersion/ProductVersion with trailing spaces.
+$setupProduct = "$($setup.VersionInfo.ProductVersion)".Trim()
+$setupFile = "$($setup.VersionInfo.FileVersion)".Trim()
+if ($setupProduct -ne $version -or $setupFile -ne $version -or
+    $setup.VersionInfo.ProductVersionRaw -ne [version]$numeric -or
+    $setup.VersionInfo.FileVersionRaw -ne [version]$numeric) {
+    throw "Installer version mismatch: product='$setupProduct' file='$setupFile' rawProduct='$($setup.VersionInfo.ProductVersionRaw)' rawFile='$($setup.VersionInfo.FileVersionRaw)' expected='$version' ($numeric)"
 }
 $files = @("$bin/meldhop.exe", "$bin/meldhop-desktop.exe", 'installer/portable.txt',
            'installer/README-portable.txt', 'README.md', 'LICENSE')
