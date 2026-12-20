@@ -40,6 +40,25 @@ Get a phone recording onto your PC without uploading it first. Drop a folder int
 | Devices | Pair a phone and PC, check reachability, approve remote sessions and choose what each PC can see. |
 | Settings | Follow the system appearance or choose a light or dark theme, set an accent and save up to five themes locally. |
 
+## Screenshots
+
+| Windows workspace | Windows shared folders |
+| --- | --- |
+| <img src="docs/readme/windows-workspace-dark.png" alt="MeldHop Windows workspace showing paired Android device, delivered link, and received note in dark theme" width="460"> | <img src="docs/readme/windows-files-dark.png" alt="MeldHop Windows Files view showing a granted shared folder with revoke control" width="460"> |
+
+| Android workspace | Android files | Android devices & permissions |
+| --- | --- | --- |
+| <img src="docs/readme/android-workspace-dark.png" alt="MeldHop Android workspace conversation with reachable PC, link card, and delivered note" width="240"> | <img src="docs/readme/android-files-dark.png" alt="MeldHop Android Files view with folder access controls" width="240"> | <img src="docs/readme/android-devices-dark.png" alt="MeldHop Android Devices view showing reachable PC, remote control, and per-device permissions" width="240"> |
+
+<details>
+<summary>Settings screenshots (Windows & Android)</summary>
+
+| Windows settings | Android settings |
+| --- | --- |
+| <img src="docs/readme/windows-settings-dark.png" alt="MeldHop Windows Settings view showing appearance, Windows integration, clipboard, and portable workspace mode" width="460"> | <img src="docs/readme/android-settings-dark.png" alt="MeldHop Android Settings view showing theme mode, accent colors, and version v0.3.1" width="240"> |
+
+</details>
+
 ## Installation
 
 Use the [stable download list](https://ashishbytes.github.io/MeldHop/#downloads). Choose **x64** for most Intel and AMD PCs or **ARM64** for Windows on Arm. Download the matching **SHA256SUMS.txt** with your package.

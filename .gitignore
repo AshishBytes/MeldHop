@@ -90,3 +90,8 @@ perf.data*
 
 # Documentation build
 /book/
+
+# Python cache
+__pycache__/
+*.pyc
+.automation-progress.md
