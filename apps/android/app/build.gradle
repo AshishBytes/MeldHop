@@ -39,5 +39,5 @@ tasks.named('preBuild') { dependsOn stageRust }
 dependencies {
     implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
     // CaptureManager uses AndroidX Core for runtime camera permissions.
-    implementation 'androidx.core:core:1.13.1'
+    implementation 'androidx.core:core:1.20.0'
 }
