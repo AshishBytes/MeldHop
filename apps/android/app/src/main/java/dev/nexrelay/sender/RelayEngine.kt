@@ -363,6 +363,10 @@ class RelayEngine(private val context: Context) {
             registerNetworkSwitchWatcher()
             RelayService.startIfPossible(context)
         } catch (e: Exception) {
+            try {
+                if (multicastLock?.isHeld == true) multicastLock?.release()
+            } catch (_: Exception) {
+            }
             errorMessage = "Could not start receiver: ${e.message}"
             notifyObservers()
         }
@@ -828,7 +832,7 @@ class RelayEngine(private val context: Context) {
         }
         Thread {
             var last = 0L
-            var size = 0L
+            var size = item.totalBytes ?: 0L
             try {
                 ManagedDownload.run(java.net.URL(item.url),checkNotNull(file.parentFile),restart,pause) { done, total ->
                     size = total
@@ -1431,13 +1435,17 @@ class RelayEngine(private val context: Context) {
 
         override fun onListenerError(message: String) {
             authorize()
+            if (!listening || message.startsWith("Listener stopped:")) {
+                listening = false
+                listenerHandle = 0L
+            }
             errorMessage = message
             notifyObservers()
         }
 
         override fun onPeerSeen(remoteIp: String) {
             authorize()
-            if (remoteIp.isNotBlank()) {
+            if (owner == peerJson && remoteIp.isNotBlank()) {
                 vault.save("ip-$scopeId", remoteIp)
                 reachableIp = remoteIp
             }

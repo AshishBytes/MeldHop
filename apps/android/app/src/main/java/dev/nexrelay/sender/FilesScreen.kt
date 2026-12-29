@@ -412,7 +412,13 @@ class FilesScreen(
             val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
             row.addView(UiKit.secondaryButton(activity, theme, "Paste") {
                 val cm = activity.getSystemService(ClipboardManager::class.java)
-                val t = cm?.primaryClip?.getItemAt(0)?.coerceToText(activity)?.toString()
+                val clip = cm?.primaryClip
+                val sensitive = clip?.description?.extras?.getBoolean("android.content.extra.IS_SENSITIVE", false) == true
+                val t = if (!sensitive && clip != null && clip.itemCount > 0) {
+                    clip.getItemAt(0)?.coerceToText(activity)?.toString()
+                } else {
+                    null
+                }
                 if (!t.isNullOrEmpty()) {
                     cb.onDlDraftChanged(t, nameVal)
                     cb.requestReRender()

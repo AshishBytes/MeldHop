@@ -1,17 +1,17 @@
 ; Original Inno Setup installer script for MeldHop (MIT License)
 ; Required defines via /D:
-;   AppVersion - semantic version without leading 'v' (e.g. 0.2.0)
-;   Tag        - git tag including leading 'v' (e.g. v0.2.0)
+;   AppVersion - semantic version without leading 'v' (e.g. 0.3.1)
+;   Tag        - git tag including leading 'v' (e.g. v0.3.1)
 ;   Arch       - target architecture ("x64" or "arm64")
 ;   BinDir     - directory containing meldhop.exe and meldhop-desktop.exe
 ;   RepoRoot   - repository root containing README.md and LICENSE
 ;   OutDir     - output directory for setup executable
 
 #ifndef AppVersion
-  #define AppVersion "0.2.0"
+  #define AppVersion "0.3.1"
 #endif
 #ifndef Tag
-  #define Tag "v0.2.0"
+  #define Tag "v0.3.1"
 #endif
 #ifndef Arch
   #define Arch "x64"
@@ -48,7 +48,7 @@ VersionInfoProductVersion={#NumericVersion}
 VersionInfoTextVersion={#AppVersion}
 VersionInfoProductTextVersion={#AppVersion}
 AppVerName=MeldHop {#AppVersion}
-AppPublisher=Ashish Singh
+AppPublisher=AshishBytes
 AppPublisherURL=https://github.com/AshishBytes/MeldHop
 AppSupportURL=https://github.com/AshishBytes/MeldHop/discussions
 AppUpdatesURL=https://github.com/AshishBytes/MeldHop/releases
@@ -57,7 +57,6 @@ DefaultGroupName=MeldHop
 DisableProgramGroupPage=yes
 DirExistsWarning=no
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed={#AllowedArch}
 ArchitecturesInstallIn64BitMode={#ArchMode}
 OutputDir={#OutDir}

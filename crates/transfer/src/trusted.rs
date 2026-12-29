@@ -37,18 +37,23 @@ fn roots(cert: &[u8]) -> Result<rustls::RootCertStore> {
 }
 
 fn listen(identity: &Identity, peer: Option<&[Peer]>, address: SocketAddrV4) -> Result<Endpoint> {
-    let builder = rustls::ServerConfig::builder();
+    let provider = tls_provider();
+    let builder = rustls::ServerConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()?;
     let (builder, alpn) = match peer {
         Some(peer) => (
             builder.with_client_cert_verifier(
-                rustls::server::WebPkiClientVerifier::builder(Arc::new({
-                    let mut pins = rustls::RootCertStore::empty();
-                    for trusted in peer {
-                        trusted.validate()?;
-                        pins.add(CertificateDer::from(trusted.certificate.clone()))?;
-                    }
-                    pins
-                }))
+                rustls::server::WebPkiClientVerifier::builder_with_provider(
+                    Arc::new({
+                        let mut pins = rustls::RootCertStore::empty();
+                        for trusted in peer {
+                            trusted.validate()?;
+                            pins.add(CertificateDer::from(trusted.certificate.clone()))?;
+                        }
+                        pins
+                    }),
+                    provider,
+                )
                 .build()?,
             ),
             SHARE_ALPN,
@@ -68,7 +73,9 @@ fn listen(identity: &Identity, peer: Option<&[Peer]>, address: SocketAddrV4) -> 
 }
 
 fn dial(certificate: &[u8], identity: Option<&Identity>) -> Result<Endpoint> {
-    let builder = rustls::ClientConfig::builder().with_root_certificates(roots(certificate)?);
+    let builder = rustls::ClientConfig::builder_with_provider(tls_provider())
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots(certificate)?);
     let (mut tls, alpn) = match identity {
         Some(identity) => (
             builder.with_client_auth_cert(
@@ -608,8 +615,9 @@ async fn send_share_with_options(
             {
                 let path = source.context("missing source")?.to_owned();
                 ensure!(
-                    tokio::task::spawn_blocking(move || crate::sha256_file_hex(&path)).await??
-                        == *sha256_hex,
+                    tokio::task::spawn_blocking(move || crate::sha256_file_hex(&path))
+                        .await??
+                        .eq_ignore_ascii_case(sha256_hex),
                     "Partial content changed"
                 );
                 ensure!(*bytes_done == size, "partial length changed");

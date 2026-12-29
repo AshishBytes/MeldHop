@@ -70,6 +70,6 @@ Please report suspected vulnerabilities privately using either method:
 Contributors modifying networking or storage code must follow [AGENTS.md](AGENTS.md):
 
 - Authenticate the peer before exchanging secrets or payloads.
-- Reject oversized frames/payloads cleanly (`MAX_FILE_SIZE`, `FRAME_LIMIT`, `CLIPBOARD_LIMIT`) and clean up temporary staging files on failure or cancellation.
+- Reject oversized frames/payloads cleanly (`LIMIT`, `STREAM_LIMIT`, `FRAME_LIMIT`, `CLIPBOARD_LIMIT`) and clean up temporary staging files on failure or cancellation.
 - Never trust remote filenames as local paths; sanitize filenames (`sanitize_local_filename`) and allocate non-clobbering destinations.
 - Keep private keys, invitation payloads, and transferred contents out of logs and error banners.

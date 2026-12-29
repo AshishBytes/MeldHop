@@ -212,7 +212,13 @@ class ComposerBar(
                     1 -> onSendClipboard()
                     2 -> {
                         val cm = activity.getSystemService(android.content.ClipboardManager::class.java)
-                        val t = cm?.primaryClip?.getItemAt(0)?.coerceToText(activity)?.toString()
+                        val clip = cm?.primaryClip
+                        val sensitive = clip?.description?.extras?.getBoolean("android.content.extra.IS_SENSITIVE", false) == true
+                        val t = if (!sensitive && clip != null && clip.itemCount > 0) {
+                            clip.getItemAt(0)?.coerceToText(activity)?.toString()
+                        } else {
+                            null
+                        }
                         if (!t.isNullOrEmpty()) {
                             onPasteToDraft(t)
                         }

@@ -322,7 +322,10 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_sendShare(
     let result = {
         let tid = transfer_id as u64;
         let cancel_flag = Arc::new(AtomicBool::new(false));
-        cancels().lock().unwrap().insert(tid, cancel_flag.clone());
+        cancels()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(tid, cancel_flag.clone());
 
         let outcome = (|| -> Result<String> {
             let identity: Identity =
@@ -381,7 +384,10 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_sendShare(
             Ok(addr.ip().to_string())
         })();
 
-        cancels().lock().unwrap().remove(&tid);
+        cancels()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&tid);
         outcome
     };
     match result.and_then(|v| Ok(env.new_string(v)?.into_raw())) {
@@ -399,7 +405,11 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_cancelTransfer(
     _obj: JObject,
     transfer_id: jlong,
 ) {
-    if let Some(flag) = cancels().lock().unwrap().get(&(transfer_id as u64)) {
+    if let Some(flag) = cancels()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(transfer_id as u64))
+    {
         flag.store(true, Ordering::Relaxed);
     }
 }
@@ -420,7 +430,10 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_startListener(
         let handler_ref = Arc::new(env.new_global_ref(&handler)?);
         let id = NEXT_LISTENER.fetch_add(1, Ordering::Relaxed);
         let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
-        listeners().lock().unwrap().insert(id, stop_tx);
+        listeners()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, stop_tx);
 
         std::thread::Builder::new()
             .name(format!("meldhop-listener-{id}"))
@@ -478,10 +491,13 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_startListener(
                         &jvm,
                         &handler_ref,
                         "onListenerError",
-                        &format!("{err:#}"),
+                        &format!("Listener stopped: {err:#}"),
                     );
                 }
-                listeners().lock().unwrap().remove(&id);
+                listeners()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&id);
             })?;
         Ok(id)
     })();
@@ -500,7 +516,11 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_stopListener(
     _obj: JObject,
     handle: jlong,
 ) {
-    if let Some(tx) = listeners().lock().unwrap().remove(&(handle as u64)) {
+    if let Some(tx) = listeners()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&(handle as u64))
+    {
         let _ = tx.send(());
     }
 }
@@ -714,14 +734,19 @@ async fn handle_incoming(
             let handler_c = handler.clone();
             let json = tokio::task::spawn_blocking(move || {
                 let mut env = jvm_c.attach_current_thread()?;
-                let val = env
-                    .call_method(
-                        handler_c.as_obj(),
-                        "backfillJson",
-                        "(I)Ljava/lang/String;",
-                        &[JValue::Int(limit as jint)],
-                    )?
-                    .l()?;
+                let val = match env.call_method(
+                    handler_c.as_obj(),
+                    "backfillJson",
+                    "(I)Ljava/lang/String;",
+                    &[JValue::Int(limit as jint)],
+                ) {
+                    Ok(v) => v.l()?,
+                    Err(err) => {
+                        let _ = env.exception_clear();
+                        return Err(anyhow::anyhow!(err));
+                    }
+                };
+                ensure!(!val.is_null(), "backfillJson returned null");
                 let jstr = JString::from(val);
                 let out: String = env.get_string(&jstr)?.into();
                 Ok::<_, anyhow::Error>(out)
@@ -812,7 +837,13 @@ async fn handle_incoming(
                 &[],
             )?;
             let staged = Path::new(&path);
-            let reply = share.receive(Some(staged)).await?;
+            let reply = match share.receive(Some(staged)).await {
+                Ok(reply) => reply,
+                Err(err) => {
+                    let _ = std::fs::remove_file(staged);
+                    return Err(err);
+                }
+            };
             let (vm, cb) = (jvm.clone(), handler.clone());
             tokio::task::spawn_blocking(move || {
                 let result = call_str_returning_str(
@@ -1146,14 +1177,19 @@ async fn handle_incoming(
             let handler_c = handler.clone();
             let json = tokio::task::spawn_blocking(move || {
                 let mut env = jvm_c.attach_current_thread()?;
-                let val = env
-                    .call_method(
-                        handler_c.as_obj(),
-                        "setDndJson",
-                        "(Z)Ljava/lang/String;",
-                        &[JValue::Bool(u8::from(enabled))],
-                    )?
-                    .l()?;
+                let val = match env.call_method(
+                    handler_c.as_obj(),
+                    "setDndJson",
+                    "(Z)Ljava/lang/String;",
+                    &[JValue::Bool(u8::from(enabled))],
+                ) {
+                    Ok(v) => v.l()?,
+                    Err(err) => {
+                        let _ = env.exception_clear();
+                        return Err(anyhow::anyhow!(err));
+                    }
+                };
+                ensure!(!val.is_null(), "setDndJson returned null");
                 let jstr = JString::from(val);
                 let out: String = env.get_string(&jstr)?.into();
                 Ok::<_, anyhow::Error>(out)

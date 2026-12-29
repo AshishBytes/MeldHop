@@ -6,3 +6,9 @@ contact_links:
   - name: Security Policy & Private Reporting
     url: https://github.com/AshishBytes/MeldHop/security/advisories/new
     about: Report security vulnerabilities privately without creating a public issue.
+  - name: Troubleshooting & Network Setup
+    url: https://github.com/AshishBytes/MeldHop/blob/main/README.md#troubleshooting
+    about: Common fixes for offline hotspot pairing, firewall ports (UDP 46272 / 5353), and folder grants.
+  - name: Roadmap & Known Limitations
+    url: https://github.com/AshishBytes/MeldHop/blob/main/docs/roadmap.md
+    about: Check planned work, active checkpoints, and platform restrictions before filing.

@@ -6,7 +6,7 @@
   "documentation": ["*.md", "docs/*", "LICENSE"],
   "dependencies": ["Cargo.*", "*/Cargo.toml", "*/Cargo.lock", "*.gradle", "*.gradle.kts", "*/gradle-wrapper.properties", "*/libs.versions.toml", ".github/dependabot.yml"],
   "ci": [".github/*", "scripts/*"],
-  "accessibility": ["*accessibility*", "*a11y*", "assets/fonts/*", "*/theme.rs", "*/Theme.kt", "*/res/values/strings.xml"],
+  "accessibility": ["*accessibility*", "*a11y*", "assets/fonts/*", "*/theme.rs", "*/UiTheme.kt"],
   "security": ["SECURITY.md", "docs/code-signing.md", "*/trusted.rs", "*keystore*", "*pairing*", "scripts/automation/android.sh", "scripts/automation/delivery.py", ".github/workflows/release.yml"],
   "website": ["site/*", ".github/workflows/pages.yml", "meld.json"],
   "installer": ["installer/*", "scripts/automation/windows.ps1"]

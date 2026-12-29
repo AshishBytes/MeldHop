@@ -84,6 +84,12 @@ pub struct Receiver {
     pub invitation: Invitation,
 }
 
+// Keep ring intentionally for predictable offline/Android NDK builds (aws-lc-rs adds CMake/NASM).
+#[allow(deprecated)]
+pub(crate) fn tls_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 impl Receiver {
     pub fn bind(address: SocketAddrV4) -> Result<Self> {
         ensure!(
@@ -93,7 +99,8 @@ impl Receiver {
         let identity = rcgen::generate_simple_self_signed(vec![SERVER_NAME.into()])?;
         let certificate = identity.cert.der().clone();
         let key = PrivatePkcs8KeyDer::from(identity.key_pair.serialize_der());
-        let mut tls = rustls::ServerConfig::builder()
+        let mut tls = rustls::ServerConfig::builder_with_provider(tls_provider())
+            .with_safe_default_protocol_versions()?
             .with_no_client_auth()
             .with_single_cert(vec![certificate.clone()], key.into())?;
         tls.alpn_protocols = vec![ALPN.to_vec()];
@@ -165,7 +172,8 @@ impl Receiver {
 fn client(invitation: &Invitation) -> Result<Endpoint> {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(CertificateDer::from(invitation.certificate.clone()))?;
-    let mut tls = rustls::ClientConfig::builder()
+    let mut tls = rustls::ClientConfig::builder_with_provider(tls_provider())
+        .with_safe_default_protocol_versions()?
         .with_root_certificates(roots)
         .with_no_client_auth();
     tls.alpn_protocols = vec![ALPN.to_vec()];
@@ -387,7 +395,7 @@ pub(crate) async fn store_file_append(
         "payload exceeds 64 GiB stream limit"
     );
     ensure!(
-        offset <= total_size && offset + remaining_hdr == total_size,
+        offset <= total_size && offset.checked_add(remaining_hdr) == Some(total_size),
         "resume range mismatch"
     );
     ensure!(!destination.try_exists()?, "destination already exists");
@@ -419,7 +427,6 @@ pub(crate) async fn store_file_append(
         };
         hash.update(&buffer[..count]);
         file.write_all(&buffer[..count]).await?;
-        file.flush().await?;
         remaining -= count as u64;
         current += count as u64;
         if let Some(cb) = progress {
@@ -439,10 +446,29 @@ pub(crate) async fn store_file_append(
     file.flush().await?;
     file.sync_all().await?;
     drop(file);
-    if std::fs::rename(part_path, destination).is_err() {
-        std::fs::copy(part_path, destination).context("copy resumed file across volumes")?;
-        let _ = std::fs::remove_file(part_path);
-    }
+    let part = part_path.to_path_buf();
+    let dest = destination.to_path_buf();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        if std::fs::hard_link(&part, &dest).is_ok() {
+            let _ = std::fs::remove_file(&part);
+            return Ok(());
+        }
+        let mut src = std::fs::File::open(&part)?;
+        let mut dst = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest)
+            .context("publish resumed file without overwriting")?;
+        if let Err(err) = std::io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all()) {
+            drop(dst);
+            let _ = std::fs::remove_file(&dest);
+            return Err(err).context("copy resumed file across volumes");
+        }
+        drop(src);
+        let _ = std::fs::remove_file(&part);
+        Ok(())
+    })
+    .await??;
     Ok(total_size)
 }
 
