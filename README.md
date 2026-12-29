@@ -1,6 +1,6 @@
 <div align="center">
 
-<a href="https://ashishbytes.github.io/MeldHop/#downloads"><img src="docs/assets/meldhop-tour.gif" alt="MeldHop animated workspace tour showing Windows and Android screens for Workspace, Shared Folders, and Devices/Settings over offline QUIC and mTLS 1.3" width="100%"></a>
+<a href="https://ashishbytes.github.io/MeldHop/#downloads"><img src="docs/assets/social-preview.png" alt="MeldHop — Your devices. One workspace. Offline-first Android and Windows transfer over QUIC and mTLS 1.3" width="100%"></a>
 
 <br><br>
 
