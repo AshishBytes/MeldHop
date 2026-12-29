@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-30
+
+Cleaner sideloading on Android with a dedicated Core APK, reliability and integrity fixes across desktop and Android, updated TLS dependencies, and refreshed project documentation.
+
+### Added
+- **Android `core` and `full` build flavors:** the default GitHub APK (`core`) omits call-log, contacts, phone-state, DND, and `NotificationListenerService` permissions and APIs to avoid Google Play Protect fraud-protection sideload blocks while keeping `dev.nexrelay.sender` upgrade continuity. Power users can build the optional `full` flavor for full phone integration.
+- **CodeQL security scanning:** added free SHA-pinned GitHub Actions scanning across Rust, Python, JavaScript/TypeScript, and workflow files.
+- **Repository polish:** replaced the legacy social preview banner, refreshed the README and website metadata (`46272` preview port), and added `CODEOWNERS`, documentation issue form, and expanded PR checklist.
+
+### Fixed
+- **Data integrity & receipts:** switched `store_file_append` to checked offset math and no-clobber publication, normalized `DownloadPartial` scheme and SHA-256 checks to case-insensitive, escaped Windows shared-root SQL `LIKE` prefixes/wildcards (preventing sibling/wildcard token deletion), updated SQLite to `delivered` before deleting reconciliation tickets, added `DownloadPartial` receipt completion, hashed `.part` filenames, aligned `conflict_policy` `'Keep newer'` defaults, and stopped reporting unknown receipt states as `Delivered`.
+- **Desktop reliability:** preserved new in-flight drafts on delivery receipts and failed invalid offline-queued notes instead of looping forever.
+- **Android & JNI stability:** made JNI mutex locks poison-tolerant, added null checks and exception clearing for `backfillJson`/`setDndJson`, cleaned up failed `DownloadPartial` staging files and failed SAF uploads, released `multicastLock` on listener startup errors, reset `listenerHandle` on fatal listener stops, preserved `totalBytes` on resume errors, guarded `onPeerSeen` updates to the active peer, required confirmation before sending clipboard images, made inline URLs clickable in notes, and guarded paste reads with `itemCount > 0` and `IS_SENSITIVE`.
+- **Installer & docs:** aligned `installer/meldhop.iss` publisher metadata and removed `PrivilegesRequiredOverridesAllowed=dialog` so per-user installs stay consistently non-elevated. Updated `SECURITY.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `docs/automation-audit.md`, and `.github/labeler.yml`.
+
+### Changed
+- Updated `rustls` and `tokio` (`#27`), migrating TLS config and client-verifier builders to `builder_with_provider()` while retaining `ring` for predictable offline and Android NDK builds.
+
+### Known Issues
+- Windows installers and executables remain unsigned; verify `SHA256SUMS.txt` and GitHub build provenance attestations before running.
+- Android Core releases omit contacts, call logs, notification listener, and DND integration; build the `full` flavor from source if you need those features.
+
 ## [0.3.1] - 2026-12-18
 
 Release automation, Windows packaging, and website download link improvements.
@@ -128,6 +150,7 @@ Customize your workspace on Windows and Android, with fixes for folder access, r
 
 ## Version History
 
+- **0.3.2** (2026-12-30): Android `core`/`full` flavors for cleaner sideloading, data-integrity and JNI/desktop fixes, `rustls`/`tokio` updates, CodeQL, and OSS polish
 - **0.3.1** (2026-12-18): CI, release preflight, preview isolation, ARM64 MSVC packaging, and website download link resolution
 - **0.3.0** (2026-12-18): Unified four-destination UI, local appearance customization (System/Light/Dark + custom accents), folder revocation and remote session fixes
 - **0.3.0-beta** (2026-12-16): MeldHop rebrand, redesigned desktop & Android UI, modularization, and unified Remote controls
