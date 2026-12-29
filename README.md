@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/social-preview.png" alt="MeldHop — Your devices. One workspace. Offline-first Android and Windows transfer over QUIC and mTLS 1.3" width="100%">
+<a href="https://ashishbytes.github.io/MeldHop/#downloads"><img src="docs/assets/social-preview.png" alt="MeldHop — Your devices. One workspace. Offline-first Android and Windows transfer over QUIC and mTLS 1.3" width="100%"></a>
 
 <br><br>
 
@@ -46,18 +46,18 @@ Most cross-device workflows either upload your personal files through someone el
 
 | Windows workspace | Windows shared folders |
 | --- | --- |
-| <img src="docs/readme/windows-workspace-dark.png" alt="MeldHop Windows workspace showing paired Android device, delivered link, and received note in dark theme" width="460"> | <img src="docs/readme/windows-files-dark.png" alt="MeldHop Windows Files view showing a granted shared folder with revoke control" width="460"> |
+| <a href="#usage"><img src="docs/readme/windows-workspace-dark.png" alt="MeldHop Windows workspace showing paired Android device, delivered link, and received note in dark theme" width="460"></a> | <a href="#highlights"><img src="docs/readme/windows-files-dark.png" alt="MeldHop Windows Files view showing a granted shared folder with revoke control" width="460"></a> |
 
 | Android workspace | Android files | Android devices & permissions |
 | --- | --- | --- |
-| <img src="docs/readme/android-workspace-dark.png" alt="MeldHop Android workspace conversation with reachable PC, link card, and delivered note" width="240"> | <img src="docs/readme/android-files-dark.png" alt="MeldHop Android Files view with folder access controls" width="240"> | <img src="docs/readme/android-devices-dark.png" alt="MeldHop Android Devices view showing reachable PC, remote control, and per-device permissions" width="240"> |
+| <a href="#usage"><img src="docs/readme/android-workspace-dark.png" alt="MeldHop Android workspace conversation with reachable PC, link card, and delivered note" width="240"></a> | <a href="#highlights"><img src="docs/readme/android-files-dark.png" alt="MeldHop Android Files view with folder access controls" width="240"></a> | <a href="#privacy--security"><img src="docs/readme/android-devices-dark.png" alt="MeldHop Android Devices view showing reachable PC, remote control, and per-device permissions" width="240"></a> |
 
 <details>
 <summary>Settings screenshots (Windows & Android)</summary>
 
 | Windows settings | Android settings |
 | --- | --- |
-| <img src="docs/readme/windows-settings-dark.png" alt="MeldHop Windows Settings view showing appearance, Windows integration, clipboard, and portable workspace mode" width="460"> | <img src="docs/readme/android-settings-dark.png" alt="MeldHop Android Settings view showing theme mode, accent colors, and version v0.3.1" width="240"> |
+| <a href="#highlights"><img src="docs/readme/windows-settings-dark.png" alt="MeldHop Windows Settings view showing appearance, Windows integration, clipboard, and portable workspace mode" width="460"></a> | <a href="#highlights"><img src="docs/readme/android-settings-dark.png" alt="MeldHop Android Settings view showing theme mode, accent colors, and version v0.3.1" width="240"></a> |
 
 </details>
 
