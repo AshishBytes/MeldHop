@@ -1,10 +1,8 @@
 package dev.nexrelay.sender
 
-import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.Intent
 import android.text.TextUtils
 import android.view.Gravity
 import android.widget.LinearLayout
@@ -239,49 +237,56 @@ class DevicesScreen(
                     cb.requestReRender()
                 })
 
-                addView(UiKit.switchRow(
-                    activity, theme,
-                    "Masked notifications & DND",
-                    null,
-                    engine.isPermEnabled("perm_notifications", false)
-                ) { next ->
-                    engine.setPermEnabled("perm_notifications", next)
-                    cb.requestReRender()
-                })
+                if (BuildConfig.FULL_PHONE_INTEGRATION) {
+                    addView(UiKit.switchRow(
+                        activity, theme,
+                        "Masked notifications & DND",
+                        null,
+                        engine.isPermEnabled("perm_notifications", false)
+                    ) { next ->
+                        engine.setPermEnabled("perm_notifications", next)
+                        cb.requestReRender()
+                    })
 
-                addView(UiKit.switchRow(
-                    activity, theme,
-                    "Contacts",
-                    null,
-                    engine.isPermEnabled("perm_contacts", false)
-                ) { next ->
-                    engine.setPermEnabled("perm_contacts", next)
-                    if (next) {
-                        activity.requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 202)
-                    }
-                    cb.requestReRender()
-                })
+                    addView(UiKit.switchRow(
+                        activity, theme,
+                        "Contacts",
+                        null,
+                        engine.isPermEnabled("perm_contacts", false)
+                    ) { next ->
+                        engine.setPermEnabled("perm_contacts", next)
+                        if (next) {
+                            PhoneIntegration.requestContactsPermission(activity, 202)
+                        }
+                        cb.requestReRender()
+                    })
 
-                addView(UiKit.switchRow(
-                    activity, theme,
-                    "Calls & history",
-                    null,
-                    engine.isPermEnabled("perm_calls", false)
-                ) { next ->
-                    engine.setPermEnabled("perm_calls", next)
-                    if (next) {
-                        activity.requestPermissions(
-                            arrayOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_PHONE_STATE), 202
-                        )
-                    }
-                    cb.requestReRender()
-                })
+                    addView(UiKit.switchRow(
+                        activity, theme,
+                        "Calls & history",
+                        null,
+                        engine.isPermEnabled("perm_calls", false)
+                    ) { next ->
+                        engine.setPermEnabled("perm_calls", next)
+                        if (next) {
+                            PhoneIntegration.requestCallsPermission(activity, 202)
+                        }
+                        cb.requestReRender()
+                    })
 
-                addView(UiKit.secondaryButton(activity, theme, "Notification filters & OS permission…") {
-                    showNotifFiltersDialog(theme)
-                }, LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = d(Dimen.sm) })
+                    addView(UiKit.secondaryButton(activity, theme, "Notification filters & OS permission…") {
+                        showNotifFiltersDialog(theme)
+                    }, LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = d(Dimen.sm) })
+                } else {
+                    addView(TextView(activity).apply {
+                        text = "Notifications, contacts, call logs, and DND are omitted in this Core build to avoid Play Protect sideload blocks."
+                        role(Type.BodySm)
+                        setTextColor(theme.onSurfaceVariant)
+                        setPadding(0, d(Dimen.xs), 0, 0)
+                    })
+                }
             }, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = d(Dimen.md) })
@@ -498,7 +503,7 @@ class DevicesScreen(
             pkgs = it
         })
         box.addView(UiKit.secondaryButton(activity, theme, "Open OS Notification Listener Settings") {
-            runCatching { activity.startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")) }
+            PhoneIntegration.openNotificationListenerSettings(activity)
         }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = d(Dimen.md) })

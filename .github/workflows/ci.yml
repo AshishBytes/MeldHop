@@ -130,7 +130,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: meldhop-android-debug-apk
-          path: apps/android/app/build/outputs/apk/debug/app-debug.apk
+          path: apps/android/app/build/outputs/apk/core/debug/app-core-debug.apk
           retention-days: ${{ github.event_name == 'pull_request' && 3 || 7 }}
           if-no-files-found: error
 

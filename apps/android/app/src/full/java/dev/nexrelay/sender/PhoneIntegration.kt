@@ -1,8 +1,10 @@
 package dev.nexrelay.sender
 
 import android.Manifest
+import android.app.Activity
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.BatteryManager
 import android.os.Build
@@ -14,6 +16,21 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal object PhoneIntegration {
+    fun requestContactsPermission(activity: Activity, requestCode: Int) {
+        activity.requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), requestCode)
+    }
+
+    fun requestCallsPermission(activity: Activity, requestCode: Int) {
+        activity.requestPermissions(
+            arrayOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_PHONE_STATE),
+            requestCode
+        )
+    }
+
+    fun openNotificationListenerSettings(activity: Activity) {
+        runCatching { activity.startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")) }
+    }
+
     private fun hasPerm(ctx: Context, perm: String): Boolean =
         ctx.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
 

@@ -16,6 +16,18 @@ android {
     if (System.getenv('ANDROID_NDK_HOME')) {
         ndkPath System.getenv('ANDROID_NDK_HOME')
     }
+    buildFeatures { buildConfig true }
+    flavorDimensions 'edition'
+    productFlavors {
+        core {
+            dimension 'edition'
+            buildConfigField 'boolean', 'FULL_PHONE_INTEGRATION', 'false'
+        }
+        full {
+            dimension 'edition'
+            buildConfigField 'boolean', 'FULL_PHONE_INTEGRATION', 'true'
+        }
+    }
     defaultConfig {
         applicationId 'dev.nexrelay.sender'
         minSdk 24
