@@ -1279,9 +1279,9 @@ class RelayEngine(private val context: Context) {
     private fun listenerHandler(owner: String, store: InboxStore, saf: SafVault, peerName: String) = object : RelayBridge.ListenerHandler {
         private fun phoneAccess() = PhoneAccess(
             store.getPref("phone_status") == "true",
-            store.getPref("perm_notifications") == "true",
-            store.getPref("perm_contacts") == "true",
-            store.getPref("perm_calls") == "true"
+            BuildConfig.FULL_PHONE_INTEGRATION && store.getPref("perm_notifications") == "true",
+            BuildConfig.FULL_PHONE_INTEGRATION && store.getPref("perm_contacts") == "true",
+            BuildConfig.FULL_PHONE_INTEGRATION && store.getPref("perm_calls") == "true"
         )
         private fun authorize() { check(owner == peerJson && store === this@RelayEngine.store) { "Device no longer active." } }
         override fun capabilitiesJson(): String {
@@ -1291,7 +1291,7 @@ class RelayEngine(private val context: Context) {
             val allowMedia = store.getPref("perm_media_controls") != "false"
             val allowRemote = store.getPref("perm_remote_control") == "true"
             val allowPhoneStatus = store.getPref("phone_status") == "true"
-            val allowNotifications = store.getPref("perm_notifications") == "true"
+            val allowNotifications = BuildConfig.FULL_PHONE_INTEGRATION && store.getPref("perm_notifications") == "true"
             return JSONObject().apply {
                 put("resume_v1", true)
                 put("browse", allowBrowse)

@@ -9,14 +9,18 @@ case "$1" in
     export AR_aarch64_linux_android="$bin/llvm-ar"
     export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
     cargo build --locked --release --target aarch64-linux-android -p meldhop -p meldhop-android
-    gradle --no-daemon -p apps/android ":app:assemble${1^}"
+    if [[ "$1" == debug ]]; then
+      gradle --no-daemon -p apps/android :app:assembleCoreDebug :app:assembleFullDebug
+    else
+      gradle --no-daemon -p apps/android :app:assembleCoreRelease
+    fi
     ;;
   sign)
     tools="$ANDROID_HOME/build-tools/35.0.0"
     umask 077
     tmp=$(mktemp -d)
     trap 'rm -f "$tmp/key.jks" "$tmp/aligned.apk"' EXIT
-    "$tools/zipalign" -P 16 4 unsigned/app-release-unsigned.apk "$tmp/aligned.apk"
+    "$tools/zipalign" -P 16 4 unsigned/app-core-release-unsigned.apk "$tmp/aligned.apk"
     if [[ "$PRODUCTION" == true ]]; then
       [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_PROTECTED" == true && "$GITHUB_REF" == "refs/tags/$TAG" ]]
       printf '%s' "${ANDROID_KEYSTORE_B64:?Missing release key}" | base64 -d > "$tmp/key.jks"
