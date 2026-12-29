@@ -1,0 +1,14 @@
+# Default repository owner for review routing.
+# Update as additional maintainers join specific areas.
+
+*                                   @AshishBytes
+
+# Security-critical wire protocol, transport, and signing boundaries
+/crates/protocol/                   @AshishBytes
+/crates/transfer/                   @AshishBytes
+/apps/android/native/               @AshishBytes
+/SECURITY.md                        @AshishBytes
+/docs/code-signing.md               @AshishBytes
+/.github/workflows/                 @AshishBytes
+/scripts/automation/                @AshishBytes
+/installer/                         @AshishBytes

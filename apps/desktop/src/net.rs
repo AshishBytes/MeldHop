@@ -903,7 +903,6 @@ pub fn spawn_send_files(
                     Some(progress),
                 )
                 .await?;
-                let _ = std::fs::remove_file(&ticket);
                 if let SocketAddr::V4(v4) = remote {
                     let ip = *v4.ip();
                     storage::remember_ip(&peer, ip);
@@ -915,6 +914,7 @@ pub fn spawn_send_files(
                 }
                 let db = storage::open_db(&root)?;
                 storage::update_inbox_receipt(&db, inbox_id, "delivered", None)?;
+                let _ = std::fs::remove_file(&ticket);
                 delivered_count += 1;
                 events.send(AppEvent::TransferItemUpdated {
                     inbox_id,
@@ -1000,7 +1000,7 @@ pub fn spawn_send_item_with_source(
             }
             let db = storage::open_db(&root)?;
             match &item {
-                Share::Text { .. } | Share::SyncText { .. } => {
+                Share::Text { .. } | Share::SyncText { .. } | Share::DownloadPartial { .. } => {
                     if let Some(id) = inbox_id {
                         storage::update_inbox_receipt(&db, id, "delivered", None)?;
                     }
@@ -1179,15 +1179,12 @@ pub fn spawn_pull_file(
             };
             let ev_p = events.clone();
             let label_p = label.clone();
-            let safe_key: String = format!("{root_id}_{file_id}")
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-                .take(80)
-                .collect();
+            let key_digest =
+                meldhop_transfer::sha256_hex(format!("{root_id}\0{file_id}").as_bytes());
             let part_path = dest
                 .parent()
                 .unwrap_or_else(|| Path::new("."))
-                .join(format!(".{safe_key}.part"));
+                .join(format!(".{}.part", &key_digest[..24]));
             let progress: ProgressCallback = Arc::new(move |done, total| {
                 ev_p.send(AppEvent::TransferProgress {
                     id: tid,

@@ -1135,8 +1135,22 @@ impl MeldHopApp {
                     if receipt == "delivered" {
                         self.retry_sources.remove(&inbox_id);
                         if self.pending_note_inbox_id == Some(inbox_id) {
-                            self.compose_text.clear();
-                            self.reply_quote = None;
+                            let current = self.compose_text.trim();
+                            let matches_sent = self
+                                .inbox_items
+                                .iter()
+                                .find(|i| i.id == inbox_id)
+                                .is_some_and(|i| {
+                                    i.title == current
+                                        || i.title
+                                            .strip_prefix("> ")
+                                            .and_then(|rest| rest.split_once('\n'))
+                                            .is_some_and(|(_, body)| body == current)
+                                });
+                            if matches_sent {
+                                self.compose_text.clear();
+                                self.reply_quote = None;
+                            }
                             self.pending_note_inbox_id = None;
                         }
                     } else if receipt == "failed" && self.pending_note_inbox_id == Some(inbox_id) {
@@ -1373,7 +1387,17 @@ impl eframe::App for MeldHopApp {
                         text: queued.title.clone(),
                     }
                 };
-                self.send_share_item(ctx, wire, Some(queued.id));
+                if let Err(err) = wire.validate() {
+                    let msg = err.to_string();
+                    let _ =
+                        storage::update_inbox_receipt(&self.db, queued.id, "failed", Some(&msg));
+                    if let Ok(items) = storage::list_inbox(&self.db) {
+                        self.inbox_items = items;
+                    }
+                    self.error_banner = msg;
+                } else {
+                    self.send_share_item(ctx, wire, Some(queued.id));
+                }
             } else if queued.file.as_ref().is_some_and(|p| p.is_file()) {
                 self.retry_failed_item(ctx, &queued);
             } else {

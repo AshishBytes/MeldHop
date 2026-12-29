@@ -1307,7 +1307,20 @@ class SenderActivity : Activity() {
     private fun openClipboardReviewModal() {
         val text = engine.safeClipboard()
         if (text.isNullOrEmpty()) {
-            engine.sendClipboardNow()
+            val cm = getSystemService(android.content.ClipboardManager::class.java)
+            val hasImage = cm?.primaryClipDescription?.let { desc ->
+                (0 until desc.mimeTypeCount).any { desc.getMimeType(it).startsWith("image/") }
+            } == true
+            if (hasImage) {
+                UiDraw.themedAlertBuilder(this, theme)
+                    .setTitle("Send clipboard image?")
+                    .setMessage("Review before sending the current clipboard image to ${peerDisplayName()}.")
+                    .setPositiveButton("Send") { _, _ -> engine.sendClipboardNow() }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            } else {
+                engine.sendClipboardNow()
+            }
             return
         }
         clipboardDraftText = text

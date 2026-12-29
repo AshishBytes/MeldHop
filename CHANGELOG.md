@@ -128,23 +128,16 @@ Customize your workspace on Windows and Android, with fixes for folder access, r
 
 ## Version History
 
+- **0.3.1** (2026-12-18): CI, release preflight, preview isolation, ARM64 MSVC packaging, and website download link resolution
+- **0.3.0** (2026-12-18): Unified four-destination UI, local appearance customization (System/Light/Dark + custom accents), folder revocation and remote session fixes
+- **0.3.0-beta** (2026-12-16): MeldHop rebrand, redesigned desktop & Android UI, modularization, and unified Remote controls
 - **0.2.0** (2026-12-12): Trusted sharing workspace, portable mode, Windows installers, signed Android APK, and release automation
 - **0.1.0** (2026-12-09): M1 Complete - Secure hotspot transfer with CLI tools
 - **0.0.0** (2026-12-01): Foundation - Rust workspace and build infrastructure
 
 ## Upgrade Guide
 
-### From Source (Unreleased) to v0.1.0
-
-No breaking changes. This is the first tagged release.
-
-### Future Breaking Changes
-
-We follow semantic versioning. Breaking changes will bump the major version (1.0.0, 2.0.0, etc.).
-
-Planned breaking changes for future versions:
-- **M3:** Protocol v2 with persistent device identity
-- **M4:** Protocol v3 with resumable transfer support
+Production builds since `v0.2.0` preserve the Android package ID (`dev.nexrelay.sender`), release signing certificate, Inno Setup upgrade `AppId`, and wire compatibility ALPNs. Local data, Credential Manager entries, startup settings, and SQLite databases migrate idempotently from `NexRelay` to `MeldHop`. Always check release notes and `SHA256SUMS.txt` before switching release channels.
 
 ---
 

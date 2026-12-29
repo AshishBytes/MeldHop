@@ -8,4 +8,4 @@ Capture a current build on a disposable workspace with consenting test devices. 
 - Inspect the entire frame, including system bars, history, filenames, paths and previews. Reject personal content. Recapture with a clean workspace if necessary.
 - Strip metadata and export legible WebP or optimized PNG here. Use descriptive filenames such as `windows-workspace-dark.webp`. Provide alt text describing the task and state. Check the gallery at narrow widths before linking from the root README.
 
-No current application captures have been approved. Keep mockups, website illustrations and historical QA evidence out of the gallery.
+Approved `v0.3.1` dark-theme captures live in this directory and are linked from the root README. Keep mockups, website illustrations and historical QA evidence out of the gallery.

@@ -324,7 +324,8 @@ impl InboxItem {
                     "Connection lost"
                 }
             }
-            _ => "Delivered",
+            "delivered" | "confirmed" => "Delivered",
+            _ => "Unknown status",
         }
     }
 }
@@ -477,7 +478,7 @@ pub fn open_db(root: &Path) -> Result<Connection> {
             phone_folder_name TEXT NOT NULL,
             direction TEXT NOT NULL,
             paused INTEGER NOT NULL DEFAULT 0,
-            conflict_policy TEXT NOT NULL DEFAULT 'keep_newer',
+            conflict_policy TEXT NOT NULL DEFAULT 'Keep newer',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
         CREATE TABLE IF NOT EXISTS download_handoffs (

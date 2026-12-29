@@ -207,6 +207,22 @@ pub fn create_folder(
     Ok(entry_from_path(id, &canonical, &meta))
 }
 
+fn child_like_pattern(dir: &Path) -> String {
+    let mut prefix = dir.to_string_lossy().into_owned();
+    if !prefix.ends_with('\\') && !prefix.ends_with('/') {
+        prefix.push('\\');
+    }
+    let mut escaped = String::with_capacity(prefix.len() + 4);
+    for ch in prefix.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped.push('%');
+    escaped
+}
+
 pub fn rename_entry(
     db: &Connection,
     root: &str,
@@ -232,8 +248,8 @@ pub fn rename_entry(
     )?;
     if canonical.is_dir() {
         db.execute(
-            "DELETE FROM root_nodes WHERE root=?1 AND id!=?2 AND path LIKE ?3",
-            params![root, entry_id, format!("{}%", src.to_string_lossy())],
+            "DELETE FROM root_nodes WHERE root=?1 AND id!=?2 AND path LIKE ?3 ESCAPE '\\'",
+            params![root, entry_id, child_like_pattern(&src)],
         )?;
     }
     let meta = regular(&canonical)?;
@@ -265,8 +281,8 @@ pub fn move_entry(
     )?;
     if canonical.is_dir() {
         db.execute(
-            "DELETE FROM root_nodes WHERE root=?1 AND id!=?2 AND path LIKE ?3",
-            params![root, entry_id, format!("{}%", src.to_string_lossy())],
+            "DELETE FROM root_nodes WHERE root=?1 AND id!=?2 AND path LIKE ?3 ESCAPE '\\'",
+            params![root, entry_id, child_like_pattern(&src)],
         )?;
     }
     let meta = regular(&canonical)?;
@@ -281,8 +297,8 @@ pub fn delete_entry(db: &Connection, root: &str, entry_id: &str) -> Result<()> {
     if meta.is_dir() {
         fs::remove_dir_all(&target)?;
         db.execute(
-            "DELETE FROM root_nodes WHERE root=?1 AND (id=?2 OR path LIKE ?3)",
-            params![root, entry_id, format!("{}%", target.to_string_lossy())],
+            "DELETE FROM root_nodes WHERE root=?1 AND (id=?2 OR path LIKE ?3 ESCAPE '\\')",
+            params![root, entry_id, child_like_pattern(&target)],
         )?;
     } else {
         fs::remove_file(&target)?;
@@ -489,6 +505,54 @@ mod tests {
         );
         // Folder token resolves to a directory, which Share::FileDigest rejects cleanly.
         assert!(!resolve(&db, root_id, Some(nested_id))?.is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn delete_and_rename_do_not_match_sibling_prefixes_or_like_wildcards() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = crate::storage::open_db(tmp.path())?;
+        let dir = tmp.path().join("WildRoot");
+        let a_underscore_b = dir.join("a_b");
+        let a_x_b = dir.join("aXb");
+        let foo = dir.join("Foo");
+        let foo2 = dir.join("Foo2");
+        for d in [&a_underscore_b, &a_x_b, &foo, &foo2] {
+            fs::create_dir_all(d)?;
+            fs::write(d.join("keep.txt"), b"keep")?;
+        }
+        grant_with_mode(&db, &dir, true)?;
+        write_peer_permissions(
+            &db,
+            &PeerPermissions {
+                allow_browse_write: true,
+                ..Default::default()
+            },
+        )?;
+        let root_id = roots(&db)?[0].id.clone();
+        let top = list(&db, &root_id, None)?;
+        let id_of = |name: &str| {
+            top.entries
+                .iter()
+                .find(|e| e.name == name)
+                .unwrap()
+                .id
+                .clone()
+        };
+        let a_u_id = id_of("a_b");
+        let a_x_id = id_of("aXb");
+        let foo_id = id_of("Foo");
+        let foo2_id = id_of("Foo2");
+        let a_x_child = list(&db, &root_id, Some(&a_x_id))?.entries[0].id.clone();
+        let foo2_child = list(&db, &root_id, Some(&foo2_id))?.entries[0].id.clone();
+        let _ = list(&db, &root_id, Some(&a_u_id))?;
+        let _ = list(&db, &root_id, Some(&foo_id))?;
+
+        delete_entry(&db, &root_id, &a_u_id)?;
+        rename_entry(&db, &root_id, &foo_id, "Bar")?;
+
+        assert!(resolve(&db, &root_id, Some(&a_x_child))?.is_file());
+        assert!(resolve(&db, &root_id, Some(&foo2_child))?.is_file());
         Ok(())
     }
 }

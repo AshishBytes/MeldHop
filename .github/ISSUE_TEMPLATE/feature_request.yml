@@ -6,7 +6,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        MeldHop preserves offline, peer-to-peer local operation without accounts, DNS, or mandatory cloud relays.
+        MeldHop preserves offline, peer-to-peer local operation without accounts, DNS, telemetry, or mandatory cloud relays.
+        For open-ended brainstorming, feel free to start in [GitHub Discussions](https://github.com/AshishBytes/MeldHop/discussions).
   - type: dropdown
     id: platform
     attributes:
@@ -23,7 +24,7 @@ body:
     id: problem
     attributes:
       label: Problem or use case
-      description: What workflow is missing or difficult today?
+      description: What workflow is missing or frustrating today?
     validations:
       required: true
   - type: textarea
@@ -33,6 +34,19 @@ body:
       description: How should this work across Windows and/or Android?
     validations:
       required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Optional — any workarounds or other designs you considered.
+  - type: dropdown
+    id: contribute
+    attributes:
+      label: Would you like to help implement this?
+      options:
+        - Feature suggestion only
+        - Maybe, with maintainer guidance
+        - Yes — I'd like to open a PR
   - type: checkboxes
     id: constraints
     attributes:

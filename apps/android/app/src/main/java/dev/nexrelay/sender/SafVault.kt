@@ -244,9 +244,14 @@ class SafVault(private val context: Context, private val owner: String) {
                 "application/octet-stream",
                 safeName
             ) ?: throw IllegalStateException("Could not create destination document.")
-            context.contentResolver.openOutputStream(created)?.use { out ->
-                tempFile.inputStream().use { it.copyTo(out) }
-            } ?: throw IllegalStateException("Could not open destination output stream.")
+            try {
+                context.contentResolver.openOutputStream(created)?.use { out ->
+                    tempFile.inputStream().use { it.copyTo(out) }
+                } ?: throw IllegalStateException("Could not open destination output stream.")
+            } catch (e: Exception) {
+                runCatching { DocumentsContract.deleteDocument(context.contentResolver, created) }
+                throw e
+            }
             return DocumentsContract.getDocumentId(created)
         } finally {
             tempFile.delete()
@@ -254,7 +259,8 @@ class SafVault(private val context: Context, private val owner: String) {
     }
 
     fun digest(rootId: String, fileId: String, authorize: () -> Unit): String {
-        val root = listRoots().first { it.id == rootId }
+        val root = listRoots().firstOrNull { it.id == rootId }
+            ?: throw SecurityException("Folder access was revoked or not granted.")
         val uri = DocumentsContract.buildDocumentUriUsingTree(root.uri, fileId)
         val hash = java.security.MessageDigest.getInstance("SHA-256")
         checkNotNull(context.contentResolver.openInputStream(uri)).use { input ->

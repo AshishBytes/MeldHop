@@ -648,8 +648,9 @@ impl Share {
                 }
                 .validate()?;
                 let host = url
-                    .strip_prefix("https://")
-                    .and_then(|s| s.split(['/', '?', '#']).next())
+                    .get(..8)
+                    .filter(|prefix| prefix.eq_ignore_ascii_case("https://"))
+                    .and_then(|_| url[8..].split(['/', '?', '#']).next())
                     .unwrap_or_default();
                 ensure!(
                     !host.is_empty() && !host.contains('@') && !url.contains(['\\', '#']),

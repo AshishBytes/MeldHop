@@ -353,16 +353,17 @@ class WorkspaceScreen(
                 )
             }
             bubble.addView(TextView(activity).apply {
-                text = item.title
                 role(Type.BodyMd)
                 setTextColor(if (isLink) link else body)
                 if (isLink) {
+                    text = item.title
                     paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
                     setOnClickListener { cb.openValidatedLink(item.title) }
                 } else {
                     autoLinkMask = Linkify.WEB_URLS
                     linksClickable = true
                     setLinkTextColor(link)
+                    text = item.title
                 }
             })
         }

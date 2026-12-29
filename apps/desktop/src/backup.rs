@@ -788,14 +788,14 @@ fn decide(
                 Skip
             }
         }
-        "Keep newer" if phone_time > pc_time && pc_time != 0 => {
+        "Keep newer" | "keep_newer" if phone_time > pc_time && pc_time != 0 => {
             if pull {
                 ArchiveAndPull
             } else {
                 Skip
             }
         }
-        "Keep newer" if pc_time > phone_time && phone_time != 0 => {
+        "Keep newer" | "keep_newer" if pc_time > phone_time && phone_time != 0 => {
             if push {
                 Push
             } else {

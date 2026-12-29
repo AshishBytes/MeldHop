@@ -1,44 +1,46 @@
 <div align="center">
 
-<img src="assets/meldhop-256.png" alt="MeldHop" width="88" height="88">
+<img src="docs/assets/social-preview.png" alt="MeldHop — Your devices. One workspace. Offline-first Android and Windows transfer over QUIC and mTLS 1.3" width="100%">
 
-# MeldHop
-
-**Your devices. One workspace.**
-
-Send a photo, a file or a note between Android and Windows over Wi-Fi or a phone hotspot. Pair once and share directly, even with mobile data turned off.
+<br><br>
 
 [![Stable release](https://img.shields.io/github/v/release/AshishBytes/MeldHop?label=stable&color=2563eb)](https://github.com/AshishBytes/MeldHop/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/AshishBytes/MeldHop/total)](https://github.com/AshishBytes/MeldHop/releases)
+[![Downloads](https://img.shields.io/github/downloads/AshishBytes/MeldHop/total?color=0f172a)](https://github.com/AshishBytes/MeldHop/releases)
 [![CI](https://github.com/AshishBytes/MeldHop/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AshishBytes/MeldHop/actions/workflows/ci.yml)
-[![MIT license](https://img.shields.io/github/license/AshishBytes/MeldHop)](LICENSE)
-[![Windows and Android](https://img.shields.io/badge/Windows%20%7C%20Android-2563eb)](#installation)
+[![MIT license](https://img.shields.io/github/license/AshishBytes/MeldHop?color=2563eb)](LICENSE)
+[![Built with Rust & Kotlin](https://img.shields.io/badge/Rust%20%7C%20Kotlin-egui%20%2B%20QUIC-0f172a)](#architecture)
+[![Windows and Android](https://img.shields.io/badge/Windows%20%7C%20Android-no%20cloud-10b981)](#installation)
 
-**[Download for Windows or Android](https://ashishbytes.github.io/MeldHop/#downloads)** · [All releases](https://github.com/AshishBytes/MeldHop/releases) · [Quick start](#quick-start) · [Troubleshooting](#troubleshooting)
+**[Download](https://ashishbytes.github.io/MeldHop/#downloads)** · [All Releases](https://github.com/AshishBytes/MeldHop/releases) · [Quick Start](#quick-start) · [Security](SECURITY.md) · [Roadmap](docs/roadmap.md) · [Discussions](https://github.com/AshishBytes/MeldHop/discussions)
 
 </div>
 
-## Choose a download
+> **AirDrop meets KDE Connect for Android and Windows** — built in Rust and Kotlin, running purely over local Wi-Fi or a phone hotspot with **no cloud relay, no account, no DNS, and no internet**.
 
-| Device | Package |
+## Why MeldHop?
+
+Most cross-device workflows either upload your personal files through someone else's server or drop transfers the moment a connection blinks. MeldHop pairs two devices once via QR code and keeps them connected directly over **mutually authenticated TLS 1.3 on QUIC**, with **SHA-256 verified storage receipts** so *Delivered* only appears after the other device actually commits the file.
+
+| Capability | MeldHop | Cloud Drive | Bluetooth | Basic LAN Share |
+| --- | :---: | :---: | :---: | :---: |
+| Works completely offline (hotspot / LAN) | Yes | No | Yes | Yes |
+| No account, telemetry, or relay server | Yes | No | Yes | Varies |
+| Mutual TLS 1.3 + pinned certs after QR pairing | Yes | N/A | Pairing | Varies |
+| SHA-256 verified, no-clobber delivery receipts | Yes | No | No | Rare |
+| Persistent timeline, notes & offline send queue | Yes | No | No | No |
+| Resumable streams up to 64 GiB (`resume_v1`) | Yes | Yes | No | Rare |
+| Explicit SAF folder browse, sync & download handoff | Yes | Partial | No | No |
+| Opt-in clipboard review & approved remote controls | Yes | No | No | No |
+| Portable Windows mode + open-source MIT license | Yes | No | N/A | Rare |
+
+## Highlights
+
+| Destination | What you can do |
 | --- | --- |
-| Windows PC | Choose the setup EXE for your processor. Use the portable ZIP to keep workspace data in the extracted folder. |
-| Android phone | Choose the ARM64 APK for Android 7.0 or newer. |
-
-Get both packages from the [same stable release](https://github.com/AshishBytes/MeldHop/releases/latest). [Check the downloads](#installation) before opening them.
-
-## Why MeldHop
-
-Get a phone recording onto your PC without uploading it first. Drop a folder into the Windows composer to send it back. The same conversation keeps the original link, your notes and the transfer receipts. You can still read local history when your other device goes offline.
-
-## Features
-
-| Where | What you can do |
-| --- | --- |
-| Workspace | Share from the Android Share menu, search your timeline, review clipboard text and track delivery. |
-| Files | Browse folders you grant access to, set up folder sync and hand off a download link. |
-| Devices | Pair a phone and PC, check reachability, approve remote sessions and choose what each PC can see. |
-| Settings | Follow the system appearance or choose a light or dark theme, set an accent and save up to five themes locally. |
+| **Workspace** | Share from the Android Share menu (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`), drop files on Windows, search history, queue messages offline, review clipboard items, and track confirmed `Delivered` receipts. |
+| **Files** | Browse only the folders you explicitly grant access to (Android SAF / Windows picker), set up folder sync pairs that preserve conflicting copies, and hand off resumable HTTPS download links. |
+| **Devices** | Pair via QR code, inspect reachability & transport, tune per-device permissions (browse, write, media, remote, notifications/status), approve interactive remote sessions, and revoke access anytime. |
+| **Settings** | Follow System, Light, or Dark mode, pick from six accents or a custom hex color, and save up to five local themes across both apps (bundled Geist, Space Grotesk, and Space Mono fonts). |
 
 ## Screenshots
 
@@ -59,107 +61,104 @@ Get a phone recording onto your PC without uploading it first. Drop a folder int
 
 </details>
 
+## Usage
+
+### Quick start
+
+1. Connect your PC and phone to the **same Wi-Fi network** (or connect the PC to the phone's **hotspot** — mobile data can stay off).
+2. On Windows, open **Devices → Add device** and display the pairing QR code.
+3. On Android, open **Devices**, scan the QR code, verify device names, and approve on both devices.
+4. Share any photo or file from Android (**Share → MeldHop**) or drop a file into the Windows composer and press **Send**. Wait for **Delivered** — that means the receiver verified the SHA-256 digest and stored the file.
+
+To browse phone folders from Windows, grant a folder first under **Files** on Android.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    A["Android App\n(Kotlin · SAF · Keystore)"] <-->|JNI| B["meldhop-android\n(Rust cdylib)"]
+    B <-->|QUIC / mTLS 1.3\nUDP 46272 · SHA-256| C["meldhop-desktop\n(Rust · egui · wgpu)"]
+    C <--> D["Local SQLite\n+ Credential Manager"]
+    E["meldhop CLI\n(M1 Harness)"] -.->|nexrelay/file/1\nUDP 46271| B
+```
+
+- **`crates/protocol`** — wire constants, ALPN versioning, `Share` & `ControlCommand` validation, `sanitize_local_filename`, `private_clip`.
+- **`crates/transfer`** — Quinn/rustls mTLS sessions, pairing, certificate pinning, mDNS discovery (`UDP 5353`), bounded streaming I/O, and ticket-backed resumable recovery (`resume_v1`).
+- **`apps/desktop`** — native Windows GUI (`egui`/`eframe` + `wgpu`), portable `./data` mode, Win32 tray, `roots.rs` containment, `backup.rs` SHA-256 folder sync, and WinHTTP resumable downloads.
+- **`apps/android`** — Kotlin UI, `RelayEngine`, `InboxStore` SQLite, `DeviceVault` (Android Keystore AES-GCM), `SafVault`, and the Rust JNI bridge.
+- **`apps/cli`** — standalone M1 receiver/sender harness (`receive`, `receive-qr`, `send`).
+
+See [docs/architecture.md](docs/architecture.md) and [docs/protocol.md](docs/protocol.md) for wire and compatibility details (intentional legacy `dev.nexrelay.sender` / `nexrelay/*` identifiers keep upgrades and history intact).
+
 ## Installation
 
-Use the [stable download list](https://ashishbytes.github.io/MeldHop/#downloads). Choose **x64** for most Intel and AMD PCs or **ARM64** for Windows on Arm. Download the matching **SHA256SUMS.txt** with your package.
+Grab both apps from the [latest stable release](https://ashishbytes.github.io/MeldHop/#downloads) and check **SHA256SUMS.txt** before installing.
+
+| Device | Package |
+| --- | --- |
+| Windows (Intel/AMD) | `meldhop-windows-x64-<tag>-setup.exe` or portable `.zip` |
+| Windows on Arm | `meldhop-windows-arm64-<tag>-setup.exe` or portable `.zip` |
+| Android 7.0+ (ARM64) | `meldhop-android-arm64-<tag>.apk` |
 
 <details>
-<summary>Windows installation</summary>
+<summary>Windows installation & portable mode</summary>
 
-Check **Settings → System → About → System type** if you're unsure of your processor. Verify the setup EXE before opening it. Windows builds are unsigned and SmartScreen may warn. Stop if the file or its origin cannot be verified.
+Check **Settings → System → About → System type** if unsure of your processor. Windows builds are currently unsigned, so SmartScreen may warn; verify the hash and build provenance first.
 
-The installer adds a Start menu shortcut for your Windows account. Settings, history and received files live under `%LOCALAPPDATA%\MeldHop`. Install updates over the existing copy.
+- **Installer:** installs per-user with no admin prompt. Data lives under `%LOCALAPPDATA%\MeldHop` (auto-migrating legacy `NexRelay` data).
+- **Portable mode:** extract the full ZIP into a writable folder, keep `portable.txt` next to `meldhop-desktop.exe`, and launch it. Workspace history stays in `./data`; device keys stay in Credential Manager.
 
 </details>
 
 <details>
-<summary>Windows portable mode</summary>
+<summary>Android installation & release channels</summary>
 
-Extract the whole ZIP into a writable folder. Leave `portable.txt` next to `meldhop-desktop.exe` and launch that executable. The workspace stays under `data` in the extracted folder. Back up that folder before updating. Device keys remain tied to your Windows account in Credential Manager.
+Verify the APK checksum, then open it in your file manager. Production releases since v0.2.0 share the same Android signer and package ID (`dev.nexrelay.sender`) so upgrades keep pairing and history intact.
 
-</details>
-
-<details>
-<summary>Android installation</summary>
-
-Verify the APK, then open it in your file manager. If required, allow installation from that source for this install, then turn the permission off again. Production builds since v0.2.0 use the same release certificate and Android package ID as NexRelay. If Android reports a signer conflict, check the certificate before taking any further action. Uninstalling can erase your workspace.
+[Latest stable](https://github.com/AshishBytes/MeldHop/releases/latest) is recommended for daily use; [release history](https://github.com/AshishBytes/MeldHop/releases) includes prereleases. Developer preview packages use a separate test signer. See [CHANGELOG.md](CHANGELOG.md) before switching channels.
 
 </details>
 
 <details>
-<summary>Check a download with SHA-256</summary>
-
-In PowerShell, choose your downloaded file and compare its full hash with the line for that filename in the same release.
+<summary>Verify SHA-256 checksums & GitHub build provenance</summary>
 
 ```powershell
 $file = Read-Host 'Downloaded file path'
 Get-FileHash -Algorithm SHA256 -LiteralPath $file
 Get-Content .\SHA256SUMS.txt
-```
-
-</details>
-
-<details>
-<summary>Verify build provenance</summary>
-
-With a recent GitHub CLI, verify the attestation for the exact file. Check the reported repository, source tag and release workflow. See [code signing](docs/code-signing.md) for the Android signer fingerprint and Windows guidance.
-
-```powershell
-$file = Read-Host 'Downloaded file path'
 gh attestation verify "$file" -R AshishBytes/MeldHop
 ```
 
+See [docs/code-signing.md](docs/code-signing.md) for the Android signing certificate fingerprint and recovery policy.
+
 </details>
 
-## Usage
+## Privacy & security
 
-### Quick start
+- **Offline-first:** no accounts, analytics, relay servers, or DNS lookups for device-to-device sharing.
+- **Strong transport & identity:** mutually authenticated TLS 1.3 over QUIC (`rustls` + `ring`), 256-bit constant-time pairing secrets, and pinned peer certificates in OS key storage.
+- **Strict containment:** remote fields never pick local paths; writes use no-clobber semantics; Android folder browsing requires explicit SAF grants.
+- **Consent by default:** auto clipboard sync is off by default; remote sessions require host approval; power actions require separate confirmation.
 
-1. Connect the PC and phone to the same Wi-Fi network or connect the PC to the phone's hotspot.
-2. On Windows, open **Devices → Add device**. Confirm the local IPv4 address and show the pairing QR code.
-3. On Android, open **Devices** and scan the code. Check the device names and approve the pairing on both devices.
-4. Choose a photo on your phone, tap **Share → MeldHop**, review the destination and tap **Send**. **Delivered** means the receiver confirmed storage.
-
-To send in the other direction, drop a file into the Windows workspace or type a note. To browse your phone from Windows, first grant access to a folder under **Files** on Android.
-
-## Release channels
-
-[Latest stable](https://github.com/AshishBytes/MeldHop/releases/latest) is the default for everyday use. [Release history](https://github.com/AshishBytes/MeldHop/releases) also includes prereleases. Check the [changelog](CHANGELOG.md) before switching channels. Android can prevent a return to a lower version code. Developer preview packages use a different signer and should stay on disposable test devices.
-
-## Privacy and security
-
-Local sharing needs no account, internet connection or cloud relay. Paired devices use mutually authenticated TLS 1.3 over QUIC. MeldHop verifies file contents with SHA-256. Protect pairing codes like passwords. Review per-device access in **Devices**, revoke unused folder grants and forget devices you no longer own.
-
-External downloads contact the selected server. Report vulnerabilities privately using the [security policy](SECURITY.md).
+External download handoffs contact the selected HTTPS origin directly. Report vulnerabilities privately via [SECURITY.md](SECURITY.md).
 
 ## Known limitations
 
-- Guest Wi-Fi and some hotspots isolate clients. Both devices must be able to reach each other.
-- Legacy file frames allow up to 1 GiB. Both peers need `resume_v1` for recoverable transfers up to 64 GiB.
-- Android restricts background clipboard access. Remote controls and phone features depend on device permissions. SMS dispatch is unavailable.
-- Scheduled folder sync needs the desktop app running. Android providers can save an updated file as a sibling. Back up important folders first.
+- Guest Wi-Fi and some hotspots enforce client isolation — try connecting directly to the phone's hotspot if devices cannot reach each other.
+- Legacy single-file frames allow up to `1 GiB`. Resumable `resume_v1` streams support up to `64 GiB`.
+- Android restricts background clipboard reads; remote control and phone integration respect OS permissions (SMS sending is unavailable).
+- Scheduled folder sync runs while the desktop app is open.
 
 ## Troubleshooting
 
-**Paired but offline?** Check that both devices are still on the same local network. Guest Wi-Fi may block connections between devices. Try connecting the PC directly to the phone’s hotspot.
+**Paired but offline?** Confirm both devices are on the same private network and allow UDP `46272` (trusted sharing) and `5353` (mDNS). If multicast is blocked, enter the manual IPv4 address under **Devices → Connection details**. See [docs/hotspot-test.md](docs/hotspot-test.md) and [docs/trusted-sharing.md](docs/trusted-sharing.md).
 
-**Can’t see a phone folder?** Open **Files** on Android and grant access to that folder again. Pairing alone does not share the phone’s storage.
-
-<details>
-<summary>Network ports and interrupted downloads</summary>
-
-Check the selected network and the firewall's private-network rules. Discovery uses UDP 5353 and trusted sharing uses UDP 46272. Pairing also uses a temporary UDP port. If multicast is blocked, try a manual IPv4 address in connection details. See the [hotspot test](docs/hotspot-test.md) and [paired sharing guide](docs/trusted-sharing.md).
-
-If a partial download cannot resume, the server may have changed the file or ignored the Range request. Restart with a new copy.
-
-</details>
+**Can't see a phone folder?** Grant access again under **Files** on Android — pairing alone does not expose phone storage.
 
 ## Building from source
 
 <details>
-<summary>Windows development</summary>
-
-Install stable Rust, Visual Studio Build Tools with C++ and the Windows SDK. In PowerShell at the repository root, run
+<summary>Windows & Rust workspace</summary>
 
 ```powershell
 rustup component add rustfmt clippy
@@ -170,14 +169,14 @@ cargo test --workspace --locked
 cargo build --locked --release -p meldhop -p meldhop-desktop
 ```
 
-The CLI and desktop executable appear under `target/release`. See the [roadmap](docs/roadmap.md) for Windows GNU toolchain notes.
+See [docs/roadmap.md](docs/roadmap.md) for Windows GNU / LLVM-MinGW toolchain notes.
 
 </details>
 
 <details>
-<summary>Android development</summary>
+<summary>Android (ARM64 JNI + APK)</summary>
 
-Use JDK 17, Gradle 8.7, Android SDK 35, Build Tools 35.0.0 and the Android NDK. Set `ANDROID_HOME` to your SDK. Use a clean shell without Windows linker overrides.
+Use JDK 17, Gradle 8.7, Android SDK 35, Build Tools 35.0.0, and the Android NDK in a clean shell without Windows linker overrides:
 
 ```powershell
 rustup target add aarch64-linux-android
@@ -185,49 +184,35 @@ rustup target add aarch64-linux-android
 gradle -p apps/android :app:assembleDebug
 ```
 
-The APK is under `apps/android/app/build/outputs/apk/debug`. Keep debug builds separate from your production installation.
-
 </details>
 
 <details>
-<summary>CLI usage</summary>
-
-For a local transfer test, start the receiver in one terminal and run the sender in a second terminal in the same checkout. Use fresh output filenames and keep the invitation private.
+<summary>CLI loopback test</summary>
 
 ```powershell
+# Terminal 1
 cargo run --locked -p meldhop -- receive 127.0.0.1:46271 received.txt local.invite
-```
-
-```powershell
+# Terminal 2
 cargo run --locked -p meldhop -- send local.invite README.md
 Get-FileHash README.md,received.txt
 ```
 
 </details>
 
-## Architecture
+## Contributing & ecosystem
 
-The Windows desktop app uses Rust, egui and wgpu. The Android app uses Kotlin and calls the shared Rust transfer engine through JNI.
+Contributions, bug reports, and ideas are welcome! Start with [CONTRIBUTING.md](CONTRIBUTING.md), our [Code of Conduct](CODE_OF_CONDUCT.md), and issues labeled [`good first issue`](https://github.com/AshishBytes/MeldHop/labels/good%20first%20issue) or [`help wanted`](https://github.com/AshishBytes/MeldHop/labels/help%20wanted).
 
-<details>
-<summary>Technical details</summary>
+Part of the [Meld ecosystem](https://github.com/AshishBytes/Meld) alongside [MeldCut](https://github.com/AshishBytes/MeldCut).
 
-`crates/protocol` defines the wire format and validation. `crates/transfer` implements authenticated sessions, streaming and receipts. Platform adapters handle local storage, permissions and presentation. Read the [architecture](docs/architecture.md) and [protocol](docs/protocol.md) for compatibility details.
+Thanks to the Quinn, rustls, and egui communities, the designers of Geist, Space Grotesk, and Space Mono, and [ytm-rs](https://github.com/grapedjuice/ytm-rs) for architectural and presentation inspiration.
 
-</details>
+---
 
-## Meld ecosystem
+<div align="center">
 
-[Meld](https://github.com/AshishBytes/Meld) lists MeldHop and [MeldCut](https://github.com/AshishBytes/MeldCut). To edit a transferred recording, open its saved folder on Windows and select the file in MeldCut.
+If MeldHop is useful to you, consider **starring the repo** so others can discover it.
 
-## Contributing
+Licensed under the [MIT License](LICENSE) · Maintained by [Ashish Singh](https://github.com/AshishBytes)
 
-Read the [contributor guide](CONTRIBUTING.md) and [code of conduct](CODE_OF_CONDUCT.md). Share ideas in [Discussions](https://github.com/AshishBytes/MeldHop/discussions) or follow the [roadmap](docs/roadmap.md).
-
-## Contributors and acknowledgements
-
-Maintained by Ashish Singh and [contributors](https://github.com/AshishBytes/MeldHop/graphs/contributors). Thanks to the Quinn, rustls and egui communities, the designers of Geist, Space Grotesk and Space Mono, and [ytm-rs](https://github.com/grapedjuice/ytm-rs) for repository presentation ideas.
-
-## License
-
-MeldHop is available under the [MIT license](LICENSE).
+</div>
