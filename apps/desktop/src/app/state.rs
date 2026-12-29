@@ -314,7 +314,26 @@ pub struct MeldHopApp {
     pub(super) dl_filename_input: String,
     pub(super) active_downloads: HashMap<i64, Arc<AtomicBool>>,
 
+    // In-app updater (manual checks only)
+    pub(super) update_state: UpdateState,
+
     pub(super) error_banner: String,
+}
+
+#[derive(Clone)]
+pub enum UpdateState {
+    Idle,
+    Checking,
+    UpToDate,
+    Available(crate::updater::UpdateInfo),
+    Downloading {
+        info: crate::updater::UpdateInfo,
+        transferred: u64,
+        total: u64,
+        cancel: Arc<AtomicBool>,
+    },
+    Ready(crate::updater::VerifiedUpdate),
+    Error(String),
 }
 
 /// Keep the window usable when Windows denies access to Credential Manager.
@@ -669,6 +688,7 @@ impl MeldHopApp {
             dl_url_input: String::new(),
             dl_filename_input: String::new(),
             active_downloads: HashMap::new(),
+            update_state: UpdateState::Idle,
             error_banner: String::new(),
         })
     }
@@ -1265,6 +1285,32 @@ impl MeldHopApp {
                     } else {
                         self.device_response = preview;
                     }
+                }
+                AppEvent::UpdateCheckResult(result) => {
+                    self.update_state = match result {
+                        Ok(Some(info)) => UpdateState::Available(info),
+                        Ok(None) => UpdateState::UpToDate,
+                        Err(err) => UpdateState::Error(err),
+                    };
+                }
+                AppEvent::UpdateProgress { transferred, total } => {
+                    if let UpdateState::Downloading {
+                        transferred: done,
+                        total: expected,
+                        ..
+                    } = &mut self.update_state
+                    {
+                        *done = transferred;
+                        if total > 0 {
+                            *expected = total;
+                        }
+                    }
+                }
+                AppEvent::UpdateDownloadFinished(result) => {
+                    self.update_state = match result {
+                        Ok(verified) => UpdateState::Ready(verified),
+                        Err(err) => UpdateState::Error(err),
+                    };
                 }
                 AppEvent::Error(err) => {
                     self.stop_pairing();

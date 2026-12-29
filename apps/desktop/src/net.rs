@@ -185,6 +185,12 @@ pub enum AppEvent {
         ok: bool,
         preview: String,
     },
+    UpdateCheckResult(Result<Option<crate::updater::UpdateInfo>, String>),
+    UpdateProgress {
+        transferred: u64,
+        total: u64,
+    },
+    UpdateDownloadFinished(Result<crate::updater::VerifiedUpdate, String>),
     Error(String),
     ShareError(String),
 }

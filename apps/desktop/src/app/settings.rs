@@ -1,6 +1,243 @@
 use super::*;
 
 impl MeldHopApp {
+    fn start_update_check(&mut self, ctx: &egui::Context) {
+        if matches!(
+            self.update_state,
+            state::UpdateState::Checking | state::UpdateState::Downloading { .. }
+        ) {
+            return;
+        }
+        self.update_state = state::UpdateState::Checking;
+        let events = self.events(ctx);
+        std::thread::spawn(move || {
+            let result = crate::updater::check_for_updates().map_err(|e| e.to_string());
+            events.send(AppEvent::UpdateCheckResult(result));
+        });
+    }
+
+    fn start_update_download(&mut self, ctx: &egui::Context, info: crate::updater::UpdateInfo) {
+        if matches!(self.update_state, state::UpdateState::Downloading { .. }) {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let initial_total = info.asset_size.unwrap_or(0);
+        self.update_state = state::UpdateState::Downloading {
+            info: info.clone(),
+            transferred: 0,
+            total: initial_total,
+            cancel: cancel.clone(),
+        };
+        let events = self.events(ctx);
+        let root = self.root.clone();
+        std::thread::spawn(move || {
+            let mut last_sent = Instant::now() - Duration::from_secs(1);
+            let result =
+                crate::updater::download_and_verify(&info, &root, &cancel, &mut |done, total| {
+                    if done == total || last_sent.elapsed() >= Duration::from_millis(120) {
+                        last_sent = Instant::now();
+                        events.send(AppEvent::UpdateProgress {
+                            transferred: done,
+                            total,
+                        });
+                    }
+                })
+                .map_err(|e| e.to_string());
+            events.send(AppEvent::UpdateDownloadFinished(result));
+        });
+    }
+
+    fn updates_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let p = self.palette;
+        let portable = crate::updater::is_portable_install();
+        components::section_heading(
+            ui,
+            &p,
+            "Updates",
+            Some(
+                "Manual GitHub Releases check. MeldHop never connects to the internet automatically.",
+            ),
+        );
+        ui.add_space(SM);
+        ui.label(
+            RichText::new(format!(
+                "Current version: v{}  ·  {}",
+                env!("CARGO_PKG_VERSION"),
+                if portable { "Portable" } else { "Installer" }
+            ))
+            .role(Type::BodySm)
+            .color(p.on_surface_variant),
+        );
+        ui.add_space(SM);
+
+        let snapshot = self.update_state.clone();
+        match snapshot {
+            state::UpdateState::Idle => {
+                if components::primary_button(ui, &p, true, "Check for updates").clicked() {
+                    self.start_update_check(ctx);
+                }
+            }
+            state::UpdateState::Checking => {
+                ui.horizontal_wrapped(|ui| {
+                    let _ = components::primary_button(ui, &p, false, "Checking…");
+                    ui.label(
+                        RichText::new("Contacting GitHub Releases…")
+                            .role(Type::BodySm)
+                            .color(p.on_surface_variant),
+                    );
+                });
+            }
+            state::UpdateState::UpToDate => {
+                ui.label(
+                    RichText::new(format!(
+                        "You are up to date (v{}).",
+                        env!("CARGO_PKG_VERSION")
+                    ))
+                    .role(Type::BodySm)
+                    .color(p.on_surface),
+                );
+                ui.add_space(XS);
+                if components::secondary_button(ui, &p, "Check again").clicked() {
+                    self.start_update_check(ctx);
+                }
+            }
+            state::UpdateState::Available(info) => {
+                let size_text = info
+                    .asset_size
+                    .map(|s| format!(" · {}", format_bytes(s)))
+                    .unwrap_or_default();
+                ui.label(
+                    RichText::new(format!("Update available: v{}{size_text}", info.version))
+                        .role(Type::TitleSm)
+                        .color(p.primary),
+                );
+                ui.label(
+                    RichText::new(format!("Package: {}", info.asset_name))
+                        .role(Type::BodySm)
+                        .color(p.on_surface_variant),
+                );
+                if !info.release_notes.is_empty() {
+                    ui.add_space(XS);
+                    ui.collapsing("Release notes", |ui| {
+                        ui.label(
+                            RichText::new(&info.release_notes)
+                                .role(Type::BodySm)
+                                .color(p.on_surface_variant),
+                        );
+                    });
+                }
+                ui.add_space(SM);
+                ui.horizontal_wrapped(|ui| {
+                    if components::primary_button(ui, &p, true, "Download update").clicked() {
+                        self.start_update_download(ctx, info.clone());
+                    }
+                    if components::secondary_button(ui, &p, "Open on GitHub").clicked()
+                        && let Err(e) = storage::open_validated_url(&info.html_url)
+                    {
+                        self.error_banner = e.to_string();
+                    }
+                    if components::secondary_button(ui, &p, "Check again").clicked() {
+                        self.start_update_check(ctx);
+                    }
+                });
+            }
+            state::UpdateState::Downloading {
+                info,
+                transferred,
+                total,
+                cancel,
+            } => {
+                let frac = if total > 0 {
+                    (transferred as f32 / total as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                ui.label(
+                    RichText::new(format!(
+                        "Downloading v{} ({})",
+                        info.version, info.asset_name
+                    ))
+                    .role(Type::BodySm)
+                    .color(p.on_surface),
+                );
+                ui.add(egui::ProgressBar::new(frac).animate(total == 0));
+                let progress_label = if total > 0 {
+                    format!("{} / {}", format_bytes(transferred), format_bytes(total))
+                } else {
+                    format_bytes(transferred)
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(progress_label)
+                            .role(Type::BodySm)
+                            .color(p.on_surface_variant),
+                    );
+                    if components::danger_button(ui, &p, "Cancel").clicked() {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                });
+            }
+            state::UpdateState::Ready(verified) => {
+                let prefix = &verified.sha256_hex[..16.min(verified.sha256_hex.len())];
+                ui.label(
+                    RichText::new(format!(
+                        "v{} downloaded and verified ({}).",
+                        verified.version,
+                        format_bytes(verified.bytes)
+                    ))
+                    .role(Type::TitleSm)
+                    .color(p.on_surface),
+                );
+                ui.label(
+                    RichText::new(format!(
+                        "SHA-256 verified: {prefix}…  ·  {}",
+                        verified.asset_name
+                    ))
+                    .role(Type::BodySm)
+                    .color(p.on_surface_variant),
+                );
+                let note = if verified.portable {
+                    "Portable mode: extract the archive over your app folder after closing MeldHop. Your ./data folder is untouched."
+                } else {
+                    "Windows installers are currently unsigned, so SmartScreen may warn on first launch. Close MeldHop if the installer prompts you."
+                };
+                ui.label(
+                    RichText::new(note)
+                        .role(Type::BodySm)
+                        .color(p.on_surface_variant),
+                );
+                ui.add_space(SM);
+                ui.horizontal_wrapped(|ui| {
+                    let action_label = if verified.portable {
+                        "Open update ZIP"
+                    } else {
+                        "Install update"
+                    };
+                    if components::primary_button(ui, &p, true, action_label).clicked() {
+                        let res = if verified.portable {
+                            crate::updater::reveal_portable_zip(&verified)
+                        } else {
+                            crate::updater::launch_installer(&verified)
+                        };
+                        if let Err(e) = res {
+                            self.update_state = state::UpdateState::Error(e.to_string());
+                        }
+                    }
+                    if components::secondary_button(ui, &p, "Check again").clicked() {
+                        self.start_update_check(ctx);
+                    }
+                });
+            }
+            state::UpdateState::Error(err) => {
+                ui.label(RichText::new(err).role(Type::BodySm).color(p.error));
+                ui.add_space(XS);
+                if components::primary_button(ui, &p, true, "Retry check").clicked() {
+                    self.start_update_check(ctx);
+                }
+            }
+        }
+    }
+
     fn appearance_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let p = self.palette;
         let before = self.appearance.clone();
@@ -325,6 +562,14 @@ impl MeldHopApp {
                                     .role(Type::BodySm)
                                     .color(p.on_surface_variant),
                             );
+                        });
+
+                        ui.add_space(MD);
+
+                        // In-app updates (manual opt-in only)
+                        components::surface_card(&p).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            self.updates_section(ui, ctx);
                         });
 
                         ui.add_space(MD);

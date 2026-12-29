@@ -1,15 +1,19 @@
 package dev.nexrelay.sender
 
 import android.app.Activity
+import android.content.Intent
+import android.net.Uri
 import android.view.Gravity
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 
 class SettingsScreen(
     private val activity: Activity,
-    private val onThemeSelected: (Appearance) -> Unit
+    private val onThemeSelected: (Appearance) -> Unit,
+    private val updater: AppUpdater? = null
 ) {
     private fun edit(theme: ColorScheme, title: String, initial: String, apply: (String) -> Appearance) {
         val input = UiKit.inputField(activity, theme, title, initial) {}.apply {
@@ -163,6 +167,161 @@ class SettingsScreen(
                 })
             }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                 .apply { bottomMargin = d(Dimen.md) })
+        }
+
+        // Updates card (manual opt-in only)
+        if (updater != null) {
+            container.addView(UiKit.surfaceCard(activity, theme) {
+                addView(UiKit.sectionHeader(
+                    activity, theme,
+                    "Updates",
+                    "Manual GitHub Releases check. MeldHop never connects to the internet automatically."
+                ))
+                addView(TextView(activity).apply {
+                    text = "Current version: v${updater.currentVersionName}"
+                    role(Type.BodySm)
+                    setTextColor(theme.onSurfaceVariant)
+                    setPadding(0, 0, 0, d(Dimen.sm))
+                })
+                if (updater.isDebugBuild) {
+                    addView(TextView(activity).apply {
+                        text = "Debug build installed: release APKs use the production key and require uninstalling this debug build first."
+                        role(Type.BodySm)
+                        setTextColor(theme.error)
+                        setPadding(0, 0, 0, d(Dimen.sm))
+                    })
+                }
+                when (val s = updater.state) {
+                    is AppUpdater.State.Idle -> {
+                        addView(UiKit.primaryButton(activity, theme, "Check for updates") {
+                            updater.checkForUpdates()
+                        })
+                    }
+                    is AppUpdater.State.Checking -> {
+                        addView(UiKit.primaryButton(activity, theme, "Checking…", enabled = false) {})
+                    }
+                    is AppUpdater.State.UpToDate -> {
+                        addView(TextView(activity).apply {
+                            text = "You are up to date (v${updater.currentVersionName})."
+                            role(Type.BodyMd)
+                            setTextColor(theme.onSurface)
+                            setPadding(0, 0, 0, d(Dimen.sm))
+                        })
+                        addView(UiKit.secondaryButton(activity, theme, "Check again") {
+                            updater.checkForUpdates()
+                        })
+                    }
+                    is AppUpdater.State.Available -> {
+                        val sizePart = if (s.info.assetSize > 0L) {
+                            " · %.1f MB".format(s.info.assetSize / (1024.0 * 1024.0))
+                        } else {
+                            ""
+                        }
+                        addView(TextView(activity).apply {
+                            text = "Update available: v${s.info.version}$sizePart"
+                            role(Type.TitleSm)
+                            setTextColor(theme.primary)
+                            setPadding(0, 0, 0, d(Dimen.xs))
+                        })
+                        if (s.info.releaseNotes.isNotBlank()) {
+                            addView(TextView(activity).apply {
+                                text = s.info.releaseNotes.take(400)
+                                role(Type.BodySm)
+                                setTextColor(theme.onSurfaceVariant)
+                                setPadding(0, 0, 0, d(Dimen.sm))
+                            })
+                        }
+                        val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                        row.addView(UiKit.primaryButton(activity, theme, "Download update") {
+                            updater.downloadUpdate(s.info)
+                        }, LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { marginEnd = d(Dimen.sm) })
+                        row.addView(UiKit.secondaryButton(activity, theme, "GitHub") {
+                            runCatching {
+                                activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(s.info.htmlUrl)))
+                            }
+                        })
+                        addView(row)
+                    }
+                    is AppUpdater.State.Downloading -> {
+                        val pct = if (s.total > 0L) ((s.transferred * 100L) / s.total).toInt().coerceIn(0, 100) else 0
+                        addView(TextView(activity).apply {
+                            text = "Downloading v${s.info.version}…"
+                            role(Type.BodyMd)
+                            setTextColor(theme.onSurface)
+                            setPadding(0, 0, 0, d(Dimen.xs))
+                        })
+                        addView(ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
+                            max = 100
+                            isIndeterminate = s.total <= 0L
+                            progress = pct
+                        }, LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = d(Dimen.xs) })
+                        val progressText = if (s.total > 0L) {
+                            "%.1f / %.1f MB".format(s.transferred / (1024.0 * 1024.0), s.total / (1024.0 * 1024.0))
+                        } else {
+                            "%.1f MB".format(s.transferred / (1024.0 * 1024.0))
+                        }
+                        addView(TextView(activity).apply {
+                            text = progressText
+                            role(Type.BodySm)
+                            setTextColor(theme.onSurfaceVariant)
+                            setPadding(0, 0, 0, d(Dimen.sm))
+                        })
+                        addView(UiKit.dangerButton(activity, theme, "Cancel") {
+                            s.cancel.set(true)
+                        })
+                    }
+                    is AppUpdater.State.Ready -> {
+                        val prefix = s.sha256Hex.take(16)
+                        addView(TextView(activity).apply {
+                            text = "v${s.info.version} verified (SHA-256 + release signer)."
+                            role(Type.TitleSm)
+                            setTextColor(theme.onSurface)
+                            setPadding(0, 0, 0, d(Dimen.xs))
+                        })
+                        addView(TextView(activity).apply {
+                            text = "SHA-256: $prefix…"
+                            role(Type.MonoSm)
+                            setTextColor(theme.onSurfaceVariant)
+                            setPadding(0, 0, 0, d(Dimen.xs))
+                        })
+                        if (!s.note.isNullOrBlank()) {
+                            addView(TextView(activity).apply {
+                                text = s.note
+                                role(Type.BodySm)
+                                setTextColor(theme.onSurfaceVariant)
+                                setPadding(0, 0, 0, d(Dimen.sm))
+                            })
+                        }
+                        val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                        row.addView(UiKit.primaryButton(activity, theme, "Install update") {
+                            updater.installUpdate(activity)
+                        }, LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { marginEnd = d(Dimen.sm) })
+                        row.addView(UiKit.secondaryButton(activity, theme, "Check again") {
+                            updater.checkForUpdates()
+                        })
+                        addView(row)
+                    }
+                    is AppUpdater.State.Error -> {
+                        addView(TextView(activity).apply {
+                            text = s.message
+                            role(Type.BodySm)
+                            setTextColor(theme.error)
+                            setPadding(0, 0, 0, d(Dimen.sm))
+                        })
+                        addView(UiKit.primaryButton(activity, theme, "Retry check") {
+                            updater.checkForUpdates()
+                        })
+                    }
+                }
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = d(Dimen.md) })
         }
 
         // About card
