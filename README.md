@@ -142,6 +142,8 @@ See [docs/code-signing.md](docs/code-signing.md) for the Android signing certifi
 - **Strict containment:** remote fields never pick local paths; writes use no-clobber semantics; Android folder browsing requires explicit SAF grants.
 - **Consent by default:** auto clipboard sync is off by default; remote sessions require host approval; power actions require separate confirmation.
 
+**Update checks are manual.** On Android and Windows, MeldHop contacts GitHub for release information only when you ask it to check for updates in **Settings**. There are no automatic startup or background checks. Local sharing works without internet access.
+
 External download handoffs contact the selected HTTPS origin directly. Report vulnerabilities privately via [SECURITY.md](SECURITY.md).
 
 ## Known limitations

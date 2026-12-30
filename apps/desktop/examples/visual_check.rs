@@ -26,6 +26,9 @@ mod storage;
 #[cfg(windows)]
 #[path = "../src/system.rs"]
 mod system;
+#[cfg(windows)]
+#[path = "../src/updater.rs"]
+mod updater;
 
 #[cfg(windows)]
 mod fixture {

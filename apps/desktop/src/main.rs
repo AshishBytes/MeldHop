@@ -16,6 +16,8 @@ mod roots;
 mod storage;
 #[cfg(windows)]
 mod system;
+#[cfg(windows)]
+mod updater;
 
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {

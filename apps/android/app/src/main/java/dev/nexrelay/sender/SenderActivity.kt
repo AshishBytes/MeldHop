@@ -126,6 +126,7 @@ class SenderActivity : Activity() {
     private lateinit var remoteScreen: RemoteScreen
     private lateinit var devicesScreen: DevicesScreen
     private lateinit var settingsScreen: SettingsScreen
+    private lateinit var appUpdater: AppUpdater
 
     // Shared UI state
     private var pendingShareUris: List<Uri> = emptyList()
@@ -253,6 +254,7 @@ class SenderActivity : Activity() {
     }
 
     override fun onDestroy() {
+        appUpdater.onStateChanged = null
         if (engine.remoteHostUiBridge === remoteHost) engine.remoteHostUiBridge = null
         engine.removeObserver(observer)
         super.onDestroy()
@@ -432,13 +434,23 @@ class SenderActivity : Activity() {
             )
         )
 
+        appUpdater = AppUpdater(applicationContext).apply {
+            onStateChanged = {
+                if (settingsOpen) {
+                    forceRebuild = true
+                    render()
+                }
+            }
+        }
+
         settingsScreen = SettingsScreen(
             activity = this,
             onThemeSelected = { next ->
                 appearance = next
                 appearance.save(this)
                 refreshAppearance()
-            }
+            },
+            updater = appUpdater
         )
     }
 
@@ -939,6 +951,9 @@ class SenderActivity : Activity() {
             return
         }
 
+        val stayingOnSettings = settingsOpen && renderedScreenKey == key && renderedTheme === theme
+        val savedScrollY = if (stayingOnSettings) contentScroll.scrollY else 0
+
         forceRebuild = false
         renderedTheme = theme
         renderedScreenKey = key
@@ -947,7 +962,7 @@ class SenderActivity : Activity() {
             settingsOpen -> {
                 scrollToLatestBtn.visibility = View.GONE
                 settingsScreen.render(contentContainer, theme, appearance)
-                contentScroll.post { contentScroll.scrollTo(0, 0) }
+                contentScroll.post { contentScroll.scrollTo(0, savedScrollY) }
             }
             tab == AppTab.WORKSPACE -> {
                 workspaceScreen.render(contentContainer, theme, inboxSearch, inboxCategory, searchExpanded, filtersExpanded)
