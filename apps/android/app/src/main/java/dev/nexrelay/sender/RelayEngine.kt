@@ -279,11 +279,12 @@ class RelayEngine(private val context: Context) {
     @Synchronized
     fun reloadPeer() {
         try {
-            peerJson = vault.read("peer")
-            val key = peerJson?.let { deviceId(it) }.orEmpty()
+            val selected = vault.read("peer")
+            val key = selected?.let { deviceId(it) }.orEmpty()
+            val fingerprint = selected?.let { RelayBridge.peerFingerprint(it) }.orEmpty()
             if (key.isNotEmpty()) {
                 val peers = savedPeers()
-                peers.put(key, peerJson)
+                peers.put(key, selected)
                 vault.save("peers", peers.toString())
                 if (vault.read("original") == null) {
                     vault.save("original", key)
@@ -292,37 +293,41 @@ class RelayEngine(private val context: Context) {
                 }
             }
             if (scopeId != key) {
+                // Do not expose a new peer with the previous peer's database.
+                peerJson = null
                 RelayNotificationService.captureEnabled = false
                 RelayNotificationService.clearAll()
                 incomingRemoteSessionId = null
                 outgoingRemoteSessionId = null
-                scopeId = key
                 val suffix = if (key.isEmpty() || vault.read("original") == key) "" else "-$key"
-                store = InboxStore(context, suffix)
-                saf = SafVault(context, key)
-                RelayNotificationService.blockedPackages = getBlockedNotifPackages().split(',')
+                val nextStore = InboxStore(context, suffix)
+                val nextSaf = SafVault(context, key)
+                val blocked = nextStore.getPref("notif_blocked_pkgs").orEmpty().split(',')
                     .map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-                RelayNotificationService.captureEnabled = key.isNotEmpty() && isPermEnabled("perm_notifications", false)
+                val capture = key.isNotEmpty() && nextStore.getPref("perm_notifications") == "true"
+                store = nextStore
+                saf = nextSaf
+                RelayNotificationService.blockedPackages = blocked
+                RelayNotificationService.captureEnabled = capture
                 lastSeenMs = 0L
                 reachableRttMs = null
                 peerFeatures = null
                 lastSharedClipText = null
                 retryFileUris.clear()
                 retryDownloadPayloads.clear()
+                scopeId = key
             }
             reachableIp = vault.read("ip-$key")
-            if (peerJson != null) {
-                val obj = JSONObject(peerJson!!)
-                peerName = obj.optString("name", "My PC")
-                peerFingerprint = RelayBridge.peerFingerprint(peerJson!!)
-            } else {
-                peerName = ""
-                peerFingerprint = ""
-            }
+            peerName = selected?.let { JSONObject(it).optString("name", "My PC") }.orEmpty()
+            peerFingerprint = fingerprint
+            peerJson = selected
             errorMessage = ""
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             peerJson = null
-            errorMessage = "Could not load paired devices: ${e.message}"
+            peerName = ""
+            peerFingerprint = ""
+            RelayNotificationService.captureEnabled = false
+            errorMessage = "Could not open this device. Check storage and retry."
         }
         notifyObservers()
     }

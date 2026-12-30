@@ -44,14 +44,28 @@ class InboxStore(private val context: Context, val scope: String = "") :
             return true
         }
 
-        internal fun resolveDatabaseName(context: Context, scope: String): String {
-            val targetName = "meldhop$scope.sqlite3"
-            migrateDatabaseFiles(
-                context.getDatabasePath("nexrelay$scope.sqlite3"),
-                context.getDatabasePath(targetName)
-            )
-            return targetName
+        // Never copy a database after opening it in this process. If there is
+        // no room for a second copy, use the original and retry on next launch.
+        private val legacyInUse = mutableSetOf<File>()
+
+        @Synchronized
+        fun databaseForOpen(legacy: File, target: File): String {
+            if (legacy in legacyInUse) return legacy.name
+            try {
+                migrateDatabaseFiles(legacy, target)
+            } catch (failure: Exception) {
+                if (!legacy.isFile || target.exists()) throw failure
+                legacyInUse.add(legacy)
+                return legacy.name
+            }
+            return target.name
         }
+
+        internal fun resolveDatabaseName(context: Context, scope: String): String =
+            databaseForOpen(
+                context.getDatabasePath("nexrelay$scope.sqlite3"),
+                context.getDatabasePath("meldhop$scope.sqlite3")
+            )
     }
 
     data class InboxItem(

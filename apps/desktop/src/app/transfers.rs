@@ -589,14 +589,6 @@ impl MeldHopApp {
                 if offline { "queued" } else { "sending" },
             ) {
                 Ok(inbox_id) => {
-                    self.retry_sources.insert(
-                        inbox_id,
-                        RetryPayload::File {
-                            name: name.clone(),
-                            path: path.clone(),
-                            size,
-                        },
-                    );
                     sizes.push((inbox_id, size));
                     batch.push((inbox_id, name, path));
                 }
@@ -606,15 +598,31 @@ impl MeldHopApp {
                 }
             }
         }
-        for snapshot in snapshots {
-            if snapshot.keep().is_err() {
-                self.error_banner = "Could not persist the offline file.".into();
-                return;
+        let mut persisted = Vec::with_capacity(snapshots.len());
+        let commit = (|| -> Result<()> {
+            for snapshot in snapshots {
+                persisted.push(snapshot.keep()?);
             }
-        }
-        if let Err(e) = tx.commit() {
-            self.error_banner = e.to_string();
+            tx.commit()?;
+            Ok(())
+        })();
+        if let Err(err) = commit {
+            // Only remove app-owned copies created by this attempted batch.
+            for path in persisted {
+                let _ = std::fs::remove_file(path);
+            }
+            self.error_banner = err.to_string();
             return;
+        }
+        for ((id, name, path), (_, size)) in batch.iter().zip(&sizes) {
+            self.retry_sources.insert(
+                *id,
+                RetryPayload::File {
+                    name: name.clone(),
+                    path: path.clone(),
+                    size: *size,
+                },
+            );
         }
         self.staged_files.clear();
         if let Ok(items) = storage::list_inbox(&self.db) {
@@ -976,5 +984,51 @@ impl MeldHopApp {
         if close {
             self.preview_modal = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod outbox_tests {
+    use super::*;
+
+    #[test]
+    fn failed_commit_removes_only_snapshots_and_keeps_the_draft() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let peer = Identity::create("Offline phone".into())?.peer;
+        let mut app = MeldHopApp::from_profile(
+            Arc::new(Runtime::new()?),
+            dir.path().to_owned(),
+            Some(peer.clone()),
+            vec![peer],
+            None,
+        )?;
+        let source = dir.path().join("sample.txt");
+        std::fs::write(&source, b"selected")?;
+        app.queue_paths(std::slice::from_ref(&source));
+        // Fail at COMMIT, after SQLite has accepted the insert.
+        app.db.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE expected_key (id INTEGER PRIMARY KEY);
+             CREATE TABLE missing_key (id INTEGER REFERENCES expected_key(id) DEFERRABLE INITIALLY DEFERRED);
+             CREATE TRIGGER fail_outbox AFTER INSERT ON inbox BEGIN
+                 INSERT INTO missing_key VALUES (1);
+             END;",
+        )?;
+        let ctx = egui::Context::default();
+        app.send_staged_files(&ctx);
+        assert!(!app.error_banner.is_empty());
+        assert_eq!(app.staged_files.len(), 1);
+        assert!(app.retry_sources.is_empty());
+        assert!(storage::list_inbox(&app.db)?.is_empty());
+        assert_eq!(std::fs::read_dir(dir.path().join("outbox"))?.count(), 0);
+        assert_eq!(std::fs::read(&source)?, b"selected");
+        app.db.execute_batch("DROP TRIGGER fail_outbox")?;
+        app.send_staged_files(&ctx);
+        assert!(app.staged_files.is_empty());
+        let item = &app.inbox_items[0];
+        assert_eq!(item.receipt, "queued");
+        std::fs::write(&source, b"replaced")?;
+        assert_eq!(std::fs::read(item.file.as_ref().unwrap())?, b"selected");
+        Ok(())
     }
 }

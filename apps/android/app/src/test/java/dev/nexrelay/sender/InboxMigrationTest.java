@@ -13,6 +13,24 @@ public class InboxMigrationTest {
     public static void migratesLegacySqliteAndSidecarsIdempotently() throws Exception {
         File dir = Files.createTempDirectory("meldhop-db-migrate").toFile();
         try {
+            // A directory in place of the WAL makes the copy fail even as root.
+            // No target may appear, and a second helper must use the same live DB.
+            File original = new File(dir, "original.db");
+            File candidate = new File(dir, "candidate.db");
+            File blocked = new File(dir, "candidate.db-wal");
+            Files.write(original.toPath(), new byte[] {1});
+            Files.write(new File(dir, "original.db-wal").toPath(), new byte[] {2});
+            Files.createDirectory(blocked.toPath());
+            if (!original.getName().equals(InboxStore.Companion.databaseForOpen(original, candidate))
+                    || candidate.exists()) {
+                throw new AssertionError("failed copy must retain the legacy DB");
+            }
+            Files.delete(blocked.toPath());
+            if (!original.getName().equals(InboxStore.Companion.databaseForOpen(original, candidate))
+                    || candidate.exists()) {
+                throw new AssertionError("do not copy an open DB during another profile switch");
+            }
+
             File legacy = new File(dir, "nexrelay.sqlite3");
             File legacyWal = new File(dir, "nexrelay.sqlite3-wal");
             File target = new File(dir, "meldhop.sqlite3");
