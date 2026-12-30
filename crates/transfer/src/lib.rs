@@ -443,10 +443,7 @@ pub(crate) async fn store_file_append(
         hash.finish().as_ref() == expected,
         "resumed payload digest mismatch"
     );
-    ensure!(
-        stream.read(&mut buffer[..1]).await? == 0,
-        "trailing data"
-    );
+    ensure!(stream.read(&mut buffer[..1]).await? == 0, "trailing data");
     file.flush().await?;
     file.sync_all().await?;
     drop(file);
@@ -503,8 +500,17 @@ mod tests {
         frame.extend_from_slice(&4u64.to_be_bytes());
         frame.extend_from_slice(b"tail");
         frame.extend_from_slice(&sha256_bytes(b"tail"));
-        let error = store_file_append(&mut frame.as_slice(), &part, &dest, 3,
-            Some(&sha256_hex(b"oldtail")), None, None).await.unwrap_err();
+        let error = store_file_append(
+            &mut frame.as_slice(),
+            &part,
+            &dest,
+            3,
+            Some(&sha256_hex(b"oldtail")),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
         assert!(error.to_string().contains("complete file digest mismatch"));
         assert!(!dest.exists() && !part.exists());
         Ok(())
