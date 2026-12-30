@@ -645,7 +645,10 @@ class FilesScreen(
                                     }
                                     .setPositiveButton("Copy") { _, _ ->
                                         val store = engine.store
-                                        val dest = store.prepareDestination(name)
+                                        val dest = runCatching { store.pullDestination(root, id, name) }.getOrElse {
+                                            Toast.makeText(activity, "Cannot prepare a safe destination", Toast.LENGTH_SHORT).show()
+                                            return@setPositiveButton
+                                        }
                                         val pull = JSONObject().put("kind", "PullFileRange")
                                             .put("root_id", root).put("file_id", id).put("offset", 0L)
                                         engine.requestPc(pull, dest) { received ->

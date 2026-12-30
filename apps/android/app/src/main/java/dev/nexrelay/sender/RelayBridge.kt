@@ -34,6 +34,7 @@ object RelayBridge {
         fun listRootsJson(): String
         fun listFolderJson(rootId: String, folderId: String): String
         fun fileDigest(rootId: String, fileId: String): String
+        fun verifyReadGrant(rootId: String): String
         fun stagePullFile(rootId: String, fileId: String): String
         fun prepareUploadDestination(rootId: String, folderId: String, name: String): String
         fun commitUploadDestination(rootId: String, folderId: String, name: String, stagedPath: String): String

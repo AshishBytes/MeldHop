@@ -8,22 +8,37 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import java.io.File
+import org.json.JSONArray
 import java.util.UUID
 
 class InboxStore(private val context: Context, val scope: String = "") :
     SQLiteOpenHelper(context, resolveDatabaseName(context, scope), null, 4) {
 
     companion object {
+        @Synchronized
         internal fun migrateDatabaseFiles(legacyDb: File, targetDb: File): Boolean {
-            if (!legacyDb.exists() || targetDb.exists()) {
-                return false
-            }
-            targetDb.parentFile?.mkdirs()
-            for (suffix in listOf("", "-wal", "-shm", "-journal")) {
-                val src = File("${legacyDb.absolutePath}$suffix")
-                val dst = File("${targetDb.absolutePath}$suffix")
-                if (src.exists() && !dst.exists()) {
-                    src.copyTo(dst, overwrite = false)
+            if (!legacyDb.exists() || targetDb.exists()) return false
+            val parent = checkNotNull(targetDb.parentFile)
+            check(parent.isDirectory || parent.mkdirs())
+            // Publish the main database last. A retry can replace orphaned sidecars
+            // only while the target database has never been opened.
+            for (suffix in listOf("-wal", "-journal", "-shm", "")) {
+                val src = File(legacyDb.absolutePath + suffix)
+                val dst = File(targetDb.absolutePath + suffix)
+                if (!src.exists() || suffix == "-shm") {
+                    // SQLite rebuilds the shared-memory index from the WAL.
+                    if (dst.exists()) check(dst.delete())
+                    continue
+                }
+                val staged = File.createTempFile("migrate-", ".tmp", parent)
+                try {
+                    staged.outputStream().use { output ->
+                        src.inputStream().use { it.copyTo(output) }
+                        output.fd.sync()
+                    }
+                    check(staged.renameTo(dst)) { "Could not migrate inbox storage" }
+                } finally {
+                    staged.delete()
                 }
             }
             return true
@@ -31,14 +46,10 @@ class InboxStore(private val context: Context, val scope: String = "") :
 
         internal fun resolveDatabaseName(context: Context, scope: String): String {
             val targetName = "meldhop$scope.sqlite3"
-            val legacyName = "nexrelay$scope.sqlite3"
-            try {
-                migrateDatabaseFiles(
-                    context.getDatabasePath(legacyName),
-                    context.getDatabasePath(targetName)
-                )
-            } catch (_: Exception) {
-            }
+            migrateDatabaseFiles(
+                context.getDatabasePath("nexrelay$scope.sqlite3"),
+                context.getDatabasePath(targetName)
+            )
             return targetName
         }
     }
@@ -198,7 +209,28 @@ class InboxStore(private val context: Context, val scope: String = "") :
     fun prepareDestination(displayName: String): String {
         val dir = File(File(context.filesDir, "inbox"), UUID.randomUUID().toString())
         check(dir.mkdirs() || dir.isDirectory) { "Could not create inbox directory." }
-        return File(dir, displayName).absolutePath
+        return File(dir, localName(displayName)).absolutePath
+    }
+
+    private fun localName(name: String): String {
+        require(name.isNotBlank() && name != "." && name != ".." && '/' !in name && '\\' !in name && '\u0000' !in name)
+        return name
+    }
+
+    fun pullDestination(root: String, id: String, name: String): String {
+        // Keep a retry on the same partial without using a peer token as a path.
+        val key = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(JSONArray(listOf(root, id, name)).toString().toByteArray())
+            .joinToString("") { "%02x".format(it) }
+        val pref = "pull_$key"
+        val dir = File(context.filesDir, "inbox")
+        val saved = getPref(pref)?.let { File(dir, it) }
+        if (saved != null && saved.isDirectory && !File(saved, localName(name)).exists()) {
+            return File(saved, name).absolutePath
+        }
+        val dest = prepareDestination(name)
+        setPref(pref, checkNotNull(File(dest).parentFile).name)
+        return dest
     }
 
     fun thumbFileFor(inboxId: Long): File {
@@ -249,7 +281,7 @@ class InboxStore(private val context: Context, val scope: String = "") :
             """SELECT COALESCE(msg_id, 'android-' || id), kind, direction, title, size_bytes,
                       COALESCE(CAST(strftime('%s', arrived) AS INTEGER), 0)
                FROM inbox
-               WHERE receipt IN ('confirmed', 'delivered') AND kind IN ('text', 'clipboard')
+               WHERE receipt IN ('confirmed', 'delivered') AND kind = 'text'
                ORDER BY id DESC LIMIT ?""",
             arrayOf(clamped.toString())
         ).use { c ->
@@ -282,11 +314,7 @@ class InboxStore(private val context: Context, val scope: String = "") :
                 val localDir = if (remoteDir == "sent") "received" else "sent"
                 val kind = m.getString("kind")
                 val title = m.getString("title")
-                val existsSame = readableDatabase.rawQuery(
-                    "SELECT 1 FROM inbox WHERE title = ? AND kind = ? AND direction = ?",
-                    arrayOf(title, kind, localDir)
-                ).use { it.moveToFirst() }
-                if (existsSame) continue
+                if (kind != "text" || mid.isBlank() || remoteDir !in listOf("sent", "received")) continue
                 val sizeVal = if (m.isNull("size_bytes")) null else m.getLong("size_bytes")
                 insertInbox(
                     title = title,
@@ -334,10 +362,19 @@ class InboxStore(private val context: Context, val scope: String = "") :
         writableDatabase.update("inbox", cv, "receipt IN (?, ?)", arrayOf("sending", "awaiting_confirmation"))
     }
 
-    fun listInbox(): List<InboxItem> {
+    fun nextQueued(): InboxItem? = readInbox(
+        "WHERE receipt='queued' AND direction='sent' AND kind IN ('text','file') ORDER BY id LIMIT 1"
+    ).firstOrNull()
+
+    fun listInbox(): List<InboxItem> = readInbox(
+        "WHERE NOT EXISTS (SELECT 1 FROM prefs WHERE key='hidden_'||inbox.id AND value='true') " +
+            "ORDER BY EXISTS (SELECT 1 FROM prefs WHERE key='pinned_'||inbox.id AND value='true') DESC,id DESC LIMIT 200"
+    )
+
+    private fun readInbox(filter: String): List<InboxItem> {
         val out = mutableListOf<InboxItem>()
         readableDatabase.rawQuery(
-            "SELECT id, title, sender, arrived, file_path, kind, direction, size_bytes, receipt, status_detail FROM inbox WHERE NOT EXISTS (SELECT 1 FROM prefs WHERE key='hidden_'||inbox.id AND value='true') ORDER BY EXISTS (SELECT 1 FROM prefs WHERE key='pinned_'||inbox.id AND value='true') DESC,id DESC LIMIT 200",
+            "SELECT id, title, sender, arrived, file_path, kind, direction, size_bytes, receipt, status_detail FROM inbox $filter",
             null
         ).use { c ->
             while (c.moveToNext()) {
@@ -489,26 +526,25 @@ class InboxStore(private val context: Context, val scope: String = "") :
         require(source.exists()) { "Received file is no longer in app storage." }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, displayName)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+                put(MediaStore.Downloads.DISPLAY_NAME, localName(displayName))
                 put(MediaStore.Downloads.MIME_TYPE, mimeType)
                 put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/MeldHop")
             }
             val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: throw IllegalStateException("Could not create entry in Downloads.")
-            context.contentResolver.openOutputStream(uri)?.use { out ->
-                source.inputStream().use { it.copyTo(out) }
-            } ?: throw IllegalStateException("Could not write to Downloads.")
-            return "Saved to Downloads/MeldHop/$displayName"
-        } else {
-            @Suppress("DEPRECATION")
-            val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            val targetDir = File(downloads, "MeldHop").apply { mkdirs() }
-            var candidate = File(targetDir, displayName)
-            if (candidate.exists()) {
-                candidate = File(targetDir, "${System.currentTimeMillis()}-$displayName")
+            try {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    source.inputStream().use { it.copyTo(out) }
+                } ?: error("Could not write to Downloads.")
+                val ready = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                check(context.contentResolver.update(uri, ready, null, null) == 1)
+                return "Saved to Downloads/MeldHop/$displayName"
+            } catch (e: Exception) {
+                runCatching { context.contentResolver.delete(uri, null, null) }
+                throw e
             }
-            source.copyTo(candidate, overwrite = false)
-            return "Saved to ${candidate.absolutePath}"
         }
+        error("Choose a destination in the file picker.")
     }
 }

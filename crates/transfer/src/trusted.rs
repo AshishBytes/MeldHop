@@ -737,9 +737,34 @@ pub async fn pull_file_resumable(
     cancel: Option<&AtomicBool>,
     progress: Option<ProgressCallback>,
 ) -> Result<(u64, SocketAddr)> {
-    let offset = match std::fs::metadata(part_path) {
-        Ok(m) => m.len(),
-        Err(_) => 0,
+    let offset = match std::fs::symlink_metadata(part_path) {
+        Ok(m) => {
+            ensure!(m.is_file(), "partial must be a regular file");
+            m.len()
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(err) => return Err(err.into()),
+    };
+    // v1's range trailer authenticates only the suffix. Get the complete
+    // digest over the existing authenticated channel before resuming.
+    let expected: Option<String> = if offset > 0 {
+        let hash: String = query(
+            identity,
+            peer,
+            hint_ip,
+            &Share::FileDigest {
+                root_id: root_id.into(),
+                file_id: file_id.into(),
+            },
+        )
+        .await?;
+        ensure!(
+            hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid source digest"
+        );
+        Some(hash)
+    } else {
+        None
     };
     let item = Share::PullFileRange {
         root_id: root_id.to_string(),
@@ -757,6 +782,7 @@ pub async fn pull_file_resumable(
             part_path,
             destination,
             offset,
+            expected.as_deref(),
             cancel,
             progress.as_ref(),
         )
@@ -1067,7 +1093,16 @@ mod tests {
             )
             .await?;
             req.finish()?;
-            let total = store_file_append(&mut rep, &part, &dest, 50_000, None, None).await?;
+            let total = store_file_append(
+                &mut rep,
+                &part,
+                &dest,
+                50_000,
+                Some(&crate::sha256_hex(&src_bytes)),
+                None,
+                None,
+            )
+            .await?;
             assert_eq!(total as usize, src_bytes.len());
             assert_eq!(std::fs::read(&dest)?, src_bytes);
 

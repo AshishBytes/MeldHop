@@ -169,7 +169,16 @@ impl MeldHopApp {
             matches!(item, Share::Text { .. } | Share::SyncText { .. }) && offline;
         let msg_id = match &item {
             Share::SyncText { msg_id, .. } => Some(msg_id.clone()),
-            Share::Text { .. } => Some(storage::new_message_id()),
+            Share::Text { .. } => match existing_inbox_id {
+                Some(id) => match storage::inbox_msg_id(&self.db, id) {
+                    Ok(mid) => mid,
+                    Err(_) => {
+                        self.error_banner = "Cannot read the queued message.".into();
+                        return None;
+                    }
+                },
+                None => Some(storage::new_message_id()),
+            },
             _ => None,
         };
         let wire_item = if matches!(&item, Share::Text { .. })
@@ -244,8 +253,7 @@ impl MeldHopApp {
                 "sending"
             };
             let id = if let Some(eid) = existing_inbox_id {
-                let _ = storage::update_inbox_receipt(&self.db, eid, initial_receipt, None);
-                Some(eid)
+                storage::update_inbox_receipt(&self.db, eid, initial_receipt, None).map(|_| eid)
             } else {
                 storage::insert_inbox_item_with_msg_id(
                     &self.db,
@@ -258,21 +266,24 @@ impl MeldHopApp {
                     initial_receipt,
                     msg_id.as_deref(),
                 )
-                .ok()
             };
-            if let Some(id) = id {
-                self.retry_sources.insert(id, retry_payload);
-                if let Ok(items) = storage::list_inbox(&self.db) {
-                    self.inbox_items = items;
-                }
+            let Ok(id) = id else {
+                self.error_banner = "Could not save the outbox. Your draft is still here.".into();
+                return None;
+            };
+            self.retry_sources.insert(id, retry_payload);
+            if let Ok(items) = storage::list_inbox(&self.db) {
+                self.inbox_items = items;
             }
-            id
+            Some(id)
         } else {
             existing_inbox_id
         };
         if is_queueable_note {
-            self.compose_text.clear();
-            self.reply_quote = None;
+            if existing_inbox_id.is_none() {
+                self.compose_text.clear();
+                self.reply_quote = None;
+            }
             return None;
         }
         let label = match &wire_item {
@@ -542,7 +553,31 @@ impl MeldHopApp {
         self.attachment_removed_hint = false;
         let mut batch: Vec<(i64, String, PathBuf)> = Vec::with_capacity(staged.len());
         let mut sizes: Vec<(i64, u64)> = Vec::with_capacity(staged.len());
+        // Persist the selected bytes. Reopening a user's original path on reconnect
+        // could send an unrelated replacement file.
+        let mut snapshots = Vec::new();
         for (name, path, size) in staged {
+            let path = if offline {
+                let outbox = self.root.join("outbox");
+                let snapshot = (|| -> Result<_> {
+                    std::fs::create_dir_all(&outbox)?;
+                    let mut file = tempfile::NamedTempFile::new_in(&outbox)?;
+                    let mut source = std::fs::File::open(path)?;
+                    let copied = std::io::copy(&mut source, &mut file)?;
+                    anyhow::ensure!(copied == size, "File size changed during staging");
+                    file.as_file().sync_all()?;
+                    Ok(file.into_temp_path())
+                })();
+                let Ok(snapshot) = snapshot else {
+                    self.error_banner = "Could not stage the file for offline delivery.".into();
+                    return;
+                };
+                let path = snapshot.to_path_buf();
+                snapshots.push(snapshot);
+                path
+            } else {
+                path
+            };
             match storage::insert_inbox_item(
                 &self.db,
                 &name,
@@ -569,6 +604,12 @@ impl MeldHopApp {
                     self.error_banner = err.to_string();
                     return;
                 }
+            }
+        }
+        for snapshot in snapshots {
+            if snapshot.keep().is_err() {
+                self.error_banner = "Could not persist the offline file.".into();
+                return;
             }
         }
         if let Err(e) = tx.commit() {

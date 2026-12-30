@@ -61,7 +61,7 @@ class RelayEngine(private val context: Context) {
     private val listeners = CopyOnWriteArraySet<() -> Unit>()
     private val nextTransferId = AtomicLong(1)
 
-    private var listenerHandle: Long = 0L
+    @Volatile private var listenerHandle: Long = 0L
     private var multicastLock: WifiManager.MulticastLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var probePendingRunnable: Runnable? = null
@@ -276,6 +276,7 @@ class RelayEngine(private val context: Context) {
         return reachableIp ?: (vault.read("ip-$scopeId") ?: "")
     }
 
+    @Synchronized
     fun reloadPeer() {
         try {
             peerJson = vault.read("peer")
@@ -362,14 +363,17 @@ class RelayEngine(private val context: Context) {
             listenerHandle = RelayBridge.startListener(id, pj, listenerHandler(pj, store, saf, peerName))
             registerNetworkSwitchWatcher()
             RelayService.startIfPossible(context)
-        } catch (e: Exception) {
-            try {
-                if (multicastLock?.isHeld == true) multicastLock?.release()
-            } catch (_: Exception) {
-            }
-            errorMessage = "Could not start receiver: ${e.message}"
-            notifyObservers()
+        } catch (_: Exception) {
+            receiverStartFailed()
         }
+    }
+
+    @Synchronized
+    fun hasListener() = listenerHandle != 0L
+
+    fun receiverStartFailed() {
+        errorMessage = "Could not start receiver. Open MeldHop and reconnect."
+        stopListener()
     }
 
     private fun scheduleNetworkSwitchProbe() {
@@ -422,38 +426,42 @@ class RelayEngine(private val context: Context) {
         } catch (_: Exception) {
         }
         listening = false
+        RelayService.stop(context)
         notifyObservers()
     }
 
     private fun drainQueue() {
         if (activeTransferId != 0L || !deviceStateLabel().startsWith("Reachable")) return
-        val item = store.listInbox().lastOrNull {
-            (it.kind == "file" || it.kind == "text") && it.receipt == "queued"
-        } ?: return
-        if (item.kind == "file" && !stagedFile(item.id).exists()) {
-            store.updateInboxReceipt(item.id,"failed","Staged file unavailable.")
+        val item = store.nextQueued() ?: return
+        if (item.kind == "file" && !stagedFile(item.id).isFile) {
+            store.updateInboxReceipt(item.id, "failed", "Staged file unavailable.")
             notifyObservers()
+            mainHandler.post { drainQueue() }
             return
         }
-        retryFailedItem(item) { ok,_ -> if(ok) drainQueue() }
+        retryFailedItem(item) { ok, _ -> if (ok) drainQueue() }
     }
     fun cancelQueued(id: Long) {
         store.updateInboxReceipt(id,"failed","Cancelled before sending")
         notifyObservers()
     }
 
+    @Synchronized
     fun probePeer() {
         val pj = peerJson ?: return
+        val target = store
+        val sender = peerName.ifBlank { "My PC" }
+        val scope = scopeId
         Thread {
             withMulticastLock {
                 try {
                     val raw = RelayBridge.probePeer(identityJson(), pj, effectiveHintIp())
-                    if (peerJson != pj) return@withMulticastLock
+                    if (peerJson != pj || target !== store) return@withMulticastLock
                     val obj = JSONObject(raw)
                     val ip = obj.optString("ip")
                     val rtt = obj.optLong("rttMs")
                     if (ip.isNotBlank()) {
-                        vault.save("ip-$scopeId", ip)
+                        vault.save("ip-$scope", ip)
                         reachableIp = ip
                     }
                     reachableRttMs = rtt
@@ -470,7 +478,9 @@ class RelayEngine(private val context: Context) {
                                 JSONObject().put("kind", "BackfillMessages").put("limit", 100).toString(),
                                 ""
                             )
-                            store.mergeBackfillJson(peerName.ifBlank { "My PC" }, backfillRaw)
+                            if (peerJson == pj && target === store) {
+                                target.mergeBackfillJson(sender, backfillRaw)
+                            }
                         }
                     }
                     mainHandler.post { if (peerJson==pj) drainQueue() }
@@ -1414,7 +1424,9 @@ class RelayEngine(private val context: Context) {
                     .put("jpeg_base64", "").put("message", "Session inactive or revoked").toString()
             }
             val frame = remoteHostUiBridge?.captureWindowJpegBase64()
-            return if (frame != null) {
+            authorize()
+            return if (frame != null && windowFocused && sessionId == incomingRemoteSessionId &&
+                store.getPref("perm_remote_control") == "true") {
                 JSONObject().put("ok", true).put("width", frame.first).put("height", frame.second)
                     .put("jpeg_base64", frame.third)
                     .put("message", "Captured MeldHop window preview (OS-wide capture requires MediaProjection consent)").toString()
@@ -1437,7 +1449,9 @@ class RelayEngine(private val context: Context) {
             authorize()
             if (!listening || message.startsWith("Listener stopped:")) {
                 listening = false
-                listenerHandle = 0L
+                mainHandler.post {
+                    if (owner == peerJson && store === this@RelayEngine.store && !listening) stopListener()
+                }
             }
             errorMessage = message
             notifyObservers()
@@ -1589,10 +1603,20 @@ class RelayEngine(private val context: Context) {
             return saf.digest(rootId, fileId, ::checkRead)
         }
 
-        override fun stagePullFile(rootId: String, fileId: String): String = run {
+        private fun requireBrowseRead() {
             authorize()
-            check(store.getPref("perm_browse") != "false") { "Folder browsing is disabled for this device." }
-            saf.stagePullFile(rootId, fileId)
+            check(store.getPref("perm_browse") != "false") { "Folder browsing disabled." }
+        }
+
+        override fun verifyReadGrant(rootId: String): String {
+            requireBrowseRead()
+            saf.checkGrant(rootId)
+            return "ok"
+        }
+
+        override fun stagePullFile(rootId: String, fileId: String): String {
+            verifyReadGrant(rootId)
+            return saf.stagePullFile(rootId, fileId, ::requireBrowseRead)
         }
 
         private fun requireBrowseWrite() {
@@ -1609,7 +1633,7 @@ class RelayEngine(private val context: Context) {
 
         override fun commitUploadDestination(rootId: String, folderId: String, name: String, stagedPath: String): String = run {
             requireBrowseWrite()
-            saf.commitUploadFromTemp(rootId, folderId, name, stagedPath)
+            saf.commitUploadFromTemp(rootId, folderId, name, stagedPath, ::requireBrowseWrite)
         }
 
         override fun createFolderJson(rootId: String, folderId: String, name: String): String = run {

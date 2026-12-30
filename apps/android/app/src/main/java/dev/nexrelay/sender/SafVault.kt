@@ -227,11 +227,21 @@ class SafVault(private val context: Context, private val owner: String) {
 
     fun prepareUploadTemp(rootId: String): String {
         requireWritableRoot(rootId)
-        val tmp = File.createTempFile("upload-", ".part", context.cacheDir)
-        return tmp.absolutePath
+        // Rust creates the file exclusively after validating the payload.
+        return File(context.cacheDir, "upload-${java.util.UUID.randomUUID()}.part").absolutePath
     }
 
-    fun commitUploadFromTemp(rootId: String, folderId: String, displayName: String, tempPath: String): String {
+    fun checkGrant(rootId: String, write: Boolean = false) {
+        check(grants.getString(rootId, null) == owner && owner.isNotEmpty())
+        check(!write || isWritable(rootId))
+        check(context.contentResolver.persistedUriPermissions.any {
+            it.uri.toString() == rootId && it.isReadPermission && (!write || it.isWritePermission)
+        }) { "Folder access revoked." }
+    }
+
+    fun commitUploadFromTemp(
+        rootId: String, folderId: String, displayName: String, tempPath: String, authorize: () -> Unit
+    ): String {
         val tempFile = File(tempPath)
         try {
             val root = requireWritableRoot(rootId)
@@ -246,8 +256,19 @@ class SafVault(private val context: Context, private val owner: String) {
             ) ?: throw IllegalStateException("Could not create destination document.")
             try {
                 context.contentResolver.openOutputStream(created)?.use { out ->
-                    tempFile.inputStream().use { it.copyTo(out) }
+                    tempFile.inputStream().use { input ->
+                        val buffer = ByteArray(65536)
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            authorize()
+                            check(grants.getString(rootId, null) == owner && isWritable(rootId))
+                            out.write(buffer, 0, n)
+                        }
+                    }
                 } ?: throw IllegalStateException("Could not open destination output stream.")
+                authorize()
+                checkGrant(rootId, write = true)
             } catch (e: Exception) {
                 runCatching { DocumentsContract.deleteDocument(context.contentResolver, created) }
                 throw e
@@ -279,7 +300,7 @@ class SafVault(private val context: Context, private val owner: String) {
         return hash.digest().joinToString("") { "%02x".format(it) }
     }
 
-    fun stagePullFile(rootId: String, fileId: String): String {
+    fun stagePullFile(rootId: String, fileId: String, authorize: () -> Unit): String {
         val root = listRoots().firstOrNull { it.id == rootId }
             ?: throw SecurityException("Folder access was revoked or not granted.")
         val docUri = DocumentsContract.buildDocumentUriUsingTree(root.uri, fileId)
@@ -292,6 +313,7 @@ class SafVault(private val context: Context, private val owner: String) {
                     val buf = ByteArray(65536)
                     var total = 0L
                     while (true) {
+                        authorize()
                         check(grants.getString(rootId, null) == owner) { "Access revoked." }
                         val n = stream.read(buf)
                         if (n < 0) break

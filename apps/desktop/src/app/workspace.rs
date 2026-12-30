@@ -752,7 +752,7 @@ impl MeldHopApp {
                         ui,
                         &p,
                         "Clipboard history",
-                        Some("Unpinned items expire after 7 days."),
+                        Some("Unpinned items expire after 7 days. Clearing this list keeps shared messages in chat."),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if components::primary_button(
