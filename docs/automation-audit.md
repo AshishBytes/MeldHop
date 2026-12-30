@@ -38,7 +38,7 @@ Nineteen closed Dependabot PRs and no open dependency PRs were visible. The publ
 | PR labels | PR target open, sync and reopen. Mutable action with workflow-wide writes. | Same events to main. Immutable base checkout, API file data and existing label intersection. Superseded runs cancelled. | Contents read and PR write on one job only. No PR checkout, imports or shell evaluation. | Awaiting GitHub execution |
 | Stale | Daily and manual with workflow-wide writes. | Weekly Monday and manual on main. Skip when the stale label is absent. | Issue and PR writes only on the maintenance job. | Requires maintainer action |
 
-All jobs have timeouts. Direct action references use full upstream commit hashes and version comments. The tag and deployment concurrency groups leave active production runs running. No additional workflow, release channel, app dependency or permanent credential is required.
+All jobs have timeouts. Direct action references use full upstream commit hashes and version comments. The tag and deployment concurrency groups leave active production runs running. The later [release PR workflow](../.github/workflows/release-pr.yml) uses a dedicated GitHub App. See [credential setup](../CONTRIBUTING.md#release-process). Production signing stays isolated in Release.
 
 ### Required and conditional checks
 
