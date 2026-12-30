@@ -111,6 +111,20 @@ On Linux x86_64, use the same SDK packages and Rust target. Run `bash scripts/au
 
 Keep development APKs on a test profile or spare device. A debug signing key cannot upgrade an official install. Uninstalling an official build can remove pairing and history.
 
+#### Run the UI tests
+
+On Windows, `cargo test --locked -p meldhop-desktop navigate_all_views_with_offline_peer_and_keep_draft` runs the desktop navigation test with `egui_kittest`. Check that Cargo reports one executed test.
+
+For Android UI changes, CI uses an x86_64 Android 15 emulator. To repeat it on Linux x86_64, install the SDK packages above, put `platform-tools` and the SDK command-line tools on PATH, and check that your account can use `/dev/kvm`. Start with no other devices or emulators attached. From the repository root, run the following commands.
+
+```sh
+rustup target add x86_64-linux-android
+bash scripts/automation/android.sh emulator
+python3 scripts/automation/test_reports.py device
+```
+
+The script boots a temporary virtual device and runs the navigation and JNI tests in an isolated debug app. Use a fresh virtual device for manual instrumentation runs. The normal APK build remains ARM64.
+
 ### Transfer checks
 
 Use the [two-terminal example](README.md#building-from-source) for a local transfer. Compare both hashes and confirm receipt. A socket permission error indicates a blocked local test environment. Retry on a host that permits loopback UDP. For transport or pairing changes, follow the [physical hotspot](docs/hotspot-test.md) and [trusted sharing](docs/trusted-sharing.md) procedures with disposable files and consented devices. Never attach invitation files or real personal data.

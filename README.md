@@ -180,11 +180,12 @@ See [docs/roadmap.md](docs/roadmap.md) for Windows GNU / LLVM-MinGW toolchain no
 <details>
 <summary>Android (ARM64 JNI + APK)</summary>
 
-Use JDK 17, Gradle 8.7, Android SDK 35, Build Tools 35.0.0, and the Android NDK in a clean shell without Windows linker overrides:
+Use JDK 17, Gradle 8.7, Android SDK 35, Build Tools 35.0.0 and NDK r27. Set `ANDROID_HOME` to the SDK directory. Run these commands in a clean PowerShell session without Windows linker overrides.
 
 ```powershell
 rustup target add aarch64-linux-android
-.\scripts\build-android.ps1 -Ndk "$env:ANDROID_HOME\ndk\27.0.12077973"
+$env:ANDROID_NDK_HOME = Join-Path $env:ANDROID_HOME 'ndk/27.0.12077973'
+.\scripts\build-android.ps1 -Ndk $env:ANDROID_NDK_HOME
 gradle -p apps/android :app:assembleCoreDebug
 ```
 

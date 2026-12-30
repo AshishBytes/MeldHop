@@ -29,12 +29,12 @@ Add a table-driven test covering zero, 1,023, 1,024, 1 MiB, 1 GiB and 1.5 GiB. C
 
 Run `cargo test --locked -p meldhop-desktop format_bytes` on Windows and confirm the new test was discovered.
 
-## 4. Add a keyboard shortcut to skip the website header
+## 4. Add a keyboard-accessible skip link to the website
 
 **HTML and CSS · any browser**
-Edit `site/index.html`. Put a “Skip to main content” link before the primary navigation and target the existing `main#top`.
+Edit `site/index.html`. Put a “Skip to main content” link before the primary navigation and target the existing `main#top`. Give the target `tabindex="-1"` so it can receive focus without adding an extra Tab stop.
 
-Make the link visible on keyboard focus with readable contrast. Press Tab after loading, then Enter. The next Tab should reach the main content without walking through the header. Check a narrow viewport and 200% zoom. Keep the download links unchanged.
+Make the link visible on keyboard focus with readable contrast. Press Tab after loading, then Enter. Confirm focus moves to the main element and the next Tab reaches its first interactive control, skipping the header. Check a narrow viewport and 200% zoom. Keep the download links unchanged.
 
 Run `python3 -B scripts/automation/checks.py` and include the keyboard sequence in the PR.
 
