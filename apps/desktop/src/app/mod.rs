@@ -173,6 +173,68 @@ mod layout_tests {
     }
 
     #[test]
+    fn navigate_all_views_with_offline_peer_and_keep_draft() -> Result<()> {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let dir = tempfile::tempdir()?;
+        let phone = Identity::create("Offline phone".into())?.peer;
+        let mut app = MeldHopApp::from_profile(
+            Arc::new(Runtime::new()?),
+            dir.path().to_owned(),
+            Some(phone.clone()),
+            vec![phone],
+            None,
+        )?;
+        app.tab = NavTab::Workspace;
+        app.compose_text = "Keep this unsent".into();
+        let mut configured = false;
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1280., 800.))
+            .build_state(
+                move |ctx, app: &mut MeldHopApp| {
+                    if !configured {
+                        // egui applies set_fonts at the beginning of the next pass.
+                        configure_ui(ctx);
+                        configured = true;
+                        ctx.request_repaint();
+                        return;
+                    }
+                    app.render_panels(ctx);
+                },
+                app,
+            );
+        harness.run_steps(3);
+        assert!(!harness.state().is_peer_online());
+        assert!(harness.query_all_by_label("Reconnect").next().is_some());
+        for (button, expected) in [
+            ("Files", NavTab::Files),
+            ("Devices", NavTab::Devices),
+            ("Remote control", NavTab::Remote),
+            ("Settings", NavTab::Settings),
+            ("Workspace", NavTab::Workspace),
+        ] {
+            // Sidebar controls precede same-named content filters in the tree.
+            harness
+                .query_all_by_label(button)
+                .next()
+                .unwrap_or_else(|| panic!("Missing navigation control {button}"))
+                .click();
+            harness.run_steps(4);
+            assert_eq!(harness.state().tab, expected, "after clicking {button}");
+            assert_eq!(harness.state().compose_text, "Keep this unsent");
+            assert!(!harness.state().is_peer_online());
+            if expected == NavTab::Remote {
+                assert!(harness.query_all_by_label("Reconnect").next().is_some());
+                harness.get_by_label("Request phone session").click();
+                harness.run_steps(3);
+                assert!(!harness.state().requesting_control);
+                assert!(harness.state().remote_client_session_id.is_none());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn desktop_layout_and_draft_at_multiple_sizes_and_themes() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let peer = Identity::create("My Nord".into())?.peer;

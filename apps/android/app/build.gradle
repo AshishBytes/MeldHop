@@ -3,11 +3,18 @@ plugins {
     id 'org.jetbrains.kotlin.android' version '1.9.25'
 }
 
+// Instrumentation has an isolated app ID and native output. Production
+// variants never stage or package the emulator library.
+def emulator = providers.gradleProperty('meldhopEmulator').orNull == 'true'
+def abi = emulator ? 'x86_64' : 'arm64-v8a'
+def triple = emulator ? 'x86_64-linux-android' : 'aarch64-linux-android'
+def libsDir = layout.buildDirectory.dir("rust-libs/$triple")
+
 android {
     namespace 'dev.nexrelay.sender'
     compileSdk 35
     buildToolsVersion '35.0.0'
-    ndkVersion '30.0.16248370'
+    ndkVersion '27.0.12077973'
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
@@ -34,21 +41,38 @@ android {
         targetSdk 35
         versionCode 6
         versionName '0.3.2'
-        ndk { abiFilters 'arm64-v8a' }
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        ndk { abiFilters abi }
+    }
+    buildTypes {
+        debug {
+            if (emulator) applicationIdSuffix '.uitest'
+        }
     }
     sourceSets.main.assets.srcDir "../../../assets/fonts"
-    sourceSets.main.jniLibs.srcDirs = ["$buildDir/rust-libs"]
+    sourceSets.main.jniLibs.srcDirs = [libsDir.get().asFile]
 }
 
-def stageRust = tasks.register('stageRust', Copy) {
-    def library = rootProject.file('../../target/aarch64-linux-android/release/libmeldhop_android.so')
+androidComponents {
+    beforeVariants(selector().withBuildType("release")) { variant ->
+        if (emulator) variant.enable = false
+    }
+}
+
+def stageRust = tasks.register('stageRust', Sync) {
+    def library = rootProject.file("../../target/$triple/release/libmeldhop_android.so")
     inputs.file(library)
     from library
-    into layout.buildDirectory.dir('rust-libs/arm64-v8a')
+    into libsDir.map { it.dir(abi) }
 }
 tasks.named('preBuild') { dependsOn stageRust }
 
 dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test:core:1.6.1'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+    androidTestImplementation 'androidx.test.espresso:espresso-core:3.6.1'
     implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
     // CaptureManager uses AndroidX Core for runtime camera permissions.
     implementation 'androidx.core:core:1.13.1'

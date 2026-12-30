@@ -23,6 +23,11 @@ public class DownloadTest {
         public long getContentLengthLong(){return content.length-offset();}
         public InputStream getInputStream(){return new ByteArrayInputStream(content,offset(),content.length-offset());}
     }
+    @org.junit.Test
+    public void runChecks() throws Exception {
+        main(new String[0]);
+    }
+
     public static void main(String[] args) throws Exception {
         new java.util.Random(4).nextBytes(content);
         File dir=Files.createTempDirectory("meldhop-http").toFile();

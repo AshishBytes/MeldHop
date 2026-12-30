@@ -4,6 +4,11 @@ import java.util.HashSet;
 import java.util.Set;
 
 public final class PhoneIntegrationTest {
+    @org.junit.Test
+    public void runChecks() throws Exception {
+        main(new String[0]);
+    }
+
     public static void main(String[] args) {
         for (int mask = 0; mask < 16; mask++) {
             PhoneAccess a = new PhoneAccess((mask&1)!=0, (mask&2)!=0, (mask&4)!=0, (mask&8)!=0);

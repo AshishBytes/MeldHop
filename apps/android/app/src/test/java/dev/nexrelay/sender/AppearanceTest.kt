@@ -1,6 +1,9 @@
 package dev.nexrelay.sender
 
-// Standalone JVM test, like the other app tests. No Android device required.
+class AppearanceTest {
+    @org.junit.Test
+    fun contrastAndPersistence() = main()
+}
 fun main() {
     fun contrast(a: Int, b: Int, minimum: Double = 4.5) {
         val x = luminance(a) + 0.05

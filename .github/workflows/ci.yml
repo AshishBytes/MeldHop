@@ -102,7 +102,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android,x86_64-linux-android
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
           packages: platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.0.12077973
@@ -124,7 +124,12 @@ jobs:
           set -euo pipefail
           cargo fmt --all -- --check
           cargo clippy --locked --all-targets -p meldhop-android -p meldhop-protocol -p meldhop-transfer -- -D warnings
-          cargo test --locked -p meldhop-android -p meldhop-protocol -p meldhop-transfer
+          cargo test --locked -p meldhop -p meldhop-android -p meldhop-protocol -p meldhop-transfer
+      - name: Check malformed JNI calls in a separate JVM
+        run: |
+          cargo build --locked -p meldhop-android
+          javac -d "$RUNNER_TEMP/bridge" apps/android/native/tests/RelayBridge.java
+          java -Xcheck:jni -Djava.library.path=target/debug -cp "$RUNNER_TEMP/bridge" dev.nexrelay.sender.RelayBridge
       - name: Build ARM64 JNI and debug APK
         run: bash scripts/automation/android.sh debug
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -133,6 +138,29 @@ jobs:
           path: apps/android/app/build/outputs/apk/core/debug/app-core-debug.apk
           retention-days: ${{ github.event_name == 'pull_request' && 3 || 7 }}
           if-no-files-found: error
+
+      - name: Run Core JVM tests and lint
+        run: |
+          gradle --no-daemon -p apps/android :app:testCoreDebugUnitTest :app:lintCoreDebug
+          python3 scripts/automation/test_reports.py unit
+      - name: Exercise native bridge and navigation on an isolated Android 15 emulator
+        timeout-minutes: 25
+        run: |
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          bash scripts/automation/android.sh emulator
+          python3 scripts/automation/test_reports.py device
+      - name: Retain Android test and lint reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: android-test-reports
+          path: |
+            apps/android/app/build/reports/
+            apps/android/app/build/test-results/
+            apps/android/app/build/outputs/androidTest-results/
+          retention-days: 3
+          if-no-files-found: warn
 
   result:
     name: CI result

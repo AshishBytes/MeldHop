@@ -279,35 +279,31 @@ $rejectRecv = Start-Job -ScriptBlock {
 Start-Sleep -Seconds 2
 Write-Host "  [OK] Receiver started" -ForegroundColor Green
 
-# Corrupt the invitation
-$inviteData = Get-Content .demo\reject.invite -Raw | ConvertFrom-Json
-$origSecret = $inviteData.secret
-$inviteData.secret = $inviteData.secret -replace '^.{8}', 'XXXXXXXX'
-$inviteData | ConvertTo-Json -Compress | Set-Content .demo\corrupted.invite
-Write-Host "  [OK] Created corrupted invitation" -ForegroundColor Gray
-
-# Try to send with wrong credentials
-adb push .demo\corrupted.invite /data/local/tmp/meldhop-demo/corrupted.invite 2>&1 | Out-Null ; if ($LASTEXITCODE -eq 0) { }
-$badSendCmd = "cd /data/local/tmp/meldhop-demo; ./meldhop send corrupted.invite phone.bin"
-$badSend = adb shell $badSendCmd 2>&1
-
-# Stop receiver
-Stop-Job $rejectRecv | Out-Null
-$rejectOutput = Receive-Job $rejectRecv
-Remove-Job $rejectRecv
-
-$destExists = Test-Path .demo\reject-test.bin
-
-if (!$destExists) {
-    Write-Host "  [OK] No file created (authentication failed as expected)" -ForegroundColor Green
-    $testLog.credentialRejection = @{
-        passed = $true
-        fileNotCreated = $true
-        errorMessage = $badSend
+# Change one byte while keeping a valid invitation and JSON number array.
+try {
+    $inviteData = Get-Content .demo\reject.invite -Raw | ConvertFrom-Json
+    if ($inviteData.secret.Count -lt 1) { throw "Missing invitation secret" }
+    $inviteData.secret[0] = [int]$inviteData.secret[0] -bxor 1
+    $json = $inviteData | ConvertTo-Json -Depth 8 -Compress
+    [IO.File]::WriteAllText((Join-Path $PWD '.demo\corrupted.invite'), $json, [Text.UTF8Encoding]::new($false))
+    adb push .demo\corrupted.invite /data/local/tmp/meldhop-demo/corrupted.invite | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not transfer the negative fixture" }
+    $badSend = adb shell "cd /data/local/tmp/meldhop-demo && ./meldhop send corrupted.invite phone.bin" 2>&1
+    if ($LASTEXITCODE -eq 0 -or (Test-Path .demo\reject-test.bin)) { throw "Unexpected credential acceptance" }
+    # A dead receiver or broken network must not pass the rejection check.
+    adb push .demo\reject.invite /data/local/tmp/meldhop-demo/retry.invite | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not transfer valid fixture" }
+    adb shell "cd /data/local/tmp/meldhop-demo && ./meldhop send retry.invite phone.bin" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Valid retry failed" }
+    if (!(Wait-Job $rejectRecv -Timeout 30) -or !(Test-Path .demo\reject-test.bin)) {
+        throw "No stored file for the valid retry"
     }
-} else {
-    Write-Host "  [FAIL] SECURITY FAILURE: File was created with bad credentials!" -ForegroundColor Red
-    throw "Credential rejection test failed"
+    $testLog.credentialRejection = @{ passed = $true; fileNotCreated = $true; validRetry = $true }
+} finally {
+    Stop-Job $rejectRecv | Out-Null
+    Remove-Job $rejectRecv
+    Remove-Item .demo\corrupted.invite -ErrorAction SilentlyContinue
+    adb shell "cd /data/local/tmp/meldhop-demo && rm -f corrupted.invite retry.invite" | Out-Null
 }
 
 # Step 7: Record results
