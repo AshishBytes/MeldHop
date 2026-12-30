@@ -25,13 +25,41 @@ case "$1" in
     gradle --no-daemon -p apps/android -PmeldhopEmulator=true :app:assembleCoreDebug :app:assembleCoreDebugAndroidTest
     image='system-images;android-35;google_apis;x86_64'
     sdkmanager "emulator" "$image"
-    echo no | avdmanager create avd -n meldhop_ci -k "$image" --device pixel_5 --force
+    # Use an explicit, throwaway profile. Some SDK images omit the devices.xml
+    # used by avdmanager for named hardware profiles on hosted Linux runners.
+    export ANDROID_AVD_HOME
+    ANDROID_AVD_HOME=$(mktemp -d)
+    avd="$ANDROID_AVD_HOME/meldhop_ci.avd"
+    mkdir "$avd"
+    test -f "$ANDROID_HOME/system-images/android-35/google_apis/x86_64/system.img"
+    printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n' "$avd" > "$ANDROID_AVD_HOME/meldhop_ci.ini"
+    cat > "$avd/config.ini" <<'AVD'
+AvdId=meldhop_ci
+abi.type=x86_64
+avd.ini.displayname=meldhop_ci
+disk.dataPartition.size=4G
+hw.cpu.arch=x86_64
+hw.cpu.ncore=2
+hw.keyboard=yes
+hw.lcd.width=1080
+hw.lcd.height=2400
+hw.lcd.density=420
+hw.ramSize=2048
+image.sysdir.1=system-images/android-35/google_apis/x86_64/
+tag.id=google_apis
+tag.display=Google APIs
+AVD
+    "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx meldhop_ci
     "$ANDROID_HOME/emulator/emulator" -avd meldhop_ci -no-window -no-audio -no-boot-anim \
       -no-snapshot -no-metrics -gpu swiftshader_indirect -accel on -memory 2048 &
     emulator_pid=$!
     trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
-    timeout 300 bash -c 'adb wait-for-device
-      until [[ "$(adb shell getprop sys.boot_completed | tr -d "\\r")" == 1 ]]; do sleep 2; done'
+    deadline=$((SECONDS + 300))
+    until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; do
+      kill -0 "$emulator_pid" || { echo "Android emulator exited during boot" >&2; exit 1; }
+      (( SECONDS < deadline )) || { echo "Android emulator boot timed out" >&2; exit 1; }
+      sleep 2
+    done
     adb shell input keyevent 82
     for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
       adb shell settings put global "$scale" 0

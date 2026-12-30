@@ -193,8 +193,11 @@ mod layout_tests {
             .build_state(
                 move |ctx, app: &mut MeldHopApp| {
                     if !configured {
+                        // egui applies set_fonts at the beginning of the next pass.
                         configure_ui(ctx);
                         configured = true;
+                        ctx.request_repaint();
+                        return;
                     }
                     app.render_panels(ctx);
                 },
@@ -222,7 +225,10 @@ mod layout_tests {
             assert!(!harness.state().is_peer_online());
             if expected == NavTab::Remote {
                 assert!(harness.query_all_by_label("Reconnect").next().is_some());
-                assert!(harness.query_all_by_label("Start session").next().is_none());
+                harness.get_by_label("Request phone session").click();
+                harness.run_steps(3);
+                assert!(!harness.state().requesting_control);
+                assert!(harness.state().remote_client_session_id.is_none());
             }
         }
         Ok(())
