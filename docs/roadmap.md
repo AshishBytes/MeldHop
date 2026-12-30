@@ -68,6 +68,17 @@ Windows GNU and Android ARM64 debug builds from the working tree based on `75a84
 - `cargo test --workspace --locked` failed on the isolated startup registry test (Windows error 5) and the HTTP Range fixture (WinHTTP 12029). A separate `--no-fail-fast` run also found 13 failing loopback transfer tests, including a missing recovery ticket. Independent local TCP and UDP probes failed. Repeat on a machine with registry and loopback access.
 - ADB could not start here. Verify Android theme changes, narrow widths, large text, keyboard, insets and QR pairing with a real phone. Check OS theme changes on both platforms. Screen fixtures do not establish physical delivery or hash verification.
 
+### v1 test coverage (30 December 2026)
+
+| Area | Automated coverage | Remaining acceptance |
+| --- | --- | --- |
+| Pairing and transport | Rust covers approval, refusal, wrong credentials, untrusted peers, framing, cancellation, and size limits. The CLI integration test launches two loopback processes and compares bytes and SHA-256. | Pair over a physical offline hotspot and confirm on both screens. |
+| File recovery | Transfer tests cover restart, duplicate receipts, interrupted ranges, digest mismatch and collision cleanup. Windows tests cover sync conflicts, roots and HTTP continuation. | Confirm the damaged-prefix regression from the reliability PR on the combined revision. Revoke SAF grants mid-copy. |
+| History and privacy | Windows SQLite tests reopen profiles and replay receipts. Protocol tests cover private clipboard data, phone grants and command bounds. JVM tests cover migration, phone controls, appearance and downloads. | Retry queued files after process death. Check notifications, retention and remote denial on physical devices. |
+| JNI and UI | Host Rust decoder tests, a checked JVM and Android instrumentation exercise malformed requests. Android and Windows tests navigate Workspace, Files, Devices, Remote and Settings with unavailable actions offline. | Check the Android emulator and Windows job reports. Verify real file pickers, system dialogs, resizing and assistive technology separately. |
+
+Linux verification ran the locked workspace tests including the two-process CLI and host decoder tests. Windows-only tests require Windows. Use the CI reports for actual execution status.
+
 ### Phase 20 - Beta QA remediation
 
 1. Desktop state.rs now invalidates revoked folders and checks delayed listings against the selected grant. Delayed listing and revocation event tests passed. Test sentinel after revoke and restart. No unauthorized read established.

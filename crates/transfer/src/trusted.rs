@@ -803,6 +803,29 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn declined_pairing_does_not_grant_trust_or_report_success() -> Result<()> {
+        timeout(Duration::from_secs(10), async {
+            let host = Identity::create("PC".into())?;
+            let phone = Identity::create("Phone".into())?;
+            let pairing = Pairing::bind(&host, Ipv4Addr::LOCALHOST)?;
+            let (decision, result) = tokio::join!(
+                async {
+                    let (candidate, reply) = pairing.request().await?;
+                    ensure!(candidate.certificate == phone.peer.certificate);
+                    // This is the desktop decline path: drop the unapproved reply.
+                    drop(reply);
+                    Ok::<_, anyhow::Error>(())
+                },
+                pair(&pairing.invitation, &phone)
+            );
+            decision?;
+            ensure!(result.is_err(), "declined peer received approval");
+            Ok(())
+        })
+        .await?
+    }
+
+    #[tokio::test]
     async fn pairing_waits_for_approval_and_trust_survives_restart() -> Result<()> {
         timeout(Duration::from_secs(15), async {
             let pc = Identity::create("My PC".into())?;

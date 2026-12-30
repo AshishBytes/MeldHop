@@ -1366,6 +1366,42 @@ fn two_peer_permissions_and_forget_isolation() -> Result<()> {
 }
 
 #[test]
+fn peer_history_survives_restart_and_replayed_receipts() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let sent = tmp.path().join("sent");
+    let received = tmp.path().join("received");
+    fs::create_dir_all(&sent)?;
+    fs::create_dir_all(&received)?;
+    let source = open_db(&sent)?;
+    let id = new_message_id();
+    let row = insert_inbox_item_with_msg_id(
+        &source,
+        "hello",
+        "PC",
+        None,
+        "text",
+        "sent",
+        Some(5),
+        "queued",
+        Some(&id),
+    )?;
+    assert!(list_backfill_messages(&source, 50)?.is_empty());
+    update_inbox_receipt(&source, row, "confirmed", None)?;
+    drop(source);
+    let messages = list_backfill_messages(&open_db(&sent)?, 50)?;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].msg_id, id);
+    assert_eq!(
+        merge_backfill_messages(&open_db(&received)?, "PC", &messages)?,
+        1
+    );
+    let reopened = open_db(&received)?;
+    assert_eq!(merge_backfill_messages(&reopened, "PC", &messages)?, 0);
+    assert_eq!(list_inbox(&reopened)?.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn backfill_dedup_prevents_duplicates_on_reconnect() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let pc_dir = tmp.path().join("pc");

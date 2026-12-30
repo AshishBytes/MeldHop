@@ -5,6 +5,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 
 public class InboxMigrationTest {
+    @org.junit.Test
+    public void runChecks() throws Exception {
+        main(new String[0]);
+    }
+
     public static void main(String[] args) throws Exception {
         migratesLegacySqliteAndSidecarsIdempotently();
         downloadCategoryMapsToLink();
@@ -21,7 +26,7 @@ public class InboxMigrationTest {
             Files.write(legacy.toPath(), "legacy-db".getBytes(StandardCharsets.UTF_8));
             Files.write(legacyWal.toPath(), "legacy-wal".getBytes(StandardCharsets.UTF_8));
 
-            if (!InboxStore.Companion.migrateDatabaseFiles$app_debug(legacy, target)) {
+            if (!TestMigration.copy(legacy, target)) {
                 throw new AssertionError("expected legacy SQLite migration to run");
             }
             if (!"legacy-db".equals(new String(Files.readAllBytes(target.toPath()), StandardCharsets.UTF_8))) {
@@ -32,7 +37,7 @@ public class InboxMigrationTest {
             }
 
             Files.write(target.toPath(), "modern-db".getBytes(StandardCharsets.UTF_8));
-            if (InboxStore.Companion.migrateDatabaseFiles$app_debug(legacy, target)) {
+            if (TestMigration.copy(legacy, target)) {
                 throw new AssertionError("migration must be idempotent once target exists");
             }
             if (!"modern-db".equals(new String(Files.readAllBytes(target.toPath()), StandardCharsets.UTF_8))) {

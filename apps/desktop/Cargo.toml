@@ -27,3 +27,6 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
 walkdir = "2.5"
 wgpu = { version = "27.0.1", default-features = false, features = ["dx12"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+egui_kittest = "=0.33.3"

@@ -15,6 +15,29 @@ case "$1" in
       gradle --no-daemon -p apps/android :app:assembleCoreRelease
     fi
     ;;
+  emulator)
+    export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
+    bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+    export CC_x86_64_linux_android="$bin/x86_64-linux-android24-clang"
+    export AR_x86_64_linux_android="$bin/llvm-ar"
+    export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$CC_x86_64_linux_android"
+    cargo build --locked --release --target x86_64-linux-android -p meldhop-android
+    gradle --no-daemon -p apps/android -PmeldhopEmulator=true :app:assembleCoreDebug :app:assembleCoreDebugAndroidTest
+    image='system-images;android-35;google_apis;x86_64'
+    sdkmanager "emulator" "$image"
+    echo no | avdmanager create avd -n meldhop_ci -k "$image" --device pixel_5 --force
+    "$ANDROID_HOME/emulator/emulator" -avd meldhop_ci -no-window -no-audio -no-boot-anim \
+      -no-snapshot -no-metrics -gpu swiftshader_indirect -accel on -memory 2048 &
+    emulator_pid=$!
+    trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+    timeout 300 bash -c 'adb wait-for-device
+      until [[ "$(adb shell getprop sys.boot_completed | tr -d "\\r")" == 1 ]]; do sleep 2; done'
+    adb shell input keyevent 82
+    for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
+      adb shell settings put global "$scale" 0
+    done
+    gradle --no-daemon -p apps/android -PmeldhopEmulator=true :app:connectedCoreDebugAndroidTest
+    ;;
   sign)
     tools="$ANDROID_HOME/build-tools/35.0.0"
     umask 077

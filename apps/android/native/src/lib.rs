@@ -35,6 +35,35 @@ fn listeners() -> &'static Mutex<HashMap<u64, oneshot::Sender<()>>> {
     LISTENERS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+// Keep unwinding inside Rust. The caller translates errors into IOException
+// (or false for the predicate) before returning across the JNI boundary.
+fn bridge_result<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+        .map_err(|_| anyhow::anyhow!("Native operation failed"))?
+}
+
+fn parse_peer(json: &str) -> Result<Peer> {
+    let peer: Peer = serde_json::from_str(json)?;
+    peer.validate()?;
+    Ok(peer)
+}
+
+fn parse_identity(json: &str) -> Result<Identity> {
+    let identity: Identity = serde_json::from_str(json)?;
+    identity.peer.validate()?;
+    Ok(identity)
+}
+
+fn parse_share(json: &str) -> Result<Share> {
+    ensure!(
+        json.len() <= meldhop_protocol::FRAME_LIMIT,
+        "request too large"
+    );
+    let share: Share = serde_json::from_str(json)?;
+    share.validate()?;
+    Ok(share)
+}
+
 fn throw_io(env: &mut JNIEnv, error: impl std::fmt::Display) {
     if env.exception_check().unwrap_or(false) {
         let _ = env.exception_clear();
@@ -43,6 +72,7 @@ fn throw_io(env: &mut JNIEnv, error: impl std::fmt::Display) {
 }
 
 fn read_jstring(env: &mut JNIEnv, s: &JString) -> Result<String> {
+    ensure!(!s.is_null(), "missing string argument");
     Ok(env.get_string(s)?.into())
 }
 
@@ -61,7 +91,7 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_safeClip(
     _obj: JObject,
     value: JString,
 ) -> jni::sys::jboolean {
-    read_jstring(&mut env, &value)
+    bridge_result(|| read_jstring(&mut env, &value))
         .is_ok_and(|text| Share::Clipboard { text }.validate().is_ok())
         .into()
 }
@@ -135,7 +165,7 @@ pub extern "system" fn Java_dev_nexrelay_sender_SenderActivity_sendFile(
     ticket: JString,
     source: JString,
 ) -> jlong {
-    let result = (|| -> Result<u64> {
+    let result = bridge_result(|| -> Result<u64> {
         let ticket = read_jstring(&mut env, &ticket)?;
         let source = read_jstring(&mut env, &source)?;
         let invitation = Invitation::parse(ticket.as_bytes())?;
@@ -143,7 +173,7 @@ pub extern "system" fn Java_dev_nexrelay_sender_SenderActivity_sendFile(
             .enable_all()
             .build()?;
         runtime.block_on(meldhop_transfer::send(&invitation, Path::new(&source)))
-    })();
+    });
     match result {
         Ok(size) => size as jlong,
         Err(error) => {
@@ -163,13 +193,13 @@ pub extern "system" fn Java_dev_nexrelay_sender_SenderActivity_trustedCall(
     payload: JString,
     source: JString,
 ) -> jstring {
-    let result = (|| -> Result<String> {
+    let result = bridge_result(|| -> Result<String> {
         let operation = read_jstring(&mut env, &operation)?;
         let payload = read_jstring(&mut env, &payload)?;
         if operation == "identity" {
             return Ok(serde_json::to_string(&Identity::create(payload)?)?);
         }
-        let identity: Identity = serde_json::from_str(&read_jstring(&mut env, &identity)?)?;
+        let identity = parse_identity(&read_jstring(&mut env, &identity)?)?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
@@ -179,13 +209,13 @@ pub extern "system" fn Java_dev_nexrelay_sender_SenderActivity_trustedCall(
             return Ok(serde_json::to_string(&peer)?);
         }
         ensure!(operation == "share", "unknown operation");
-        let peer: Peer = serde_json::from_str(&read_jstring(&mut env, &peer)?)?;
-        let item: Share = serde_json::from_str(&payload)?;
+        let peer = parse_peer(&read_jstring(&mut env, &peer)?)?;
+        let item = parse_share(&payload)?;
         let source = read_jstring(&mut env, &source)?;
         let path = (!source.is_empty()).then(|| Path::new(&source));
         runtime.block_on(trusted::share(&identity, &peer, &item, path))?;
         Ok(String::new())
-    })();
+    });
     match result.and_then(|value| Ok(env.new_string(value)?.into_raw())) {
         Ok(value) => value,
         Err(error) => {
@@ -201,10 +231,10 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_createIdentity(
     _obj: JObject,
     name: JString,
 ) -> jstring {
-    let result = (|| -> Result<String> {
+    let result = bridge_result(|| -> Result<String> {
         let name = read_jstring(&mut env, &name)?;
         Ok(serde_json::to_string(&Identity::create(name)?)?)
-    })();
+    });
     match result.and_then(|v| Ok(env.new_string(v)?.into_raw())) {
         Ok(v) => v,
         Err(e) => {
@@ -220,10 +250,10 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_peerFingerprint(
     _obj: JObject,
     peer_json: JString,
 ) -> jstring {
-    let result = (|| -> Result<String> {
-        let peer: Peer = serde_json::from_str(&read_jstring(&mut env, &peer_json)?)?;
+    let result = bridge_result(|| -> Result<String> {
+        let peer = parse_peer(&read_jstring(&mut env, &peer_json)?)?;
         Ok(trusted::peer_fingerprint(&peer))
-    })();
+    });
     match result.and_then(|v| Ok(env.new_string(v)?.into_raw())) {
         Ok(v) => v,
         Err(e) => {
@@ -240,8 +270,8 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_pair(
     identity_json: JString,
     invitation_json: JString,
 ) -> jstring {
-    let result = (|| -> Result<String> {
-        let identity: Identity = serde_json::from_str(&read_jstring(&mut env, &identity_json)?)?;
+    let result = bridge_result(|| -> Result<String> {
+        let identity = parse_identity(&read_jstring(&mut env, &identity_json)?)?;
         let invitation_raw = read_jstring(&mut env, &invitation_json)?;
         let invitation = Invitation::parse(invitation_raw.as_bytes())?;
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -249,7 +279,7 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_pair(
             .build()?;
         let peer = runtime.block_on(trusted::pair(&invitation, &identity))?;
         Ok(serde_json::to_string(&peer)?)
-    })();
+    });
     match result.and_then(|v| Ok(env.new_string(v)?.into_raw())) {
         Ok(v) => v,
         Err(e) => {
@@ -267,9 +297,9 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_probePeer(
     peer_json: JString,
     hint_ip: JString,
 ) -> jstring {
-    let result = (|| -> Result<String> {
-        let identity: Identity = serde_json::from_str(&read_jstring(&mut env, &identity_json)?)?;
-        let peer: Peer = serde_json::from_str(&read_jstring(&mut env, &peer_json)?)?;
+    let result = bridge_result(|| -> Result<String> {
+        let identity = parse_identity(&read_jstring(&mut env, &identity_json)?)?;
+        let peer = parse_peer(&read_jstring(&mut env, &peer_json)?)?;
         let hint = read_jstring(&mut env, &hint_ip)?;
         let hint_ip: Option<Ipv4Addr> = (!hint.trim().is_empty())
             .then(|| hint.trim().parse())
@@ -297,7 +327,7 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_probePeer(
             "features": features
         })
         .to_string())
-    })();
+    });
     match result.and_then(|v| Ok(env.new_string(v)?.into_raw())) {
         Ok(v) => v,
         Err(e) => {
@@ -327,11 +357,10 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_sendShare(
             .unwrap_or_else(|e| e.into_inner())
             .insert(tid, cancel_flag.clone());
 
-        let outcome = (|| -> Result<String> {
-            let identity: Identity =
-                serde_json::from_str(&read_jstring(&mut env, &identity_json)?)?;
-            let peer: Peer = serde_json::from_str(&read_jstring(&mut env, &peer_json)?)?;
-            let item: Share = serde_json::from_str(&read_jstring(&mut env, &item_json)?)?;
+        let outcome = bridge_result(|| -> Result<String> {
+            let identity = parse_identity(&read_jstring(&mut env, &identity_json)?)?;
+            let peer = parse_peer(&read_jstring(&mut env, &peer_json)?)?;
+            let item = parse_share(&read_jstring(&mut env, &item_json)?)?;
             let source = read_jstring(&mut env, &source_path)?;
             let hint = read_jstring(&mut env, &hint_ip)?;
             let hint_ip: Option<Ipv4Addr> = (!hint.trim().is_empty())
@@ -382,7 +411,7 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_sendShare(
                 ))?
             };
             Ok(addr.ip().to_string())
-        })();
+        });
 
         cancels()
             .lock()
@@ -422,9 +451,9 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_startListener(
     peer_json: JString,
     handler: JObject,
 ) -> jlong {
-    let result = (|| -> Result<u64> {
-        let identity: Identity = serde_json::from_str(&read_jstring(&mut env, &identity_json)?)?;
-        let peer: Peer = serde_json::from_str(&read_jstring(&mut env, &peer_json)?)?;
+    let result = bridge_result(|| -> Result<u64> {
+        let identity = parse_identity(&read_jstring(&mut env, &identity_json)?)?;
+        let peer = parse_peer(&read_jstring(&mut env, &peer_json)?)?;
         ensure!(!handler.is_null(), "missing listener handler");
         let jvm = Arc::new(env.get_java_vm()?);
         let handler_ref = Arc::new(env.new_global_ref(&handler)?);
@@ -500,7 +529,7 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_startListener(
                     .remove(&id);
             })?;
         Ok(id)
-    })();
+    });
     match result {
         Ok(id) => id as jlong,
         Err(e) => {
@@ -1260,11 +1289,15 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_request(
     request: JString,
     dest: JString,
 ) -> jstring {
-    let result = (|| -> Result<String> {
-        let identity: Identity = serde_json::from_str(&read_jstring(&mut env, &identity_json)?)?;
-        let peer: Peer = serde_json::from_str(&read_jstring(&mut env, &peer_json)?)?;
-        let hint = read_jstring(&mut env, &hint)?.parse().ok();
-        let item: Share = serde_json::from_str(&read_jstring(&mut env, &request)?)?;
+    let result = bridge_result(|| -> Result<String> {
+        let identity = parse_identity(&read_jstring(&mut env, &identity_json)?)?;
+        let peer = parse_peer(&read_jstring(&mut env, &peer_json)?)?;
+        let hint = read_jstring(&mut env, &hint)?;
+        let hint = (!hint.trim().is_empty())
+            .then(|| hint.trim().parse())
+            .transpose()
+            .context("invalid hint IPv4")?;
+        let item = parse_share(&read_jstring(&mut env, &request)?)?;
         let dest = read_jstring(&mut env, &dest)?;
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1361,12 +1394,47 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_request(
                 _ => anyhow::bail!("PC does not support or allow this feature"),
             }
         })
-    })();
+    });
     match result.and_then(|v| Ok(env.new_string(v)?.into_raw())) {
         Ok(s) => s,
         Err(e) => {
             throw_io(&mut env, e.to_string());
             std::ptr::null_mut()
         }
+    }
+}
+
+#[cfg(test)]
+mod bridge_tests {
+    use super::*;
+
+    #[test]
+    fn malformed_input_is_rejected_before_network_or_storage() -> Result<()> {
+        for bad in [
+            "",
+            "null",
+            "{}",
+            "[]",
+            "{",
+            "\u{0}",
+            r#"{"kind":"Unknown"}"#,
+        ] {
+            assert!(parse_identity(bad).is_err());
+            assert!(parse_peer(bad).is_err());
+            assert!(parse_share(bad).is_err());
+        }
+        assert!(parse_peer(r#"{"name":"","certificate":[]}"#).is_err());
+        assert!(parse_share(r#"{"kind":"Text","text":""}"#).is_err());
+        assert!(parse_share(&"x".repeat(meldhop_protocol::FRAME_LIMIT + 1)).is_err());
+        let identity = Identity::create("Test host".into())?;
+        let valid = serde_json::to_string(&identity.peer)?;
+        assert_eq!(parse_peer(&valid)?.name, "Test host");
+        Ok(())
+    }
+
+    #[test]
+    fn bridge_translates_unexpected_unwind_to_error() {
+        let result = bridge_result::<()>(|| panic!("synthetic failure"));
+        assert_eq!(result.unwrap_err().to_string(), "Native operation failed");
     }
 }
