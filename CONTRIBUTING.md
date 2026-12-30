@@ -8,19 +8,47 @@ Please review our [Code of Conduct](CODE_OF_CONDUCT.md) and [Security Policy](SE
 
 ## Development Setup
 
+### First contribution
+
+Choose an [open starter issue](https://github.com/AshishBytes/MeldHop/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) or a small improvement you can explain and test. Check for an existing PR. For a private security report, follow [SECURITY.md](SECURITY.md).
+
+1. Install Git. Fork [MeldHop](https://github.com/AshishBytes/MeldHop/fork) on GitHub.
+2. Replace `YOUR-LOGIN` below with your GitHub username. Run the remaining commands from the repository root.
+
+```sh
+git clone https://github.com/YOUR-LOGIN/MeldHop.git
+cd MeldHop
+git remote add upstream https://github.com/AshishBytes/MeldHop.git
+git fetch upstream main
+git switch -c fix/first-change upstream/main
+git status --short
+```
+
+A fresh checkout should print no changed paths. GitHub's ZIP download lacks branch history. Use a clone for a pull request.
+
+| What you want to change | Tools to start with | First useful check |
+| --- | --- | --- |
+| Documentation | PowerShell 7 | `pwsh -NoProfile -File scripts/check-links.ps1` |
+| Website downloads | Node.js 22+ | `node --test scripts/automation/downloads.test.cjs` |
+| Protocol | Stable Rust, native linker | `cargo test --locked -p meldhop-protocol` |
+| Transport or CLI | Stable Rust, C compiler, local UDP sockets | `cargo test --locked -p meldhop-transfer -p meldhop` |
+| Windows desktop | Windows, Rust MSVC, Visual Studio C++ tools and Windows SDK | `cargo test --locked -p meldhop-desktop` |
+| Android | Rust, JDK 17, Gradle 8.7, SDK 35 and NDK r27 | Follow the Android instructions below |
+
+On Linux or macOS you can contribute to the CLI and shared Rust crates. Windows gates desktop code with `cfg(windows)`. A zero-test desktop result on Linux gives no Windows UI coverage. You can run the shared tests without accounts, signing keys, paired devices or a running desktop app. The first dependency download needs internet access.
+
 ### Prerequisites
 
-- **Rust toolchain (stable, Edition 2024):** Install via [rustup](https://rustup.rs/) with `rustfmt` and `clippy`:
-  ```powershell
-  rustup component add rustfmt clippy
-  ```
-- **Windows builds (MSVC recommended):** Visual Studio 2022 Build Tools with the Desktop Development with C++ workload and Windows SDK. For Windows ARM64 cross-compilation (`aarch64-pc-windows-msvc`), also include MSVC ARM64 build tools and Clang/LLVM (`clang` is required by `ring`).
-- **Android builds:**
-  - Android Rust target: `rustup target add aarch64-linux-android`
-  - Android NDK 27+ (or 30.0.16248370)
-  - JDK 17
-  - Gradle 8.7+
-  - Android SDK Platform 35 and Build Tools 35.0.0
+Install [Rust with rustup](https://rustup.rs/). For Linux, install a native C toolchain such as Debian's `build-essential`. On Windows, use a Visual Studio 2022 Developer PowerShell with Desktop development with C++ and the Windows SDK. Windows ARM64 cross-compilation additionally uses the ARM64 MSVC tools and Clang/LLVM.
+
+```sh
+rustup toolchain install stable --profile minimal --component rustfmt,clippy
+rustc --version
+cargo --version
+cargo test --locked -p meldhop-protocol
+```
+
+Use a current stable compiler for Edition 2024. If your directory has another default, use `cargo +stable` in place of `cargo`. Keep the checked-in lockfile unless your change intentionally updates dependencies.
 
 ### Workspace Layout
 
@@ -47,44 +75,58 @@ See [AGENTS.md](AGENTS.md) for strict crate boundary rules.
 
 ## Required Local Checks
 
-Every pull request targeting `main` must pass all formatting, lint, test, and build checks locally before review:
+Run the checks for the code you changed. State the commands, platform, results and any skipped checks in your PR. Check the [CI matrix](.github/workflows/ci.yml) for the remaining platforms.
 
-### 1. Rust Formatting, Linting, and Tests
+### Shared Rust and CLI
 
-```powershell
-# Format check
+```sh
 cargo fmt --all -- --check
-
-# Clippy lints (warnings are denied)
 cargo clippy --workspace --all-targets --locked -- -D warnings
-
-# Workspace unit and integration tests
 cargo test --workspace --locked
-
-# Markdown relative links and images check
-.\scripts\check-links.ps1
-
-# Windows release binaries
-cargo build --locked --release -p meldhop
-cargo build --locked --release -p meldhop-desktop
+cargo run --locked -p meldhop -- --help
 ```
 
-### 2. Android NDK & APK Build (when touching protocol, transfer, JNI, or Android UI)
+On Windows, also run `cargo build --locked --release -p meldhop -p meldhop-desktop`. To include Windows version resources, put LLVM's `llvm-rc` on PATH and run from a Developer PowerShell with the SDK headers available.
+
+### Android
+
+Install JDK 17 and **Gradle 8.7** on PATH. This repository uses the system Gradle command. Set `JAVA_HOME` to that JDK and `ANDROID_HOME` to your SDK directory before building. Install Android SDK Command-line Tools and put its `bin` directory on PATH. Use an SDK and NDK on the build host, with no Windows cross-linker overrides in the Android shell.
 
 ```powershell
-# Cross-compile Rust JNI library for arm64-v8a (API 24+)
-.\scripts\build-android.ps1 -Ndk C:\Android\Sdk\ndk\27.0.12077973
-
-# Assemble Android APK
-$env:ANDROID_HOME = "C:\Android\Sdk"
-$env:ANDROID_NDK_HOME = "C:\Android\Sdk\ndk\27.0.12077973"
-$env:JAVA_HOME = "C:\Program Files\Java\jdk-17"
-gradle -p apps/android :app:assembleDebug
+java -version
+gradle --version
+sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973"
+rustup target add aarch64-linux-android
+$env:ANDROID_NDK_HOME = Join-Path $env:ANDROID_HOME 'ndk/27.0.12077973'
+.\scripts\build-android.ps1 -Ndk $env:ANDROID_NDK_HOME
+gradle -p apps/android :app:assembleCoreDebug :app:testCoreDebugUnitTest :app:lintCoreDebug
 ```
 
-### 3. CLI Loopback & Physical Hotspot Verification
+On Linux x86_64, use the same SDK packages and Rust target. Run `bash scripts/automation/android.sh debug` in place of the PowerShell cross-build, then run the Gradle test and lint tasks. The native step supplies `target/aarch64-linux-android/release/libmeldhop_android.so`. If staging reports a missing input, rebuild that library from the repository root with the default Cargo target directory.
 
-For changes affecting the protocol or transfer state machine, run the CLI loopback check and (when modifying transport/pairing flows) follow [docs/hotspot-test.md](docs/hotspot-test.md) and [docs/trusted-sharing.md](docs/trusted-sharing.md).
+| Variant | Gradle task | Output under `apps/android/app/build/outputs/apk/` |
+| --- | --- | --- |
+| Core · public feature set | `:app:assembleCoreDebug` | `core/debug/app-core-debug.apk` |
+| Full · extra opt-in phone services | `:app:assembleFullDebug` | `full/debug/app-full-debug.apk` |
+
+Keep development APKs on a test profile or spare device. A debug signing key cannot upgrade an official install. Uninstalling an official build can remove pairing and history.
+
+### Transfer checks
+
+Use the [two-terminal example](README.md#building-from-source) for a local transfer. Compare both hashes and confirm receipt. A socket permission error indicates a blocked local test environment. Retry on a host that permits loopback UDP. For transport or pairing changes, follow the [physical hotspot](docs/hotspot-test.md) and [trusted sharing](docs/trusted-sharing.md) procedures with disposable files and consented devices. Never attach invitation files or real personal data.
+
+### Send your change for review
+
+```sh
+git diff --check
+git status --short
+git add -- path/to/changed-file
+git diff --cached
+git commit -m "docs: clarify first build"
+git push -u origin HEAD
+```
+
+Replace the path and commit message with your own. Open a PR from your fork to `AshishBytes/MeldHop:main` and complete the template. Include screenshots for UI work, with private information removed.
 
 ---
 
@@ -115,7 +157,7 @@ For changes affecting the protocol or transfer state machine, run the CLI loopba
 
 ## Automation and required checks
 
-Open pull requests against `main`. Wait for **CI result**. The platform jobs retain their existing display names. The aggregate expects the exact result for each job and fails on a missing plan, failure, cancellation or unexpected skip. See the [trigger and permission matrix](docs/automation-audit.md) for routing, rollout and operational checks.
+Open pull requests against `main`. Wait for **CI result** and **CodeQL**. The platform jobs retain their existing display names. The aggregate expects the exact result for each job and fails on a missing plan, failure, cancellation or unexpected skip. See the [trigger and permission matrix](docs/automation-audit.md) for routing, rollout and operational checks.
 
 For changes to automation, use Python 3.11+, Node.js 22+, PowerShell 7 and actionlint. Run from the repository root.
 
