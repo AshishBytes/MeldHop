@@ -98,7 +98,7 @@ Grab both apps from the [latest stable release](https://ashishbytes.github.io/Me
 | --- | --- |
 | Windows (Intel/AMD) | `meldhop-windows-x64-<tag>-setup.exe` or portable `.zip` |
 | Windows on Arm | `meldhop-windows-arm64-<tag>-setup.exe` or portable `.zip` |
-| Android 7.0+ (ARM64) | `meldhop-android-arm64-<tag>.apk` |
+| Android 7.0+ (ARM64) | `meldhop-android-<tag>.apk` |
 
 <details>
 <summary>Windows installation & portable mode</summary>
@@ -112,6 +112,8 @@ Check **Settings → System → About → System type** if unsure of your proces
 
 <details>
 <summary>Android installation & release channels</summary>
+
+The public ARM64 APK is **Core**. It supports sharing, pairing, Workspace, folder access and approved remote controls. The optional **Full** source build adds Android permissions for contacts, call history, phone state, Do Not Disturb and notification access. Those features still require permission on the phone. See the [Android build instructions](CONTRIBUTING.md#android).
 
 Verify the APK checksum, then open it in your file manager. Production releases since v0.2.0 share the same Android signer and package ID (`dev.nexrelay.sender`) so upgrades keep pairing and history intact.
 
@@ -157,6 +159,8 @@ External download handoffs contact the selected HTTPS origin directly. Report vu
 
 ## Building from source
 
+New here? Follow the [first contribution guide](CONTRIBUTING.md#first-contribution). For a quick Rust check on Linux, macOS or Windows, run `cargo test --locked -p meldhop-protocol` from the repository root.
+
 <details>
 <summary>Windows & Rust workspace</summary>
 
@@ -176,12 +180,13 @@ See [docs/roadmap.md](docs/roadmap.md) for Windows GNU / LLVM-MinGW toolchain no
 <details>
 <summary>Android (ARM64 JNI + APK)</summary>
 
-Use JDK 17, Gradle 8.7, Android SDK 35, Build Tools 35.0.0, and the Android NDK in a clean shell without Windows linker overrides:
+Use JDK 17, Gradle 8.7, Android SDK 35, Build Tools 35.0.0 and NDK r27. Set `ANDROID_HOME` to the SDK directory. Run these commands in a clean PowerShell session without Windows linker overrides.
 
 ```powershell
 rustup target add aarch64-linux-android
-.\scripts\build-android.ps1 -Ndk "$env:ANDROID_HOME\ndk\27.0.12077973"
-gradle -p apps/android :app:assembleDebug
+$env:ANDROID_NDK_HOME = Join-Path $env:ANDROID_HOME 'ndk/27.0.12077973'
+.\scripts\build-android.ps1 -Ndk $env:ANDROID_NDK_HOME
+gradle -p apps/android :app:assembleCoreDebug
 ```
 
 </details>
