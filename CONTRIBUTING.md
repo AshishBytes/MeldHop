@@ -151,13 +151,20 @@ Lockfiles, generated outputs, binary assets and missing patches are excluded. Si
 
 ## Release process
 
-The [release workflow](.github/workflows/release.yml) has two entry points. Manual dispatch creates temporary preview artifacts only. Only a protected tag push from a reviewed commit on main can publish. Before the first production run, complete the [maintainer rollout checklist](docs/automation-audit.md) and review [certificate continuity and recovery](docs/code-signing.md).
+Stable releases start with a [generated release PR](.github/workflows/release-pr.yml). Only the repository owner’s merge of that App-authored PR authorizes its protected tag. The existing [Release workflow](.github/workflows/release.yml) still handles signing, packaging, attestation and publication. Manual runs are previews.
 
-1. Pick the intended semantic version. Use `X.Y.Z` for stable or `X.Y.Z-alpha.N`, `X.Y.Z-beta.N` or `X.Y.Z-rc.N` for a numbered prerelease. The unnumbered historical `0.3.0-beta` is a compatibility exception. Never reuse an existing version or tag.
-2. Set the same unprefixed value in `Cargo.toml` under `[workspace.package]` and Android `versionName` in `apps/android/app/build.gradle`. Run `cargo metadata --format-version 1` to refresh workspace package versions in `Cargo.lock`. Review the diff for unrelated dependency changes. Set both version strings in `apps/desktop/meldhop.rc` and its two numeric fields to `X,Y,Z,0`. Installer versions derive from these inputs.
-3. Set Android `versionCode` strictly above every distributed APK, including betas and release candidates. Check all channels and any distribution outside GitHub. The existing sequence is 1, 2, 3, 4, 5, 6 through v0.3.2. Keep application identity and the production signer unchanged.
-4. Keep `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md). Move the relevant changes, including direct commits, to exactly one `## [X.Y.Z] - YYYY-MM-DD` heading, including any prerelease suffix inside the brackets. Lead with a one-sentence user summary before the first subsection. Group actual changes under Added, Changed, Fixed, Security, Deprecated, Removed or Known Issues. Mention platform-specific effects in the entries.
-5. From a full clone with the release tags available, run the checks above and the platform checks. In PowerShell validate your intended tag with the following commands. The dry run only reads local source and history.
+### One-time owner setup
+
+1. Install a dedicated GitHub App on this repository only. Grant **Contents** and **Pull requests** read/write access. Keep the default read-only metadata permission. The App needs no workflow editing permission or signing key.
+2. Create the Actions environment `release-automation`. Restrict deployments to the `main` branch and put the App private key in its environment secret `RELEASE_APP_PRIVATE_KEY`. Add the repository variable `RELEASE_APP_CLIENT_ID` last to enable automation. Never put a key in Git or a PR.
+3. Verify the [release tag rules](https://github.com/AshishBytes/MeldHop/rules/29885229) protect `refs/tags/v*` from updates and deletions. Allow the App to create a new tag while preserving the existing protections. If you replace this ruleset, review its ID and checks in `release_pr.py`.
+4. Confirm the highest Android code distributed outside GitHub. Set the optional repository variable `DISTRIBUTED_ANDROID_CODE` to that integer if applicable. The generator uses one more than the maximum of this floor, the current checkout and published APK tags.
+
+### Review and release
+
+1. Add user-facing notes under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) on main. Use Added, Changed, Fixed, Security, Deprecated, Removed or Known Issues. When empty, the generator uses first-parent commit subjects for review.
+2. Run **Maintain release PR** on main once after setup. Subsequent main pushes refresh `automation/release`. The first stable target is 1.0.0. Later targets increment the patch version. Change notes through normal main PRs. A non-bot tip blocks an automated rewrite.
+3. Check the proposed Cargo manifest and lockfile, both Windows version fields and strings, Android version name and code, and changelog. Review the required CI and CodeQL results, actual device checks and [signer continuity](docs/code-signing.md). From a full clone on the proposed branch, run the read-only validator.
 
 ```powershell
 $tag = Read-Host 'Intended release tag including v'
@@ -165,21 +172,9 @@ python -B scripts/automation/release.py $tag --dry-run
 if ($LASTEXITCODE) { throw 'Release validation failed' }
 ```
 
-6. Commit the reviewed files, push the preparation branch and obtain a passing **CI result** and review. After merge, select **Actions → Release → Run workflow** on the reviewed main commit with channel **release**. Inspect the preview's notes, checksums, disposable APK, both Windows packages and hosted x64 smoke results. There is no manual publication switch.
-7. For a future approved release only, confirm that the preview SHA is still the exact reviewed main commit, the working tree is clean and the tag does not exist locally or remotely. From an updated local main, repeat the dry run and use this explicit, single-tag push with the reviewed SHA.
-
-```powershell
-$reviewed = Read-Host 'Full reviewed main SHA'
-if ($reviewed -notmatch '^[0-9a-f]{40}$' -or (git rev-parse HEAD) -ne $reviewed -or
-    (git branch --show-current) -ne 'main' -or (git status --porcelain)) { throw 'Check main and the working tree' }
-python -B scripts/automation/release.py $tag --dry-run
-if ($LASTEXITCODE) { throw 'Release validation failed' }
-git tag -a $tag $reviewed -m "MeldHop $tag"
-if ($LASTEXITCODE) { throw 'Could not create a new release tag' }
-git -c push.followTags=false push origin "refs/tags/$tag"
-```
-
-8. Monitor Validate → Build → Package → Verify → Publish → Post-verify. Confirm the tag, SHA, six downloads, attestations, latest stable pointer and the subsequent Meld catalogue poll. On any conflict, stop and follow the recovery guide. Never move an existing tag or replace published assets.
+4. Run **Release → Run workflow** on the proposed branch with channel **release**. Review its notes, hashes, temporary APK, both Windows packages and smoke results. Wait for an up-to-date tree before merging.
+5. The owner merges the generated release PR only when ready to publish. The tag job checks the bot, branch, paths, exact tree, current main commit, code and tag protection. It creates one new tag using an App installation token. Monitor **Release** through post-verification, six downloads and the stable pointer.
+6. If the job stops, inspect the exact merged SHA, existing tags and drafts and follow [release recovery](docs/code-signing.md). Never move a tag or overwrite an asset. A repeated tag job leaves a matching tag unchanged. Dispatching **Maintain release PR** only prepares proposals.
 
 ### Manual nightly previews
 

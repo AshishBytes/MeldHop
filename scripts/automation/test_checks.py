@@ -65,7 +65,17 @@ class CheckTests(unittest.TestCase):
             for line in text.splitlines():
                 if line.lstrip("- ").startswith("uses:"):
                     self.assertRegex(line, r"@[0-9a-f]{40} # \S+")
-            if path.name != "release.yml":
+            if path.name == "release-pr.yml":
+                # No signing material is in scope for PR preparation or tagging.
+                key = "private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}"
+                self.assertEqual(text.count(key), 2)
+                self.assertNotIn("secrets.", text.replace(key, ""))
+                self.assertEqual(text.count("environment: release-automation"), 2)
+                self.assertNotIn("pull_request_target", text)
+                self.assertIn("github.event.pull_request.merged_by.login == github.repository_owner", text)
+                self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", text)
+                self.assertNotIn("contents: write", text.replace("permission-contents: write", ""))
+            elif path.name != "release.yml":
                 self.assertNotIn("secrets.", text)
         labeler = (directory / "pr-labels.yml").read_text(encoding="utf8")
         self.assertIn("github.event.pull_request.base.sha", labeler)
