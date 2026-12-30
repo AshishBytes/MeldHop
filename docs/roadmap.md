@@ -59,6 +59,28 @@ The development build uses an isolated GNU-host Rust installation, LLVM-MinGW an
 
 ## Verification record
 
+### v1.0.0 readiness review (30 December 2026)
+
+**Hold the release.** The baseline is [ad6b9b9](https://github.com/AshishBytes/MeldHop/commit/ad6b9b9c7b236a0983c501e4a0fe80140c386b23), one README change after v0.3.2. The [CI run for that commit](https://github.com/AshishBytes/MeldHop/actions/runs/52603838463) skipped both platform jobs. The following checks need evidence from the release candidate.
+
+| Priority | Area | What to verify |
+| --- | --- | --- |
+| Blocker | Android listener | On Android 15 or newer, exercise background operation, startup failure, Stop and reconnect. Check that the notification reflects the actual listener state. |
+| Blocker | Files | Upload from Windows into a writable Android folder. Check collisions, interrupted pulls, a changed source, a damaged partial file and the final SHA-256. Exercise Save on Android 7–9 and on a current device. |
+| Blocker | Workspace | Queue more than 200 items, restart, reconnect and confirm each receipt once. Test repeated text with distinct message IDs, an unavailable source file and a failed database write. Make the recipient clear in Saved messages. |
+| Blocker | Trust and history | Use two disposable profiles. Verify peer switches, forgetting, folder revocation, clipboard retention and Remote denial, disconnect and fresh approval. Follow [trusted sharing acceptance](trusted-sharing.md) and keep sensitive evidence private. |
+| Blocker | Automated checks | Cover pairing refusal, resume, digest failure, history, invalid JNI inputs and a two-process loopback transfer with independent hashes. Exercise Workspace, Files, Devices, Remote, Settings and offline behavior with Android instrumentation and desktop `egui_kittest`. Run Core unit tests and lint in CI. Keep x86_64 emulator support separate from the ARM64 release APK. |
+| Blocker | Release and upgrades | Check interrupted database migration, portable data and bundled notices. Validate the version and changelog PR, increasing Android code and tag creation on the reviewed merge commit. Preserve the [protected-tag and signing checks](code-signing.md). |
+| Blocker | First contribution | Rehearse [the setup](../CONTRIBUTING.md) from a clean checkout, align the Android toolchain and APK names, distinguish Core from Full and check that starter tasks are new. Include the updater privacy note if the updater ships. |
+| Later | Polish | Follow up on the Transfer History badge [#29](https://github.com/AshishBytes/MeldHop/issues/29), folder navigation [#31](https://github.com/AshishBytes/MeldHop/issues/31) and light-theme gallery [#33](https://github.com/AshishBytes/MeldHop/issues/33). |
+
+#### Baseline evidence on Linux
+
+- `python3 -B -m unittest discover -s scripts/automation` ran 19 tests successfully with mocked publication. `node --test scripts/automation/downloads.test.cjs` ran three tests successfully. `python3 -B scripts/automation/checks.py` and `bash -n scripts/automation/android.sh` exited successfully.
+- `python3 -B scripts/automation/release.py v0.3.2 --dry-run` reported Android code 6. The same dry run for v1.0.0 stopped at the expected Cargo version mismatch. No version changes were made.
+- `DownloadTest` and `PhoneIntegrationTest` ran successfully as standalone Java programs on OpenJDK 21 with Java 17 source and target settings. The four Android test sources on main use `main` entry points. Confirm the Gradle test report contains executed tests when enabling `testCoreDebugUnitTest`.
+- Source inventory found 63 Rust test declarations across protocol (11), transfer (17) and Windows desktop (35). Rust, Gradle, PowerShell, emulator, physical hotspot, Windows installer and production signing checks were not run locally. Keep automated, emulator and physical results separate.
+
 ### Native redesign and local appearance preferences (18 December 2026)
 
 Windows GNU and Android ARM64 debug builds from the working tree based on `75a84c4`. Workspace, Files, Devices and Settings are the four visible destinations. Remote remains available from Devices. Appearance is local to the installation, with the Windows catalog following portable mode and Android using SharedPreferences. Existing mode preferences are respected on first use.
