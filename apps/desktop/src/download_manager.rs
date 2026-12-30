@@ -523,7 +523,7 @@ pub(crate) fn run_download_internal(
     } else {
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
     };
-    let agent_w = to_wide("MeldHop/0.2");
+    let agent_w = to_wide(concat!("MeldHop/", env!("CARGO_PKG_VERSION")));
     let session = WinHttpHandle::new(
         unsafe { WinHttpOpen(agent_w.as_ptr(), access_type, ptr::null(), ptr::null(), 0) },
         "WinHttpOpen",
@@ -855,13 +855,25 @@ mod tests {
         // 4. On resume: return new ETag "v2" (resource changed) -> RestartRequired
         // 5. On clean restart: return full payload_v2
         let server = std::thread::spawn(move || {
+            let expected_agent = format!("MeldHop/{}", env!("CARGO_PKG_VERSION"));
             for req_idx in 0..7 {
                 let Ok((mut sock, _)) = listener.accept() else {
                     break;
                 };
                 let mut raw = [0u8; 4096];
-                let n = sock.read(&mut raw).unwrap_or(0);
-                let req = String::from_utf8_lossy(&raw[..n]).to_string();
+                let mut n = 0;
+                while !raw[..n].ends_with(b"\r\n\r\n") {
+                    let read = sock.read(&mut raw[n..]).unwrap();
+                    assert!(read > 0, "incomplete request headers");
+                    n += read;
+                }
+                let req = String::from_utf8_lossy(&raw[..n]);
+                let user_agent = req.lines().find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("User-Agent")
+                        .then_some(value.trim())
+                });
+                assert_eq!(user_agent, Some(expected_agent.as_str()));
                 let range_offset = req
                     .lines()
                     .find(|l| l.to_ascii_lowercase().starts_with("range:"))
@@ -1000,7 +1012,7 @@ mod tests {
             DownloadOutcome::RestartRequired(_)
         ));
 
-        let _ = server.join();
+        server.join().expect("download test server panicked");
         Ok(())
     }
 }
