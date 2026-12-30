@@ -40,6 +40,7 @@ class SenderActivity : Activity() {
         private const val REQ_SCAN_QR = 101
         private const val REQ_PICK_FILES = 102
         private const val REQ_PICK_TREE = 103
+        private const val REQ_SAVE_FILE = 104
         private const val PAIR_PREFIX_LEGACY = "nexrelay-pair:"
         private const val PAIR_PREFIX_MELDHOP = "meldhop-pair:"
     }
@@ -158,8 +159,16 @@ class SenderActivity : Activity() {
     private val thumbCache = LruCache<String, Bitmap>(40)
     private val observer: () -> Unit = { render() }
 
+    private var exportSource: String? = null
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("exportSource", exportSource)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        exportSource = savedInstanceState?.getString("exportSource")
         engine = (application as MeldHopApp).engine
         appearance = Appearance.load(this, engine.store.getPref("theme_mode"))
         theme = ColorScheme.resolve(this, appearance)
@@ -1574,6 +1583,23 @@ class SenderActivity : Activity() {
     @Deprecated("Activity result callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_SAVE_FILE) {
+            val path = exportSource ?: return
+            exportSource = null
+            val uri = data?.data ?: return
+            if (resultCode != RESULT_OK || uri.scheme != "content") return
+            Thread {
+                val saved = runCatching {
+                    checkNotNull(contentResolver.openOutputStream(uri)).use { output ->
+                        File(path).inputStream().use { it.copyTo(output) }
+                    }
+                }.isSuccess
+                runOnUiThread {
+                    Toast.makeText(this, if (saved) "File saved" else "Could not save file", Toast.LENGTH_LONG).show()
+                }
+            }.start()
+            return
+        }
         if (resultCode != RESULT_OK || data == null) return
         when (requestCode) {
             REQ_SCAN_QR -> {
@@ -1694,6 +1720,15 @@ class SenderActivity : Activity() {
 
     private fun exportToDownloadsWithDialog(localPath: String, displayName: String) {
         try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                exportSource = localPath
+                startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = guessMime(displayName)
+                    putExtra(Intent.EXTRA_TITLE, displayName)
+                }, REQ_SAVE_FILE)
+                return
+            }
             val msg = engine.store.exportToDownloads(localPath, displayName, guessMime(displayName))
             UiDraw.themedAlertBuilder(this, theme).setMessage(msg).setPositiveButton("OK", null).show()
         } catch (e: Exception) {

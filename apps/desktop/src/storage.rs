@@ -656,7 +656,7 @@ pub fn list_backfill_messages(
     let mut stmt = db.prepare(
         "SELECT COALESCE(msg_id, 'row-' || id), kind, direction, title, size_bytes, CAST(strftime('%s', arrived) AS INTEGER)
          FROM inbox
-         WHERE receipt IN ('confirmed', 'delivered') AND kind IN ('text', 'clipboard')
+         WHERE receipt IN ('confirmed', 'delivered') AND kind = 'text'
          ORDER BY id DESC LIMIT ?1",
     )?;
     let rows = stmt.query_map([limit.clamp(1, 200)], |r| {
@@ -693,12 +693,10 @@ pub fn merge_backfill_messages(
         } else {
             "sent"
         };
-        let exists_text: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM inbox WHERE title = ?1 AND kind = ?2 AND direction = ?3)",
-            params![&msg.title, &msg.kind, local_dir],
-            |r| r.get(0),
-        )?;
-        if exists_text {
+        if msg.kind != "text"
+            || msg.msg_id.trim().is_empty()
+            || !matches!(msg.direction.as_str(), "sent" | "received")
+        {
             continue;
         }
         let sender = if local_dir == "received" {
@@ -1405,5 +1403,23 @@ fn backfill_dedup_prevents_duplicates_on_reconnect() -> Result<()> {
     assert_eq!(merge_backfill_messages(&pc, "My Nord", &batch)?, 0);
     assert_eq!(list_inbox(&pc)?.len(), 1);
     assert_eq!(list_inbox(&pc)?[0].direction, "received");
+    let mut repeated = batch;
+    repeated[0].msg_id = "fedcba9876543210fedcba9876543210".into();
+    assert_eq!(merge_backfill_messages(&pc, "My Nord", &repeated)?, 1);
+    assert_eq!(merge_backfill_messages(&pc, "My Nord", &repeated)?, 0);
+    repeated[0].kind = "clipboard".into();
+    repeated[0].msg_id = "00000000000000000000000000000000".into();
+    assert_eq!(merge_backfill_messages(&pc, "My Nord", &repeated)?, 0);
+    insert_inbox_item(
+        &pc,
+        "private",
+        "PC",
+        None,
+        "clipboard",
+        "sent",
+        None,
+        "delivered",
+    )?;
+    assert_eq!(list_backfill_messages(&pc, 50)?.len(), 2);
     Ok(())
 }

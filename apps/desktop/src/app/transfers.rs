@@ -169,7 +169,16 @@ impl MeldHopApp {
             matches!(item, Share::Text { .. } | Share::SyncText { .. }) && offline;
         let msg_id = match &item {
             Share::SyncText { msg_id, .. } => Some(msg_id.clone()),
-            Share::Text { .. } => Some(storage::new_message_id()),
+            Share::Text { .. } => match existing_inbox_id {
+                Some(id) => match storage::inbox_msg_id(&self.db, id) {
+                    Ok(mid) => mid,
+                    Err(_) => {
+                        self.error_banner = "Cannot read the queued message.".into();
+                        return None;
+                    }
+                },
+                None => Some(storage::new_message_id()),
+            },
             _ => None,
         };
         let wire_item = if matches!(&item, Share::Text { .. })
@@ -244,8 +253,7 @@ impl MeldHopApp {
                 "sending"
             };
             let id = if let Some(eid) = existing_inbox_id {
-                let _ = storage::update_inbox_receipt(&self.db, eid, initial_receipt, None);
-                Some(eid)
+                storage::update_inbox_receipt(&self.db, eid, initial_receipt, None).map(|_| eid)
             } else {
                 storage::insert_inbox_item_with_msg_id(
                     &self.db,
@@ -258,21 +266,24 @@ impl MeldHopApp {
                     initial_receipt,
                     msg_id.as_deref(),
                 )
-                .ok()
             };
-            if let Some(id) = id {
-                self.retry_sources.insert(id, retry_payload);
-                if let Ok(items) = storage::list_inbox(&self.db) {
-                    self.inbox_items = items;
-                }
+            let Ok(id) = id else {
+                self.error_banner = "Could not save the outbox. Your draft is still here.".into();
+                return None;
+            };
+            self.retry_sources.insert(id, retry_payload);
+            if let Ok(items) = storage::list_inbox(&self.db) {
+                self.inbox_items = items;
             }
-            id
+            Some(id)
         } else {
             existing_inbox_id
         };
         if is_queueable_note {
-            self.compose_text.clear();
-            self.reply_quote = None;
+            if existing_inbox_id.is_none() {
+                self.compose_text.clear();
+                self.reply_quote = None;
+            }
             return None;
         }
         let label = match &wire_item {
@@ -542,7 +553,31 @@ impl MeldHopApp {
         self.attachment_removed_hint = false;
         let mut batch: Vec<(i64, String, PathBuf)> = Vec::with_capacity(staged.len());
         let mut sizes: Vec<(i64, u64)> = Vec::with_capacity(staged.len());
+        // Persist the selected bytes. Reopening a user's original path on reconnect
+        // could send an unrelated replacement file.
+        let mut snapshots = Vec::new();
         for (name, path, size) in staged {
+            let path = if offline {
+                let outbox = self.root.join("outbox");
+                let snapshot = (|| -> Result<_> {
+                    std::fs::create_dir_all(&outbox)?;
+                    let mut file = tempfile::NamedTempFile::new_in(&outbox)?;
+                    let mut source = std::fs::File::open(path)?;
+                    let copied = std::io::copy(&mut source, &mut file)?;
+                    anyhow::ensure!(copied == size, "File size changed during staging");
+                    file.as_file().sync_all()?;
+                    Ok(file.into_temp_path())
+                })();
+                let Ok(snapshot) = snapshot else {
+                    self.error_banner = "Could not stage the file for offline delivery.".into();
+                    return;
+                };
+                let path = snapshot.to_path_buf();
+                snapshots.push(snapshot);
+                path
+            } else {
+                path
+            };
             match storage::insert_inbox_item(
                 &self.db,
                 &name,
@@ -554,14 +589,6 @@ impl MeldHopApp {
                 if offline { "queued" } else { "sending" },
             ) {
                 Ok(inbox_id) => {
-                    self.retry_sources.insert(
-                        inbox_id,
-                        RetryPayload::File {
-                            name: name.clone(),
-                            path: path.clone(),
-                            size,
-                        },
-                    );
                     sizes.push((inbox_id, size));
                     batch.push((inbox_id, name, path));
                 }
@@ -571,9 +598,31 @@ impl MeldHopApp {
                 }
             }
         }
-        if let Err(e) = tx.commit() {
-            self.error_banner = e.to_string();
+        let mut persisted = Vec::with_capacity(snapshots.len());
+        let commit = (|| -> Result<()> {
+            for snapshot in snapshots {
+                persisted.push(snapshot.keep()?);
+            }
+            tx.commit()?;
+            Ok(())
+        })();
+        if let Err(err) = commit {
+            // Only remove app-owned copies created by this attempted batch.
+            for path in persisted {
+                let _ = std::fs::remove_file(path);
+            }
+            self.error_banner = err.to_string();
             return;
+        }
+        for ((id, name, path), (_, size)) in batch.iter().zip(&sizes) {
+            self.retry_sources.insert(
+                *id,
+                RetryPayload::File {
+                    name: name.clone(),
+                    path: path.clone(),
+                    size: *size,
+                },
+            );
         }
         self.staged_files.clear();
         if let Ok(items) = storage::list_inbox(&self.db) {
@@ -935,5 +984,51 @@ impl MeldHopApp {
         if close {
             self.preview_modal = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod outbox_tests {
+    use super::*;
+
+    #[test]
+    fn failed_commit_removes_only_snapshots_and_keeps_the_draft() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let peer = Identity::create("Offline phone".into())?.peer;
+        let mut app = MeldHopApp::from_profile(
+            Arc::new(Runtime::new()?),
+            dir.path().to_owned(),
+            Some(peer.clone()),
+            vec![peer],
+            None,
+        )?;
+        let source = dir.path().join("sample.txt");
+        std::fs::write(&source, b"selected")?;
+        app.queue_paths(std::slice::from_ref(&source));
+        // Fail at COMMIT, after SQLite has accepted the insert.
+        app.db.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE expected_key (id INTEGER PRIMARY KEY);
+             CREATE TABLE missing_key (id INTEGER REFERENCES expected_key(id) DEFERRABLE INITIALLY DEFERRED);
+             CREATE TRIGGER fail_outbox AFTER INSERT ON inbox BEGIN
+                 INSERT INTO missing_key VALUES (1);
+             END;",
+        )?;
+        let ctx = egui::Context::default();
+        app.send_staged_files(&ctx);
+        assert!(!app.error_banner.is_empty());
+        assert_eq!(app.staged_files.len(), 1);
+        assert!(app.retry_sources.is_empty());
+        assert!(storage::list_inbox(&app.db)?.is_empty());
+        assert_eq!(std::fs::read_dir(dir.path().join("outbox"))?.count(), 0);
+        assert_eq!(std::fs::read(&source)?, b"selected");
+        app.db.execute_batch("DROP TRIGGER fail_outbox")?;
+        app.send_staged_files(&ctx);
+        assert!(app.staged_files.is_empty());
+        let item = &app.inbox_items[0];
+        assert_eq!(item.receipt, "queued");
+        std::fs::write(&source, b"replaced")?;
+        assert_eq!(std::fs::read(item.file.as_ref().unwrap())?, b"selected");
+        Ok(())
     }
 }

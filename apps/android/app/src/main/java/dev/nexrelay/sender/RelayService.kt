@@ -15,13 +15,10 @@ class RelayService : Service() {
 
         fun startIfPossible(context: Context) {
             val intent = Intent(context, RelayService::class.java)
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
-                }
-            } catch (_: Exception) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                checkNotNull(context.startForegroundService(intent))
+            } else {
+                checkNotNull(context.startService(intent))
             }
         }
 
@@ -42,7 +39,7 @@ class RelayService : Service() {
         }
 
         val engine = (application as MeldHopApp).engine
-        if (engine.peerJson == null) {
+        if (engine.peerJson == null || !engine.hasListener()) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -70,8 +67,12 @@ class RelayService : Service() {
         try {
             startForeground(NOTIF_ID, notif)
         } catch (_: Exception) {
+            engine.receiverStartFailed()
+            stopSelf()
+            return START_NOT_STICKY
         }
-        return START_STICKY
+        // A null-intent restart cannot recreate a native listener or its peer safely.
+        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

@@ -426,6 +426,7 @@ class DevicesScreen(
             if (clipboardHistoryExpanded) {
                 addView(UiKit.secondaryButton(activity, theme, "Clear 7-day history") {
                     engine.store.clearClipboard()
+                    android.widget.Toast.makeText(activity, "Clipboard cleared. Shared messages remain in Workspace.", android.widget.Toast.LENGTH_LONG).show()
                     cb.requestReRender()
                 }, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT

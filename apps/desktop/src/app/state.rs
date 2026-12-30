@@ -1425,6 +1425,7 @@ impl eframe::App for MeldHopApp {
 
         // Ctrl+V pastes clipboard image directly into the composer when in Workspace.
         if self.tab == NavTab::Workspace
+            && !self.saved_only
             && self.clipboard_modal.is_none()
             && self.preview_modal.is_none()
             && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::V))
@@ -1444,7 +1445,7 @@ impl eframe::App for MeldHopApp {
                 .filter_map(|f| f.path.clone())
                 .collect()
         });
-        if !dropped.is_empty() {
+        if !dropped.is_empty() && !(self.tab == NavTab::Workspace && self.saved_only) {
             if self.tab == NavTab::Files
                 && self.files_tab == FilesSubTab::PairedDevice
                 && let Some(root) = self.phone_current_root.clone()
@@ -1547,7 +1548,10 @@ impl MeldHopApp {
 
         self.render_sidebar(ctx);
 
-        if self.tab == NavTab::Workspace && self.workspace_subview == WorkspaceSubView::Chat {
+        if self.tab == NavTab::Workspace
+            && !self.saved_only
+            && self.workspace_subview == WorkspaceSubView::Chat
+        {
             self.render_workspace_composer(ctx);
         }
 

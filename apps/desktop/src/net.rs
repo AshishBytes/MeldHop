@@ -470,6 +470,11 @@ async fn handle_share(
                     .await;
             }
             let frame = tokio::task::spawn_blocking(crate::device::capture_screen_frame).await??;
+            anyhow::ensure!(
+                reply.connected() && storage::read_peer_permissions(&db)?.allow_remote_control
+                    && crate::device::is_valid_session(&sid, peer),
+                "Session revoked"
+            );
             reply.send_json(&frame).await
         }
         Share::Stream{manifest}=>{

@@ -23,6 +23,14 @@ use meldhop_transfer::{
 };
 use tokio::sync::oneshot;
 
+struct StagedFile(PathBuf);
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 static CANCELS: OnceLock<Mutex<HashMap<u64, Arc<AtomicBool>>>> = OnceLock::new();
 static LISTENERS: OnceLock<Mutex<HashMap<u64, oneshot::Sender<()>>>> = OnceLock::new();
 static NEXT_LISTENER: AtomicU64 = AtomicU64::new(1);
@@ -955,54 +963,53 @@ async fn handle_incoming(
             .await??;
             reply.send_json(&digest).await
         }
-        Share::PullFile { root_id, file_id } => {
-            let root_id = root_id.clone();
-            let file_id = file_id.clone();
-            let reply = share.receive(None).await?;
-            let jvm_c = jvm.clone();
-            let handler_c = handler.clone();
-            let staged_path = tokio::task::spawn_blocking(move || {
-                call_str_returning_str(
-                    &jvm_c,
-                    &handler_c,
-                    "stagePullFile",
-                    "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-                    &[&root_id, &file_id],
-                )
-            })
-            .await??;
-            let send_result = reply
-                .send_file_stream(Path::new(&staged_path), None, None)
-                .await;
-            let _ = std::fs::remove_file(&staged_path);
-            send_result.map(|_| ())
-        }
-        Share::PullFileRange {
-            root_id,
-            file_id,
-            offset,
+        Share::PullFile { root_id, file_id }
+        | Share::PullFileRange {
+            root_id, file_id, ..
         } => {
-            let root_id = root_id.clone();
-            let file_id = file_id.clone();
-            let offset = *offset;
+            let root = root_id.clone();
+            let id = file_id.clone();
+            let offset = match &share.item {
+                Share::PullFileRange { offset, .. } => Some(*offset),
+                _ => None,
+            };
             let reply = share.receive(None).await?;
-            let jvm_c = jvm.clone();
-            let handler_c = handler.clone();
+            let (vm, cb, grant) = (jvm.clone(), handler.clone(), root.clone());
             let staged_path = tokio::task::spawn_blocking(move || {
                 call_str_returning_str(
-                    &jvm_c,
-                    &handler_c,
+                    &vm,
+                    &cb,
                     "stagePullFile",
                     "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-                    &[&root_id, &file_id],
+                    &[&grant, &id],
                 )
             })
             .await??;
-            let send_result = reply
-                .send_file_range(Path::new(&staged_path), offset, None, None)
-                .await;
-            let _ = std::fs::remove_file(&staged_path);
-            send_result.map(|_| ())
+            let staged = StagedFile(PathBuf::from(staged_path));
+            let verify = || -> Result<()> {
+                let granted = call_str_returning_str(
+                    jvm,
+                    handler,
+                    "verifyReadGrant",
+                    "(Ljava/lang/String;)Ljava/lang/String;",
+                    &[&root],
+                )?;
+                ensure!(granted == "ok", "Folder access revoked");
+                Ok(())
+            };
+            verify()?;
+            let mut sending = std::pin::pin!(async {
+                match offset {
+                    Some(start) => reply.send_file_range(&staged.0, start, None, None).await,
+                    None => reply.send_file_stream(&staged.0, None, None).await,
+                }
+            });
+            loop {
+                tokio::select! {
+                    sent = &mut sending => return sent.map(|_| ()),
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(150)) => verify()?,
+                }
+            }
         }
         Share::UploadFile {
             root_id,
@@ -1029,6 +1036,7 @@ async fn handle_incoming(
             .await??;
             let dest = PathBuf::from(&dest_str);
             let reply = share.receive(Some(&dest)).await?;
+            let _staged = StagedFile(dest);
             let jvm_c = jvm.clone();
             let handler_c = handler.clone();
             let _ = tokio::task::spawn_blocking(move || {

@@ -377,15 +377,20 @@ async fn store_payload(
 }
 
 pub(crate) async fn store_file_append(
-    stream: &mut RecvStream,
+    stream: &mut (impl tokio::io::AsyncRead + Unpin),
     part_path: &Path,
     destination: &Path,
     offset: u64,
+    full_digest: Option<&str>,
     cancel: Option<&AtomicBool>,
     progress: Option<&ProgressCallback>,
 ) -> Result<u64> {
     use meldhop_protocol::STREAM_LIMIT;
     use tokio::io::{AsyncSeekExt, SeekFrom};
+    ensure!(
+        offset == 0 || full_digest.is_some(),
+        "resume requires complete file digest"
+    );
     let mut header = [0u8; 16];
     stream.read_exact(&mut header).await?;
     let total_size = u64::from_be_bytes(header[..8].try_into()?);
@@ -422,9 +427,8 @@ pub(crate) async fn store_file_append(
             "transfer cancelled"
         );
         let limit = remaining.min(BUFFER as u64) as usize;
-        let Some(count) = stream.read(&mut buffer[..limit]).await? else {
-            bail!("incomplete resumed payload");
-        };
+        let count = stream.read(&mut buffer[..limit]).await?;
+        ensure!(count != 0, "incomplete resumed payload");
         hash.update(&buffer[..count]);
         file.write_all(&buffer[..count]).await?;
         remaining -= count as u64;
@@ -439,13 +443,23 @@ pub(crate) async fn store_file_append(
         hash.finish().as_ref() == expected,
         "resumed payload digest mismatch"
     );
-    ensure!(
-        stream.read(&mut buffer[..1]).await?.is_none(),
-        "trailing data"
-    );
+    ensure!(stream.read(&mut buffer[..1]).await? == 0, "trailing data");
     file.flush().await?;
     file.sync_all().await?;
     drop(file);
+    if let Some(expected) = full_digest {
+        let partial = part_path.to_path_buf();
+        let actual = tokio::task::spawn_blocking(move || sha256_file_hex(&partial)).await??;
+        if !actual.eq_ignore_ascii_case(expected) {
+            // The source or prefix changed. A retry must start from zero.
+            tokio::fs::remove_file(part_path).await?;
+            bail!("complete file digest mismatch, retry from the beginning");
+        }
+    }
+    ensure!(
+        !cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)),
+        "transfer cancelled"
+    );
     let part = part_path.to_path_buf();
     let dest = destination.to_path_buf();
     tokio::task::spawn_blocking(move || -> Result<()> {
@@ -475,6 +489,32 @@ pub(crate) async fn store_file_append(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn resumed_pull_rejects_damaged_prefix_even_with_valid_suffix() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let part = tmp.path().join("partial");
+        let dest = tmp.path().join("result");
+        std::fs::write(&part, b"bad")?;
+        let mut frame = Vec::from(7u64.to_be_bytes());
+        frame.extend_from_slice(&4u64.to_be_bytes());
+        frame.extend_from_slice(b"tail");
+        frame.extend_from_slice(&sha256_bytes(b"tail"));
+        let error = store_file_append(
+            &mut frame.as_slice(),
+            &part,
+            &dest,
+            3,
+            Some(&sha256_hex(b"oldtail")),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("complete file digest mismatch"));
+        assert!(!dest.exists() && !part.exists());
+        Ok(())
+    }
     use tempfile::tempdir;
 
     fn receiver() -> Receiver {
