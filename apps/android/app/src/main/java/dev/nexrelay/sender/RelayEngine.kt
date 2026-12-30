@@ -500,8 +500,8 @@ class RelayEngine(private val context: Context) {
                 check(activeTransferId == 0L) { "Finish sending first." }
                 val approvedPeer = RelayBridge.pair(identityJson(), invitationJson)
                 stopListener()
-            vault.save("peer", approvedPeer)
-            if (ip != null) vault.save("ip-" + deviceId(approvedPeer), ip)
+                vault.save("peer", approvedPeer)
+                if (ip != null) vault.save("ip-" + deviceId(approvedPeer), ip)
                 reloadPeer()
                 ensureListenerStarted()
                 probePeer()
