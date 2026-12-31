@@ -370,7 +370,9 @@ class WorkspaceScreen(
                 role(Type.BodyMd)
                 setTextColor(if (isLink) link else body)
                 maxWidth = (maxBubbleWidth - d(Dimen.md) * 2).coerceAtLeast(d(120))
-                breakStrategy = android.text.Layout.BREAK_STRATEGY_SIMPLE
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    breakStrategy = android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE
+                }
                 if (isLink) {
                     text = item.title
                     maxLines = 4
