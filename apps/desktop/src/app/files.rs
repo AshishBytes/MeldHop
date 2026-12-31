@@ -44,9 +44,9 @@ impl MeldHopApp {
                             }
                         }
                         if components::secondary_button(ui, &p, "Share Wi-Fi link…").clicked()
-                            && let Some(file) = rfd::FileDialog::new().pick_file()
+                            && let Some(files) = rfd::FileDialog::new().pick_files()
                         {
-                            self.open_lan_share_picker(file);
+                            self.open_lan_share_files(files);
                         }
                     });
                 });

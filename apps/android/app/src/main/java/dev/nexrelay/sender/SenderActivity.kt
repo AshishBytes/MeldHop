@@ -41,6 +41,7 @@ class SenderActivity : Activity() {
         private const val REQ_PICK_FILES = 102
         private const val REQ_PICK_TREE = 103
         private const val REQ_SAVE_FILE = 104
+        private const val REQ_PICK_LAN_SHARE = 105
         private const val PAIR_PREFIX_LEGACY = "nexrelay-pair:"
         private const val PAIR_PREFIX_MELDHOP = "meldhop-pair:"
     }
@@ -127,6 +128,9 @@ class SenderActivity : Activity() {
     private lateinit var devicesScreen: DevicesScreen
     private lateinit var settingsScreen: SettingsScreen
     private lateinit var appUpdater: AppUpdater
+    private lateinit var lanShareServer: LanShareServer
+    private var lanShareDialog: android.app.AlertDialog? = null
+    private var lanShareDialogBody: LinearLayout? = null
 
     // Shared UI state
     private var pendingShareUris: List<Uri> = emptyList()
@@ -254,6 +258,10 @@ class SenderActivity : Activity() {
     }
 
     override fun onDestroy() {
+        lanShareDialog?.dismiss()
+        lanShareDialog = null
+        lanShareServer.onChanged = null
+        lanShareServer.stop()
         appUpdater.onStateChanged = null
         if (engine.remoteHostUiBridge === remoteHost) engine.remoteHostUiBridge = null
         engine.removeObserver(observer)
@@ -400,7 +408,10 @@ class SenderActivity : Activity() {
                 onDlDraftChanged = { u, n ->
                     dlUrlDraft = u
                     dlNameDraft = n
-                }
+                },
+                onPickLanShareFiles = { pickLanShareFiles() },
+                isLanShareActive = { lanShareServer.isActive() },
+                onShowActiveLanShare = { showActiveLanShareDialog() }
             )
         )
 
@@ -433,6 +444,21 @@ class SenderActivity : Activity() {
                 onManualIpDraftChanged = { manualIpDraft = it }
             )
         )
+
+        lanShareServer = LanShareServer(applicationContext).apply {
+            onChanged = {
+                val pending = snapshot().requests.count { it.decision == LanShareServer.Decision.PENDING }
+                if (pending > 0 && lanShareDialog?.isShowing != true) {
+                    showActiveLanShareDialog()
+                } else {
+                    renderActiveLanShareBody()
+                }
+                if (tab == AppTab.FILES && !settingsOpen) {
+                    forceRebuild = true
+                    render()
+                }
+            }
+        }
 
         appUpdater = AppUpdater(applicationContext).apply {
             onStateChanged = {
@@ -1142,6 +1168,17 @@ class SenderActivity : Activity() {
         sharePreviewSheet.addView(sharePreviewSendBtn, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ))
+        sharePreviewSheet.addView(UiKit.secondaryButton(this, theme, "Share via Wi-Fi link (no app)") {
+            val uris = pendingShareUris
+            if (uris.isNotEmpty()) {
+                pendingShareUris = emptyList()
+                renderedShareUrisRef = null
+                updateSharePreviewModal()
+                openLanShareSetupDialog(uris)
+            }
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(Dimen.sm) })
 
         sharePreviewOverlay.addView(sharePreviewSheet, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM
@@ -1595,6 +1632,260 @@ class SenderActivity : Activity() {
         startActivityForResult(intent, REQ_PICK_FILES)
     }
 
+    private fun pickLanShareFiles() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, REQ_PICK_LAN_SHARE)
+    }
+
+    private fun openLanShareSetupDialog(uris: List<Uri>) {
+        val netInfo = NetworkStatus.inspect(this)
+        if (netInfo.ipv4Addresses.isEmpty()) {
+            UiDraw.themedAlertBuilder(this, theme)
+                .setTitle("No Wi-Fi network")
+                .setMessage("Connect to Wi-Fi or turn on hotspot first, then try again.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        var selectedIpIdx = 0
+        var mode = LanShareServer.ApprovalMode.MANUAL_APPROVE
+        var ttlIdx = 0
+        val d = { v: Int -> UiDraw.dp(this, v) }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(d(Dimen.page), d(Dimen.md), d(Dimen.page), d(Dimen.sm))
+        }
+        root.addView(TextView(this).apply {
+            text = if (uris.size == 1) "Sharing 1 file on your local Wi-Fi." else "Sharing ${uris.size} files (individual or .zip)."
+            role(Type.BodyMd)
+            setTextColor(theme.onSurface)
+        })
+        root.addView(TextView(this).apply {
+            text = "Network: ${netInfo.ipv4Addresses[0]}"
+            role(Type.MonoSm)
+            setTextColor(theme.onSurfaceVariant)
+            setPadding(0, d(Dimen.xs), 0, d(Dimen.sm))
+        })
+        val ipGroup = android.widget.RadioGroup(this)
+        if (netInfo.ipv4Addresses.size > 1) {
+            netInfo.ipv4Addresses.forEachIndexed { idx, addr ->
+                ipGroup.addView(android.widget.RadioButton(this).apply {
+                    text = addr
+                    id = idx + 1
+                    isChecked = idx == 0
+                    setTextColor(theme.onSurface)
+                })
+            }
+            ipGroup.setOnCheckedChangeListener { _, checkedId -> selectedIpIdx = (checkedId - 1).coerceAtLeast(0) }
+            root.addView(ipGroup)
+        }
+        val askToggle = android.widget.CheckBox(this).apply {
+            text = "Ask me before each download (recommended)"
+            isChecked = true
+            setTextColor(theme.onSurface)
+            setOnCheckedChangeListener { _, checked ->
+                mode = if (checked) LanShareServer.ApprovalMode.MANUAL_APPROVE else LanShareServer.ApprovalMode.ALLOW_EVERYONE
+            }
+        }
+        root.addView(askToggle)
+        val oneTimeBox = android.widget.CheckBox(this).apply {
+            text = "One-time download (stop after 1 download)"
+            isChecked = false
+            setTextColor(theme.onSurface)
+        }
+        root.addView(oneTimeBox)
+        val pwInput = UiKit.inputField(this, theme, "Optional password / PIN", "") {}.apply {
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        root.addView(pwInput, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = d(Dimen.sm) })
+        val ttlSpinner = android.widget.Spinner(this).apply {
+            adapter = android.widget.ArrayAdapter(
+                this@SenderActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                listOf("Expires in 15 min", "Expires in 1 hour", "Until stopped")
+            )
+            onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                    ttlIdx = pos
+                }
+                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            }
+        }
+        root.addView(ttlSpinner)
+        root.addView(TextView(this).apply {
+            text = "Note: Browser Wi-Fi links use plain HTTP (not encrypted). Use MeldHop pairing for encrypted transfers."
+            role(Type.BodySm)
+            setTextColor(theme.onSurfaceVariant)
+            setPadding(0, d(Dimen.sm), 0, 0)
+        })
+        UiDraw.themedAlertBuilder(this, theme)
+            .setTitle("Share via Wi-Fi link")
+            .setView(android.widget.ScrollView(this).apply { addView(root) })
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Start sharing") { _, _ ->
+                val ip = netInfo.ipv4Addresses.getOrElse(selectedIpIdx) { netInfo.ipv4Addresses[0] }
+                val ttlMin = when (ttlIdx) {
+                    0 -> 15
+                    1 -> 60
+                    else -> null
+                }
+                val res = lanShareServer.start(
+                    bindIp = ip,
+                    uris = uris,
+                    password = pwInput.text.toString(),
+                    initialMode = mode,
+                    oneTimeDownload = oneTimeBox.isChecked,
+                    ttlMinutes = ttlMin
+                )
+                res.onSuccess { showActiveLanShareDialog() }
+                    .onFailure { err ->
+                        Toast.makeText(this, err.message ?: "Could not start Wi-Fi share", Toast.LENGTH_LONG).show()
+                    }
+            }
+            .show()
+    }
+
+    private fun showActiveLanShareDialog() {
+        if (lanShareDialog?.isShowing == true) {
+            renderActiveLanShareBody()
+            return
+        }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(Dimen.page), dp(Dimen.md), dp(Dimen.page), dp(Dimen.sm))
+        }
+        lanShareDialogBody = body
+        renderActiveLanShareBody()
+        lanShareDialog = UiDraw.themedAlertBuilder(this, theme)
+            .setTitle("Wi-Fi share link")
+            .setView(android.widget.ScrollView(this).apply { addView(body) })
+            .setNegativeButton("Hide", null)
+            .setPositiveButton("Stop sharing") { _, _ -> lanShareServer.stop() }
+            .setOnDismissListener {
+                lanShareDialog = null
+                lanShareDialogBody = null
+            }
+            .show()
+    }
+
+    private fun renderActiveLanShareBody() {
+        val body = lanShareDialogBody ?: return
+        val snap = lanShareServer.snapshot()
+        val d = { v: Int -> UiDraw.dp(this, v) }
+        body.removeAllViews()
+        body.addView(TextView(this).apply {
+            text = if (snap.active) "${snap.summaryName} · active" else snap.statusNote
+            role(Type.TitleSm)
+            setTextColor(if (snap.active) theme.onSurface else theme.error)
+        })
+        if (snap.active) {
+            snap.qrBitmap?.let { bmp ->
+                body.addView(ImageView(this).apply {
+                    contentDescription = "Wi-Fi share QR code"
+                    setImageBitmap(bmp)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                }, LinearLayout.LayoutParams(d(190), d(190)).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    topMargin = d(Dimen.sm)
+                    bottomMargin = d(Dimen.sm)
+                })
+            }
+            body.addView(TextView(this).apply {
+                text = snap.url
+                role(Type.MonoSm)
+                setTextColor(theme.primary)
+            })
+            body.addView(UiKit.secondaryButton(this, theme, "Copy link") {
+                copyText(snap.url)
+                Toast.makeText(this, "Link copied", Toast.LENGTH_SHORT).show()
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = d(Dimen.xs) })
+
+            val modeRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, d(Dimen.sm), 0, d(Dimen.xs))
+            }
+            modeRow.addView(UiKit.filterPill(
+                this, theme, "Ask me first",
+                snap.approvalMode == LanShareServer.ApprovalMode.MANUAL_APPROVE
+            ) { lanShareServer.setApprovalMode(LanShareServer.ApprovalMode.MANUAL_APPROVE) },
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                    .apply { marginEnd = d(Dimen.sm) })
+            modeRow.addView(UiKit.filterPill(
+                this, theme, "Allow everyone",
+                snap.approvalMode == LanShareServer.ApprovalMode.ALLOW_EVERYONE
+            ) { lanShareServer.setApprovalMode(LanShareServer.ApprovalMode.ALLOW_EVERYONE) })
+            body.addView(modeRow)
+
+            val meta = buildString {
+                append(if (snap.passwordEnabled) "Password on" else "No password")
+                if (snap.oneTime) append(" · One-time")
+                append(" · ${snap.downloadsCompleted} downloads")
+                snap.expiresInSecs?.let { append(" · ${it / 60}m left") }
+            }
+            body.addView(TextView(this).apply {
+                text = meta
+                role(Type.BodySm)
+                setTextColor(theme.onSurfaceVariant)
+            })
+        }
+        if (snap.requests.isNotEmpty()) {
+            body.addView(TextView(this).apply {
+                text = "Incoming requests"
+                role(Type.LabelLg)
+                setTextColor(theme.onSurface)
+                setPadding(0, d(Dimen.md), 0, d(Dimen.xs))
+            })
+            for (req in snap.requests) {
+                val card = UiKit.surfaceCard(this, theme, padV = Dimen.sm) {
+                    addView(TextView(this@SenderActivity).apply {
+                        text = "${req.clientHint} · ${req.peerIp}"
+                        role(Type.BodySm)
+                        setTextColor(theme.onSurface)
+                    })
+                    when (req.decision) {
+                        LanShareServer.Decision.PENDING -> {
+                            val btns = LinearLayout(this@SenderActivity).apply {
+                                orientation = LinearLayout.HORIZONTAL
+                                setPadding(0, d(Dimen.xs), 0, 0)
+                            }
+                            btns.addView(UiKit.primaryButton(this@SenderActivity, theme, "Approve") {
+                                lanShareServer.setDecision(req.id, LanShareServer.Decision.APPROVED)
+                            }, LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply { marginEnd = d(Dimen.sm) })
+                            btns.addView(UiKit.dangerButton(this@SenderActivity, theme, "Deny") {
+                                lanShareServer.setDecision(req.id, LanShareServer.Decision.DENIED)
+                            })
+                            addView(btns)
+                        }
+                        LanShareServer.Decision.APPROVED -> addView(TextView(this@SenderActivity).apply {
+                            text = "Approved"
+                            role(Type.LabelMd)
+                            setTextColor(theme.success)
+                        })
+                        LanShareServer.Decision.DENIED -> addView(TextView(this@SenderActivity).apply {
+                            text = "Denied"
+                            role(Type.LabelMd)
+                            setTextColor(theme.error)
+                        })
+                    }
+                }
+                body.addView(card, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = d(Dimen.xs) })
+            }
+        }
+    }
+
     @Deprecated("Activity result callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -1660,6 +1951,18 @@ class SenderActivity : Activity() {
                     forceRebuild = true
                     if (engine.peerJson != null) engine.probePeer()
                     render()
+                }
+            }
+            REQ_PICK_LAN_SHARE -> {
+                val uris = mutableListOf<Uri>()
+                val clip = data.clipData
+                if (clip != null) {
+                    for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { uris.add(it) }
+                } else {
+                    data.data?.let { uris.add(it) }
+                }
+                if (uris.isNotEmpty()) {
+                    openLanShareSetupDialog(uris)
                 }
             }
             REQ_PICK_TREE -> {

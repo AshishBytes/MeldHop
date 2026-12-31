@@ -336,8 +336,8 @@ pub struct MeldHopApp {
 
 #[derive(Clone)]
 pub struct LanShareDraft {
-    pub file_path: PathBuf,
-    pub file_name: String,
+    pub file_paths: Vec<PathBuf>,
+    pub summary_name: String,
     pub bind_ip_idx: usize,
     pub password: String,
     pub approval_mode: crate::lan_share::ApprovalMode,
@@ -1663,16 +1663,27 @@ impl MeldHopApp {
     }
 
     pub(super) fn open_lan_share_picker(&mut self, file_path: PathBuf) {
-        let file_name = file_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("shared-file")
-            .to_string();
+        self.open_lan_share_files(vec![file_path]);
+    }
+
+    pub(super) fn open_lan_share_files(&mut self, file_paths: Vec<PathBuf>) {
+        if file_paths.is_empty() {
+            return;
+        }
+        let summary_name = if file_paths.len() == 1 {
+            file_paths[0]
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("shared-file")
+                .to_string()
+        } else {
+            format!("{} files", file_paths.len())
+        };
         self.local_ifaces = net::local_interfaces();
         self.lan_share_error.clear();
         self.lan_share_draft = Some(LanShareDraft {
-            file_path,
-            file_name,
+            file_paths,
+            summary_name,
             bind_ip_idx: 0,
             password: String::new(),
             approval_mode: crate::lan_share::ApprovalMode::ManualApprove,
@@ -1706,7 +1717,7 @@ impl MeldHopApp {
             egui::Modal::new(egui::Id::new("lan_share_setup")).show(ctx, |ui| {
                 ui.heading("Share link on Wi-Fi");
                 ui.label(
-                    RichText::new(format!("File: {}", draft.file_name))
+                    RichText::new(format!("Sharing: {}", draft.summary_name))
                         .role(Type::BodyMd)
                         .color(p.on_surface),
                 );
@@ -1814,7 +1825,7 @@ impl MeldHopApp {
                         match crate::lan_share::LanShareSession::start(
                             &self.runtime,
                             ip,
-                            draft.file_path.clone(),
+                            draft.file_paths.clone(),
                             pw,
                             draft.approval_mode,
                             draft.one_time,
@@ -1866,21 +1877,49 @@ impl MeldHopApp {
             let mut stop_now = false;
             let mut hide_now = false;
             let mut decisions = Vec::new();
+            let mut new_mode = None;
             egui::Modal::new(egui::Id::new("lan_share_active")).show(ctx, |ui| {
                 ui.heading(if snap.active {
                     "Wi-Fi share active"
                 } else {
                     "Wi-Fi share ended"
                 });
+                let files_note = if snap.file_count > 1 {
+                    format!("{} (individual or .zip)", snap.file_name)
+                } else {
+                    snap.file_name.clone()
+                };
                 ui.label(
-                    RichText::new(format!(
-                        "{}  ·  {}",
-                        snap.file_name,
-                        format_bytes(snap.file_size)
-                    ))
-                    .role(Type::BodyMd)
-                    .color(p.on_surface),
+                    RichText::new(format!("{files_note}  ·  {}", format_bytes(snap.file_size)))
+                        .role(Type::BodyMd)
+                        .color(p.on_surface),
                 );
+                if snap.active {
+                    ui.add_space(XS);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Access").role(Type::LabelMd));
+                        if components::filter_pill(
+                            ui,
+                            &p,
+                            snap.approval_mode == crate::lan_share::ApprovalMode::ManualApprove,
+                            "Ask me first",
+                        )
+                        .clicked()
+                        {
+                            new_mode = Some(crate::lan_share::ApprovalMode::ManualApprove);
+                        }
+                        if components::filter_pill(
+                            ui,
+                            &p,
+                            snap.approval_mode == crate::lan_share::ApprovalMode::AllowEveryone,
+                            "Allow everyone",
+                        )
+                        .clicked()
+                        {
+                            new_mode = Some(crate::lan_share::ApprovalMode::AllowEveryone);
+                        }
+                    });
+                }
                 let mode_txt = match snap.approval_mode {
                     crate::lan_share::ApprovalMode::ManualApprove => "Ask before download",
                     crate::lan_share::ApprovalMode::AllowEveryone => "Allow everyone",
@@ -1988,6 +2027,9 @@ impl MeldHopApp {
                     }
                 });
             });
+            if let Some(m) = new_mode {
+                session.set_approval_mode(m);
+            }
             for (rid, dec) in decisions {
                 session.set_decision(&rid, dec);
             }
