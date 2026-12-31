@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 
 def verify(build, kind):
     location, required = {
-        "unit": ("test-results/testCoreDebugUnitTest", {"AppearanceTest", "DownloadTest",
+        "unit": ("test-results/testCoreDebugUnitTest", {"AccessibilityPrefsTest", "AppearanceTest", "DownloadTest",
                 "InboxMigrationTest", "LanSharePolicyTest", "PhoneIntegrationTest", "UpdateManifestTest"}),
         "device": ("outputs/androidTest-results/connected", {"NavigationTest", "BridgeTest"}),
     }[kind]

@@ -285,11 +285,13 @@ class UiFlowLayout(
 }
 
 object UiKit {
+    private fun targetDp(): Int = if (A11yState.current.spaciousControls) 56 else Dimen.target
+
     fun surfaceCard(
         ctx: Context,
         theme: ColorScheme,
         bg: Int = theme.surfaceContainerLow,
-        stroke: Int? = theme.outlineVariant,
+        stroke: Int? = if (A11yState.current.highContrast) theme.outline else theme.outlineVariant,
         radiusDp: Int = Dimen.card,
         padH: Int = Dimen.page,
         padV: Int = Dimen.md,
@@ -354,8 +356,8 @@ object UiKit {
             role(Type.LabelLg)
             setTextColor(if (enabled) theme.onPrimaryContainer else theme.onSurfaceVariant)
             background = UiDraw.pill(ctx, if (enabled) theme.primaryContainer else theme.surfaceContainerHighest, Dimen.full)
-            minimumHeight = d(Dimen.target)
-            minHeight = d(Dimen.target)
+            minimumHeight = d(targetDp())
+            minHeight = d(targetDp())
             minWidth = 0
             setPadding(d(Dimen.md), d(Dimen.sm), d(Dimen.md), d(Dimen.sm))
             minimumWidth = d(Dimen.target)
@@ -385,8 +387,8 @@ object UiKit {
                 if (enabled) theme.outlineVariant else null,
                 Dimen.chip
             )
-            minimumHeight = d(Dimen.target)
-            minHeight = d(Dimen.target)
+            minimumHeight = d(targetDp())
+            minHeight = d(targetDp())
             minWidth = 0
             setPadding(d(Dimen.md), d(Dimen.sm), d(Dimen.md), d(Dimen.sm))
             minimumWidth = d(Dimen.target)
@@ -414,8 +416,8 @@ object UiKit {
             role(Type.LabelLg)
             setTextColor(if (enabled) fg else theme.onSurfaceVariant)
             background = UiDraw.card(ctx, if (enabled) bg else theme.surfaceContainerHighest, stroke, Dimen.bubble)
-            minimumHeight = d(Dimen.target)
-            minHeight = d(Dimen.target)
+            minimumHeight = d(targetDp())
+            minHeight = d(targetDp())
             minWidth = 0
             setPadding(d(Dimen.md), d(Dimen.sm), d(Dimen.md), d(Dimen.sm))
             minimumWidth = d(Dimen.target)
@@ -447,7 +449,7 @@ object UiKit {
             text = label
             setSingleLine()
             isSelected = selected
-            minimumHeight = d(Dimen.target)
+            minimumHeight = d(targetDp())
             gravity = Gravity.CENTER
             role(Type.LabelMd)
             setTextColor(if (selected) theme.onPrimaryContainer else theme.onSurfaceVariant)
@@ -484,7 +486,7 @@ object UiKit {
             ellipsize = TextUtils.TruncateAt.END
             background = UiDraw.card(ctx, bg, border, Dimen.chip)
             setPadding(d(Dimen.md), d(Dimen.sm), d(Dimen.md), d(Dimen.sm))
-            minimumHeight = d(Dimen.target)
+            minimumHeight = d(targetDp())
             gravity = Gravity.CENTER
             minimumWidth = d(Dimen.target)
             isFocusable = true
@@ -535,7 +537,7 @@ object UiKit {
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = d(Dimen.target)
+            minimumHeight = d(targetDp())
             isEnabled = enabled
             setPadding(d(Dimen.xs), d(Dimen.sm), d(Dimen.xs), d(Dimen.sm))
         }

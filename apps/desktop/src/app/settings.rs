@@ -439,7 +439,580 @@ impl MeldHopApp {
         }
     }
 
+    fn render_settings_mode_toggle(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = SM;
+            if components::filter_pill(ui, p, !self.settings_hub_open, "All settings").clicked() {
+                self.settings_hub_open = false;
+            }
+            if components::filter_pill(ui, p, self.settings_hub_open, "Easy Access & Accessibility")
+                .clicked()
+            {
+                self.settings_hub_open = true;
+            }
+        });
+    }
+
+    fn hub_quick_tile(
+        ui: &mut egui::Ui,
+        p: &Palette,
+        spacious: bool,
+        title: &str,
+        subtitle: &str,
+    ) -> bool {
+        let h = if spacious { 58.0 } else { 50.0 };
+        let stroke = if theme::high_contrast_enabled() {
+            Stroke::new(1.5_f32, p.outline)
+        } else {
+            Stroke::NONE
+        };
+        let frame_resp = egui::Frame::new()
+            .fill(p.surface_container)
+            .stroke(stroke)
+            .corner_radius(R_CHIP)
+            .inner_margin(Margin::symmetric(MD as i8, SM as i8))
+            .show(ui, |ui| {
+                ui.set_min_height(h - (SM * 2.0));
+                ui.set_width(ui.available_width());
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(title).role(Type::LabelLg).color(p.on_surface));
+                    ui.label(
+                        RichText::new(subtitle)
+                            .role(Type::BodySm)
+                            .color(p.on_surface_variant),
+                    );
+                });
+            });
+        let resp = ui.interact(
+            frame_resp.response.rect,
+            ui.make_persistent_id(title),
+            egui::Sense::click(),
+        );
+        if resp.hovered() {
+            ui.painter().rect_stroke(
+                frame_resp.response.rect,
+                R_CHIP,
+                Stroke::new(1.5_f32, p.primary),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if resp.has_focus() {
+            ui.painter().rect_stroke(
+                frame_resp.response.rect.expand(FOCUS),
+                R_CHIP,
+                Stroke::new(FOCUS, p.primary),
+                egui::StrokeKind::Outside,
+            );
+        }
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+    }
+
+    fn render_status_preview_chip(
+        ui: &mut egui::Ui,
+        label: &str,
+        fill: Color32,
+        fg: Color32,
+        shape_kind: u8,
+        with_shape: bool,
+    ) {
+        egui::Frame::new()
+            .fill(fill)
+            .corner_radius(R_FULL)
+            .inner_margin(Margin::symmetric(SM as i8, XS as i8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = XS;
+                    let (r, _) =
+                        ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                    let c = r.center();
+                    if with_shape {
+                        match shape_kind {
+                            0 => {
+                                // Check circle for Online
+                                ui.painter().circle_stroke(c, 5.0, Stroke::new(1.3_f32, fg));
+                                ui.painter().line_segment(
+                                    [
+                                        egui::pos2(c.x - 2.3, c.y + 0.1),
+                                        egui::pos2(c.x - 0.6, c.y + 2.0),
+                                    ],
+                                    Stroke::new(1.3_f32, fg),
+                                );
+                                ui.painter().line_segment(
+                                    [
+                                        egui::pos2(c.x - 0.6, c.y + 2.0),
+                                        egui::pos2(c.x + 2.6, c.y - 2.0),
+                                    ],
+                                    Stroke::new(1.3_f32, fg),
+                                );
+                            }
+                            1 => {
+                                // Pause ring for Offline
+                                ui.painter().circle_stroke(c, 5.0, Stroke::new(1.3_f32, fg));
+                                ui.painter().line_segment(
+                                    [
+                                        egui::pos2(c.x - 1.5, c.y - 2.2),
+                                        egui::pos2(c.x - 1.5, c.y + 2.2),
+                                    ],
+                                    Stroke::new(1.3_f32, fg),
+                                );
+                                ui.painter().line_segment(
+                                    [
+                                        egui::pos2(c.x + 1.5, c.y - 2.2),
+                                        egui::pos2(c.x + 1.5, c.y + 2.2),
+                                    ],
+                                    Stroke::new(1.3_f32, fg),
+                                );
+                            }
+                            _ => {
+                                // Exclamation triangle for Failed
+                                let tri = vec![
+                                    egui::pos2(c.x, c.y - 5.0),
+                                    egui::pos2(c.x + 5.0, c.y + 4.2),
+                                    egui::pos2(c.x - 5.0, c.y + 4.2),
+                                    egui::pos2(c.x, c.y - 5.0),
+                                ];
+                                ui.painter().line(tri, Stroke::new(1.3_f32, fg));
+                                ui.painter().line_segment(
+                                    [egui::pos2(c.x, c.y - 1.5), egui::pos2(c.x, c.y + 1.2)],
+                                    Stroke::new(1.3_f32, fg),
+                                );
+                                ui.painter()
+                                    .circle_filled(egui::pos2(c.x, c.y + 2.9), 0.9, fg);
+                            }
+                        }
+                    } else {
+                        ui.painter().circle_filled(c, 3.5, fg);
+                    }
+                    ui.label(RichText::new(label).role(Type::LabelMd).color(fg));
+                });
+            });
+    }
+
+    fn render_accessibility_hub(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let p = self.palette;
+        let max_w = ui.available_width().min(1080.0);
+        let split = max_w >= 780.0;
+
+        ui.vertical_centered(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(max_w, ui.available_height()),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(max_w);
+                    egui::Frame::new()
+                        .fill(p.surface)
+                        .inner_margin(Margin::same(XL as i8))
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("a11y_hub_scroll")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.label(
+                                                RichText::new("Easy Access & Accessibility")
+                                                    .role(Type::HeadlineLg)
+                                                    .color(p.on_surface),
+                                            );
+                                            ui.label(
+                                                RichText::new("Your devices. One workspace. Everyday tools and comfort controls in one split view.")
+                                                    .role(Type::BodySm)
+                                                    .color(p.on_surface_variant),
+                                            );
+                                        });
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                self.render_settings_mode_toggle(ui, &p);
+                                            },
+                                        );
+                                    });
+                                    ui.add_space(LG);
+
+                                    let left = |ui: &mut egui::Ui, app: &mut Self| {
+                                        // Quick Access 2x3 grid
+                                        components::surface_card(&p).show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            components::section_heading(
+                                                ui,
+                                                &p,
+                                                "Quick Access",
+                                                Some("One-click actions for everyday sharing and maintenance."),
+                                            );
+                                            ui.add_space(SM);
+                                            let spacious = app.accessibility.spacious_controls;
+                                            ui.columns(2, |cols| {
+                                                if Self::hub_quick_tile(
+                                                    &mut cols[0],
+                                                    &p,
+                                                    spacious,
+                                                    "Share Wi-Fi link",
+                                                    "Browser download on LAN",
+                                                ) && let Some(files) =
+                                                    rfd::FileDialog::new().pick_files()
+                                                {
+                                                    app.open_lan_share_files(files);
+                                                }
+                                                cols[0].add_space(SM);
+                                                if Self::hub_quick_tile(
+                                                    &mut cols[0],
+                                                    &p,
+                                                    spacious,
+                                                    "Request folder",
+                                                    "Ask paired phone for access",
+                                                ) {
+                                                    app.request_folder_modal =
+                                                        Some((String::new(), false));
+                                                }
+                                                cols[0].add_space(SM);
+                                                if Self::hub_quick_tile(
+                                                    &mut cols[0],
+                                                    &p,
+                                                    spacious,
+                                                    "Received files",
+                                                    "Open local downloads folder",
+                                                ) {
+                                                    app.tab = NavTab::Files;
+                                                    app.files_tab = FilesSubTab::ThisDevice;
+                                                    app.files_split_view = false;
+                                                    app.local_current_dir =
+                                                        Some(app.root.join("files"));
+                                                }
+
+                                                if Self::hub_quick_tile(
+                                                    &mut cols[1],
+                                                    &p,
+                                                    spacious,
+                                                    "Send clipboard",
+                                                    "Review & send text or image",
+                                                ) {
+                                                    app.tab = NavTab::Workspace;
+                                                    app.workspace_subview = WorkspaceSubView::Chat;
+                                                    app.open_clipboard_modal();
+                                                }
+                                                cols[1].add_space(SM);
+                                                if Self::hub_quick_tile(
+                                                    &mut cols[1],
+                                                    &p,
+                                                    spacious,
+                                                    "Pair QR",
+                                                    "Link another nearby device",
+                                                ) {
+                                                    app.tab = NavTab::Devices;
+                                                    app.adding_device = true;
+                                                    app.local_ifaces = net::local_interfaces();
+                                                }
+                                                cols[1].add_space(SM);
+                                                if Self::hub_quick_tile(
+                                                    &mut cols[1],
+                                                    &p,
+                                                    spacious,
+                                                    "Check for updates",
+                                                    "Manual GitHub Releases check",
+                                                ) {
+                                                    app.settings_hub_open = false;
+                                                    app.start_update_check(ctx);
+                                                }
+                                            });
+                                        });
+
+                                        ui.add_space(MD);
+
+                                        // Keyboard shortcuts card
+                                        components::surface_card(&p).show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            components::section_heading(
+                                                ui,
+                                                &p,
+                                                "Keyboard shortcuts",
+                                                Some("Desktop shortcuts active in Workspace and Files."),
+                                            );
+                                            ui.add_space(SM);
+                                            for (key, desc) in [
+                                                ("Ctrl+V", "Paste image"),
+                                                ("Backspace", "Up folder"),
+                                                ("F2", "Rename"),
+                                                ("F5", "Refresh"),
+                                                ("Delete", "Remove selected"),
+                                                ("Esc", "Clear / Close"),
+                                            ] {
+                                                ui.horizontal(|ui| {
+                                                    egui::Frame::new()
+                                                        .fill(p.surface_container_highest)
+                                                        .corner_radius(R_SM)
+                                                        .inner_margin(Margin::symmetric(
+                                                            SM as i8, XS as i8,
+                                                        ))
+                                                        .show(ui, |ui| {
+                                                            ui.label(
+                                                                RichText::new(key)
+                                                                    .role(Type::MonoSm)
+                                                                    .color(p.on_surface),
+                                                            );
+                                                        });
+                                                    ui.add_space(XS);
+                                                    ui.label(
+                                                        RichText::new(desc)
+                                                            .role(Type::BodyMd)
+                                                            .color(p.on_surface_variant),
+                                                    );
+                                                });
+                                                ui.add_space(XS);
+                                            }
+                                        });
+                                    };
+
+                                    let right = |ui: &mut egui::Ui, app: &mut Self| {
+                                        let before = app.accessibility.clone();
+                                        components::surface_card(&p).show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            components::section_heading(
+                                                ui,
+                                                &p,
+                                                "Accessibility controls",
+                                                Some("Adjust readability, contrast, motion, and control spacing."),
+                                            );
+                                            ui.add_space(SM);
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.label(
+                                                    RichText::new("Text size")
+                                                        .role(Type::LabelLg)
+                                                        .color(p.on_surface),
+                                                );
+                                                for scale in [
+                                                    TextScale::Compact,
+                                                    TextScale::Default,
+                                                    TextScale::Large,
+                                                    TextScale::Xl,
+                                                ] {
+                                                    if components::filter_pill(
+                                                        ui,
+                                                        &p,
+                                                        app.accessibility.text_scale == scale,
+                                                        scale.label(),
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        app.accessibility.text_scale = scale;
+                                                    }
+                                                }
+                                            });
+                                            ui.add_space(MD);
+                                            components::toggle_switch(
+                                                ui,
+                                                &p,
+                                                &mut app.accessibility.high_contrast,
+                                                "High contrast borders",
+                                                Some("Stronger outlines and text"),
+                                            );
+                                            ui.add_space(SM);
+                                            components::toggle_switch(
+                                                ui,
+                                                &p,
+                                                &mut app.accessibility.reduce_motion,
+                                                "Reduce motion",
+                                                Some("Skip fades and slides"),
+                                            );
+                                            ui.add_space(SM);
+                                            components::toggle_switch(
+                                                ui,
+                                                &p,
+                                                &mut app.accessibility.spacious_controls,
+                                                "Spacious controls",
+                                                Some("Taller rows and buttons"),
+                                            );
+                                            ui.add_space(SM);
+                                            components::toggle_switch(
+                                                ui,
+                                                &p,
+                                                &mut app.accessibility.always_show_actions,
+                                                "Always show ··· actions",
+                                                Some("Keep message and file menus visible without hovering"),
+                                            );
+                                            ui.add_space(SM);
+                                            components::toggle_switch(
+                                                ui,
+                                                &p,
+                                                &mut app.accessibility.status_labels_and_shapes,
+                                                "Status labels and shapes",
+                                                Some("Always pair color dots with text or icons"),
+                                            );
+                                        });
+
+                                        if app.accessibility != before {
+                                            app.apply_accessibility(ctx);
+                                        }
+
+                                        ui.add_space(MD);
+
+                                        // Live preview card
+                                        let a = app.accessibility.clone();
+                                        let preview_peer = if app.peer.is_some() {
+                                            app.peer_label().to_string()
+                                        } else {
+                                            "My phone".to_string()
+                                        };
+                                        components::surface_card(&p).show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            components::section_heading(
+                                                ui,
+                                                &p,
+                                                "Live preview",
+                                                None,
+                                            );
+                                            ui.add_space(SM);
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing.x = SM;
+                                                Self::render_status_preview_chip(
+                                                    ui,
+                                                    "Online",
+                                                    p.success_container,
+                                                    p.success,
+                                                    0,
+                                                    a.status_labels_and_shapes,
+                                                );
+                                                Self::render_status_preview_chip(
+                                                    ui,
+                                                    "Offline",
+                                                    p.on_warning,
+                                                    p.warning,
+                                                    1,
+                                                    a.status_labels_and_shapes,
+                                                );
+                                                Self::render_status_preview_chip(
+                                                    ui,
+                                                    "Failed",
+                                                    p.error_container,
+                                                    p.on_error_container,
+                                                    2,
+                                                    a.status_labels_and_shapes,
+                                                );
+                                            });
+                                            ui.add_space(MD);
+                                            let bubble_stroke = if a.high_contrast {
+                                                Stroke::new(1.5_f32, p.outline)
+                                            } else {
+                                                Stroke::NONE
+                                            };
+                                            let bubble_pad = if a.spacious_controls {
+                                                LG as i8
+                                            } else {
+                                                MD as i8
+                                            };
+                                            let bubble_resp = egui::Frame::new()
+                                                .fill(p.surface_container)
+                                                .stroke(bubble_stroke)
+                                                .corner_radius(R_CARD)
+                                                .inner_margin(bubble_pad)
+                                                .show(ui, |ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    ui.horizontal(|ui| {
+                                                        ui.vertical(|ui| {
+                                                            ui.label(
+                                                                RichText::new("https://github.com/AshishBytes/MeldHop")
+                                                                    .role(Type::BodyMd)
+                                                                    .color(p.primary)
+                                                                    .underline(),
+                                                            );
+                                                            ui.add_space(XS);
+                                                            ui.horizontal_wrapped(|ui| {
+                                                                if components::soft_button(
+                                                                    ui,
+                                                                    &p,
+                                                                    true,
+                                                                    "Open link",
+                                                                )
+                                                                .clicked()
+                                                                    && let Err(e) =
+                                                                        storage::open_validated_url(
+                                                                            "https://github.com/AshishBytes/MeldHop",
+                                                                        )
+                                                                {
+                                                                    app.error_banner =
+                                                                        e.to_string();
+                                                                }
+                                                                ui.label(
+                                                                    RichText::new(format!(
+                                                                        "{preview_peer} · 5:05 PM"
+                                                                    ))
+                                                                    .role(Type::BodySm)
+                                                                    .color(p.on_surface_variant),
+                                                                );
+                                                            });
+                                                        });
+                                                        ui.with_layout(
+                                                            egui::Layout::right_to_left(
+                                                                egui::Align::Center,
+                                                            ),
+                                                            |ui| {
+                                                                let show_dots =
+                                                                    a.always_show_actions
+                                                                        || ui.rect_contains_pointer(
+                                                                            ui.max_rect().expand(
+                                                                                LG,
+                                                                            ),
+                                                                        );
+                                                                if show_dots {
+                                                                    ui.menu_button("···", |ui| {
+                                                                        ui.label(
+                                                                            RichText::new(
+                                                                                "Preview menu",
+                                                                            )
+                                                                            .role(Type::LabelMd)
+                                                                            .color(
+                                                                                p.on_surface_variant,
+                                                                            ),
+                                                                        );
+                                                                        if ui.button("Copy link").clicked() {
+                                                                            ui.ctx().copy_text(
+                                                                                "https://github.com/AshishBytes/MeldHop".into(),
+                                                                            );
+                                                                            ui.close();
+                                                                        }
+                                                                    });
+                                                                }
+                                                            },
+                                                        );
+                                                    });
+                                                });
+                                            let _ = bubble_resp;
+                                            ui.add_space(XS);
+                                            ui.label(
+                                                RichText::new(if a.always_show_actions {
+                                                    "Menu stays visible without hovering."
+                                                } else {
+                                                    "Hover the preview bubble to show the ··· menu."
+                                                })
+                                                .role(Type::BodySm)
+                                                .color(p.on_surface_variant),
+                                            );
+                                        });
+                                    };
+
+                                    if split {
+                                        ui.columns(2, |cols| {
+                                            left(&mut cols[0], self);
+                                            right(&mut cols[1], self);
+                                        });
+                                    } else {
+                                        left(ui, self);
+                                        ui.add_space(MD);
+                                        right(ui, self);
+                                    }
+                                });
+                        });
+                },
+            );
+        });
+    }
+
     pub(super) fn render_settings(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.settings_hub_open {
+            self.render_accessibility_hub(ui, ctx);
+            return;
+        }
         let p = self.palette;
 
         components::stream(ui, |ui| {
@@ -451,7 +1024,13 @@ impl MeldHopApp {
                     .id_salt("settings_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Settings").role(Type::HeadlineLg));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("Settings").role(Type::HeadlineLg));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                self.render_settings_mode_toggle(ui, &p);
+                            });
+                        });
+                        ui.add_space(SM);
                         components::surface_card(&p).show(ui,|ui|{
                             ui.set_width(ui.available_width());
                             self.appearance_section(ui,ctx);

@@ -1147,7 +1147,11 @@ impl MeldHopApp {
                                 egui::vec2(120.0, 26.0),
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if row_hovered || selected || menu_open {
+                                    if row_hovered
+                                        || selected
+                                        || menu_open
+                                        || self.accessibility.always_show_actions
+                                    {
                                         let mresp = ui.menu_button("···", |ui| {
                                             self.render_entry_context_menu(
                                                 ui,

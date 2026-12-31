@@ -630,7 +630,9 @@ impl MeldHopApp {
                 egui::vec2(SECTION, SECTION),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
-                    if (hovered_zone || menu_open) && !item.is_sending() {
+                    if (hovered_zone || menu_open || self.accessibility.always_show_actions)
+                        && !item.is_sending()
+                    {
                         let menu_resp = ui.menu_button("···", |ui| {
                             self.render_bubble_context_actions(ui, ctx, item);
                         });

@@ -20,6 +20,75 @@ import android.widget.TextView
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
+enum class TextSizePreset(val key: String, val label: String, val scale: Float) {
+    COMPACT("compact", "Compact", 0.92f),
+    DEFAULT("default", "Default", 1.0f),
+    LARGE("large", "Large", 1.15f),
+    XL("xl", "XL", 1.30f);
+
+    companion object {
+        fun fromKey(key: String?): TextSizePreset = entries.find { it.key == key } ?: DEFAULT
+    }
+}
+
+data class AccessibilityPrefs(
+    val textSize: TextSizePreset = TextSizePreset.DEFAULT,
+    val highContrast: Boolean = false,
+    val reduceMotion: Boolean = false,
+    val spaciousControls: Boolean = false,
+    val alwaysShowActions: Boolean = false,
+    val statusLabelsAndShapes: Boolean = true
+) {
+    fun encode(): String = listOf(
+        textSize.key,
+        if (highContrast) "1" else "0",
+        if (reduceMotion) "1" else "0",
+        if (spaciousControls) "1" else "0",
+        if (alwaysShowActions) "1" else "0",
+        if (statusLabelsAndShapes) "1" else "0"
+    ).joinToString(",")
+
+    fun save(context: Context) {
+        context.getSharedPreferences("accessibility", Context.MODE_PRIVATE)
+            .edit().putString(KEY, encode()).apply()
+    }
+
+    companion object {
+        private const val KEY = "prefs"
+
+        fun load(context: Context): AccessibilityPrefs {
+            val raw = context.getSharedPreferences("accessibility", Context.MODE_PRIVATE)
+                .getString(KEY, null)
+            return decode(raw)
+        }
+
+        fun decode(raw: String?): AccessibilityPrefs {
+            if (raw.isNullOrBlank()) return AccessibilityPrefs()
+            val parts = raw.split(',')
+            if (parts.size != 6) return AccessibilityPrefs()
+            val size = TextSizePreset.entries.find { it.key == parts[0] } ?: return AccessibilityPrefs()
+            fun flag(s: String): Boolean? = when (s) {
+                "1" -> true
+                "0" -> false
+                else -> null
+            }
+            return AccessibilityPrefs(
+                textSize = size,
+                highContrast = flag(parts[1]) ?: return AccessibilityPrefs(),
+                reduceMotion = flag(parts[2]) ?: return AccessibilityPrefs(),
+                spaciousControls = flag(parts[3]) ?: return AccessibilityPrefs(),
+                alwaysShowActions = flag(parts[4]) ?: return AccessibilityPrefs(),
+                statusLabelsAndShapes = flag(parts[5]) ?: return AccessibilityPrefs()
+            )
+        }
+    }
+}
+
+object A11yState {
+    @Volatile
+    var current: AccessibilityPrefs = AccessibilityPrefs()
+}
+
 enum class ThemeMode(val key: String, val label: String) {
     SYSTEM("system", "System"), LIGHT("light", "Light"), DARK("dark", "Dark");
 
@@ -230,6 +299,11 @@ object Motion {
     val easeOut by lazy { android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f) }
 
     fun press(view: View) {
+        if (A11yState.current.reduceMotion) {
+            view.elevation = 0f
+            view.stateListAnimator = null
+            return
+        }
         fun scale(to: Float) = ObjectAnimator.ofPropertyValuesHolder(
             view, PropertyValuesHolder.ofFloat(View.SCALE_X, to),
             PropertyValuesHolder.ofFloat(View.SCALE_Y, to)
@@ -248,6 +322,11 @@ object Motion {
 fun View.showSurface(show: Boolean) {
     val target = if (show) View.VISIBLE else View.GONE
     if (visibility == target) return
+    if (A11yState.current.reduceMotion) {
+        clearAnimation()
+        visibility = target
+        return
+    }
     val from = if (show) 0f else 1f
     startAnimation(android.view.animation.AlphaAnimation(from, 1f - from).apply {
         duration = if (show) Motion.enter else Motion.exit
@@ -276,13 +355,16 @@ enum class Type(val file: String, val size: Int, val line: Int, val tracking: Fl
 private val faces = mutableMapOf<String, Typeface>()
 
 fun TextView.role(type: Type) {
+    val scale = A11yState.current.textSize.scale
     typeface = faces.getOrPut(type.file) {
         runCatching { Typeface.createFromAsset(context.assets, type.file) }.getOrDefault(Typeface.DEFAULT)
     }
-    setTextSize(TypedValue.COMPLEX_UNIT_SP, type.size.toFloat())
-    letterSpacing = type.tracking / type.size
+    val scaledSize = type.size * scale
+    val scaledLine = type.line * scale
+    setTextSize(TypedValue.COMPLEX_UNIT_SP, scaledSize)
+    letterSpacing = type.tracking / scaledSize
     includeFontPadding = false
-    val height = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, type.line.toFloat(), resources.displayMetrics)
+    val height = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, scaledLine, resources.displayMetrics)
     setLineSpacing((height.roundToInt() - paint.getFontMetricsInt(null)).toFloat(), 1f)
 }
 
@@ -292,7 +374,7 @@ object UiDraw {
     fun card(ctx: Context, bg: Int, stroke: Int?, radiusDp: Int = Dimen.card): GradientDrawable {
         return GradientDrawable().apply {
             setColor(bg)
-            if (stroke != null) setStroke(dp(ctx, 1), stroke)
+            if (stroke != null) setStroke(dp(ctx, if (A11yState.current.highContrast) 2 else 1), stroke)
             cornerRadius = dp(ctx, radiusDp).toFloat()
         }
     }

@@ -176,6 +176,7 @@ class SenderActivity : Activity() {
         exportSource = savedInstanceState?.getString("exportSource")
         engine = (application as MeldHopApp).engine
         appearance = Appearance.load(this, engine.store.getPref("theme_mode"))
+        A11yState.current = AccessibilityPrefs.load(this)
         theme = ColorScheme.resolve(this, appearance)
         manualIpDraft = engine.getManualPeerIp()
 
@@ -219,9 +220,9 @@ class SenderActivity : Activity() {
         }
     }
 
-    private fun refreshAppearance() {
+    private fun refreshAppearance(forceShell: Boolean = false) {
         val next = ColorScheme.resolve(this, appearance)
-        if (theme.matches(next)) {
+        if (!forceShell && theme.matches(next)) {
             forceRebuild = true
             render()
             return
@@ -296,6 +297,12 @@ class SenderActivity : Activity() {
             return
         }
         if (settingsOpen) {
+            if (settingsScreen.accessibilityOpen) {
+                settingsScreen.accessibilityOpen = false
+                forceRebuild = true
+                render()
+                return
+            }
             settingsOpen = false
             forceRebuild = true
             render()
@@ -476,7 +483,46 @@ class SenderActivity : Activity() {
                 appearance.save(this)
                 refreshAppearance()
             },
-            updater = appUpdater
+            updater = appUpdater,
+            onA11yChanged = { next ->
+                A11yState.current = next
+                next.save(this)
+                refreshAppearance(forceShell = true)
+            },
+            onQuickAction = { action ->
+                when (action) {
+                    SettingsScreen.QuickAction.SHARE_WIFI_LINK -> pickLanShareFiles()
+                    SettingsScreen.QuickAction.SEND_CLIPBOARD -> openClipboardReviewModal()
+                    SettingsScreen.QuickAction.REQUEST_FOLDER -> {
+                        settingsOpen = false
+                        settingsScreen.accessibilityOpen = false
+                        filesSub = FilesSubTab.PAIRED_DEVICE
+                        switchTab(AppTab.FILES)
+                    }
+                    SettingsScreen.QuickAction.PAIR_QR -> {
+                        settingsOpen = false
+                        settingsScreen.accessibilityOpen = false
+                        switchTab(AppTab.DEVICES)
+                        launchQrScanner()
+                    }
+                    SettingsScreen.QuickAction.RECEIVED_FILES -> {
+                        settingsOpen = false
+                        settingsScreen.accessibilityOpen = false
+                        filesSub = FilesSubTab.THIS_DEVICE
+                        switchTab(AppTab.FILES)
+                    }
+                    SettingsScreen.QuickAction.CHECK_UPDATES -> {
+                        settingsScreen.accessibilityOpen = false
+                        appUpdater.checkForUpdates()
+                        forceRebuild = true
+                        render()
+                    }
+                }
+            },
+            onOpenAccessibilityChanged = {
+                forceRebuild = true
+                render()
+            }
         )
     }
 
@@ -959,8 +1005,8 @@ class SenderActivity : Activity() {
 
         updateSharePreviewModal()
 
-        val key = "${settingsOpen}|${tab}|${filesSub}|${engine.peerJson != null}|${searchExpanded}|${filtersExpanded}|${inboxCategory}|${pendingShareText != null}"
-        if (renderedScreenKey?.substringBeforeLast("|") != key.substringBeforeLast("|")) {
+        val key = "${settingsOpen}|${settingsScreen.accessibilityOpen}|${tab}|${filesSub}|${engine.peerJson != null}|${searchExpanded}|${filtersExpanded}|${inboxCategory}|${pendingShareText != null}"
+        if (!A11yState.current.reduceMotion && renderedScreenKey?.substringBeforeLast("|") != key.substringBeforeLast("|")) {
             contentContainer.animate().cancel()
             contentContainer.alpha = 0f
             contentContainer.animate().alpha(1f).setDuration(Motion.enter)

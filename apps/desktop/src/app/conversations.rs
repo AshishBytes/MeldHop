@@ -95,15 +95,13 @@ pub(super) fn title_bar(ctx: &egui::Context, p: Palette, mut app: Option<&mut Me
                     );
                     if app.peer.is_some() && !(app.tab == NavTab::Workspace && app.saved_only) {
                         let pos = title.right_center() + egui::vec2(LG, 0.);
-                        painter.circle_filled(
-                            pos,
-                            XS,
-                            if app.is_peer_online() {
-                                p.success
-                            } else {
-                                p.outline
-                            },
-                        );
+                        if app.is_peer_online() {
+                            painter.circle_filled(pos, XS, p.success);
+                        } else if app.accessibility.status_labels_and_shapes {
+                            painter.circle_stroke(pos, XS, Stroke::new(1.5_f32, p.outline));
+                        } else {
+                            painter.circle_filled(pos, XS, p.outline);
+                        }
                         let label = painter.text(
                             pos + egui::vec2(MD, 0.),
                             egui::Align2::LEFT_CENTER,
