@@ -13,8 +13,234 @@ import android.widget.TextView
 class SettingsScreen(
     private val activity: Activity,
     private val onThemeSelected: (Appearance) -> Unit,
-    private val updater: AppUpdater? = null
+    private val updater: AppUpdater? = null,
+    private val onA11yChanged: (AccessibilityPrefs) -> Unit = {},
+    private val onQuickAction: (QuickAction) -> Unit = {},
+    private val onOpenAccessibilityChanged: (Boolean) -> Unit = {}
 ) {
+    enum class QuickAction {
+        SHARE_WIFI_LINK,
+        SEND_CLIPBOARD,
+        REQUEST_FOLDER,
+        PAIR_QR,
+        RECEIVED_FILES,
+        CHECK_UPDATES
+    }
+
+    var accessibilityOpen: Boolean = false
+
+    private fun statusChip(theme: ColorScheme, label: String, glyph: String, bg: Int, fg: Int): TextView {
+        val text = if (A11yState.current.statusLabelsAndShapes) "$glyph $label" else "● $label"
+        return UiKit.badge(activity, text, bg, fg, if (A11yState.current.highContrast) theme.outline else null)
+    }
+
+    private fun quickActionTile(theme: ColorScheme, label: String, action: QuickAction): LinearLayout {
+        val d = { v: Int -> UiDraw.dp(activity, v) }
+        val stroke = if (A11yState.current.highContrast) theme.outline else theme.outlineVariant
+        val minH = if (A11yState.current.spaciousControls) 60 else 52
+        return LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = d(minH)
+            background = UiDraw.card(activity, theme.surfaceContainerLow, stroke, Dimen.bubble)
+            setPadding(d(Dimen.md), d(Dimen.sm), d(Dimen.md), d(Dimen.sm))
+            isFocusable = true
+            isClickable = true
+            Motion.press(this)
+            setOnClickListener { onQuickAction(action) }
+            addView(TextView(activity).apply {
+                text = label
+                role(Type.LabelMd)
+                setTextColor(theme.onSurface)
+                maxLines = 2
+            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        }
+    }
+
+    private fun renderAccessibilityView(container: LinearLayout, theme: ColorScheme, prefs: Appearance) {
+        val d = { v: Int -> UiDraw.dp(activity, v) }
+        val a = A11yState.current
+        container.removeAllViews()
+
+        // Header bar
+        val header = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, d(Dimen.md))
+        }
+        header.addView(UiKit.secondaryButton(activity, theme, "← Settings") {
+            accessibilityOpen = false
+            onOpenAccessibilityChanged(false)
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            .apply { marginEnd = d(Dimen.md) })
+        header.addView(TextView(activity).apply {
+            text = "Accessibility"
+            role(Type.HeadlineMd)
+            setTextColor(theme.onSurface)
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val verName = updater?.currentVersionName ?: runCatching {
+            @Suppress("DEPRECATION")
+            activity.packageManager.getPackageInfo(activity.packageName, 0).versionName
+        }.getOrNull()
+        if (!verName.isNullOrBlank()) {
+            header.addView(TextView(activity).apply {
+                text = "v$verName"
+                role(Type.LabelSm)
+                setTextColor(theme.onSurfaceVariant)
+            })
+        }
+        container.addView(header, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        // Quick actions 2x3 grid
+        container.addView(TextView(activity).apply {
+            text = "Quick actions"
+            role(Type.LabelMd)
+            setTextColor(theme.onSurfaceVariant)
+            setPadding(d(Dimen.xs), 0, 0, d(Dimen.sm))
+        })
+        val pairs = listOf(
+            ("Share Wi-Fi link" to QuickAction.SHARE_WIFI_LINK) to ("Send clipboard" to QuickAction.SEND_CLIPBOARD),
+            ("Request folder" to QuickAction.REQUEST_FOLDER) to ("Pair QR" to QuickAction.PAIR_QR),
+            ("Received files" to QuickAction.RECEIVED_FILES) to ("Check for updates" to QuickAction.CHECK_UPDATES)
+        )
+        for ((leftPair, rightPair) in pairs) {
+            val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(quickActionTile(theme, leftPair.first, leftPair.second),
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = d(Dimen.sm) })
+            row.addView(quickActionTile(theme, rightPair.first, rightPair.second),
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            container.addView(row, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = d(Dimen.sm) })
+        }
+
+        // Text size card
+        container.addView(UiKit.surfaceCard(activity, theme) {
+            addView(UiKit.sectionHeader(activity, theme, "Text size"))
+            val row = LinearLayout(activity)
+            for (preset in TextSizePreset.entries) {
+                row.addView(UiKit.filterPill(activity, theme, preset.label, a.textSize == preset) {
+                    onA11yChanged(a.copy(textSize = preset))
+                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                    .apply { marginEnd = d(Dimen.sm) })
+            }
+            addView(HorizontalScrollView(activity).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(row)
+            })
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = d(Dimen.sm); bottomMargin = d(Dimen.md) })
+
+        // Display & interaction toggles
+        container.addView(UiKit.surfaceCard(activity, theme) {
+            addView(UiKit.sectionHeader(activity, theme, "Display & interaction"))
+            addView(UiKit.switchRow(activity, theme, "High contrast borders", "Stronger outlines and text", a.highContrast) {
+                onA11yChanged(a.copy(highContrast = it))
+            })
+            addView(UiKit.switchRow(activity, theme, "Reduce motion", "Skip fades and slides", a.reduceMotion) {
+                onA11yChanged(a.copy(reduceMotion = it))
+            })
+            addView(UiKit.switchRow(activity, theme, "Spacious controls", "Taller rows and buttons", a.spaciousControls) {
+                onA11yChanged(a.copy(spaciousControls = it))
+            })
+            addView(UiKit.switchRow(activity, theme, "Always show ··· actions", "Keep message and file menus visible without hovering", a.alwaysShowActions) {
+                onA11yChanged(a.copy(alwaysShowActions = it))
+            })
+            addView(UiKit.switchRow(activity, theme, "Status labels and shapes", "Always pair color dots with text or icons", a.statusLabelsAndShapes) {
+                onA11yChanged(a.copy(statusLabelsAndShapes = it))
+            })
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = d(Dimen.md) })
+
+        // Live preview card
+        container.addView(UiKit.surfaceCard(activity, theme) {
+            addView(UiKit.sectionHeader(activity, theme, "Live preview"))
+            val badges = UiFlowLayout(activity, d(Dimen.sm), d(Dimen.xs)).apply {
+                addView(statusChip(theme, "Online", "✓", theme.successContainer, theme.success))
+                addView(statusChip(theme, "Offline", "⏸", theme.onWarning, theme.warning))
+                addView(statusChip(theme, "Failed", "!", theme.errorContainer, theme.onErrorContainer))
+            }
+            addView(badges, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = d(Dimen.md) })
+
+            val bubble = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = UiDraw.card(
+                    activity,
+                    theme.surfaceContainer,
+                    if (a.highContrast) theme.outline else theme.outlineVariant,
+                    Dimen.bubble
+                )
+                val pad = d(if (a.spaciousControls) Dimen.lg else Dimen.md)
+                setPadding(pad, pad, pad, pad)
+            }
+            bubble.addView(TextView(activity).apply {
+                text = "https://github.com/AshishBytes/MeldHop"
+                role(Type.BodyMd)
+                setTextColor(theme.primary)
+                paint.isUnderlineText = true
+            })
+            val actionRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, d(Dimen.sm), 0, 0)
+            }
+            actionRow.addView(UiKit.tonalButton(activity, theme, "Open link") {
+                runCatching {
+                    activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/AshishBytes/MeldHop")))
+                }
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { marginEnd = d(Dimen.sm) })
+            actionRow.addView(TextView(activity).apply {
+                text = "···"
+                role(Type.TitleMd)
+                setTextColor(theme.onSurfaceVariant)
+            })
+            bubble.addView(actionRow)
+            addView(bubble)
+            addView(TextView(activity).apply {
+                text = if (a.alwaysShowActions) {
+                    "Action menus stay visible on every row and message."
+                } else {
+                    "Mobile menus are always tappable via ···; setting syncs your preference."
+                }
+                role(Type.BodySm)
+                setTextColor(theme.onSurfaceVariant)
+                setPadding(0, d(Dimen.xs), 0, 0)
+            })
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = d(Dimen.md) })
+
+        // More settings jump card
+        container.addView(UiKit.surfaceCard(activity, theme) {
+            addView(UiKit.sectionHeader(activity, theme, "More settings"))
+            for ((title, detail) in listOf(
+                "Appearance" to prefs.mode.label,
+                "Storage & workspace" to "Downloads",
+                "Updates & About" to "Manual check"
+            )) {
+                addView(UiKit.secondaryButton(activity, theme, "$title  ·  $detail") {
+                    accessibilityOpen = false
+                    onOpenAccessibilityChanged(false)
+                }.apply {
+                    gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                    setCompoundDrawablesRelativeWithIntrinsicBounds(
+                        null, null,
+                        VectorIconDrawable(AppIcon.CHEVRON_RIGHT, theme.onSurfaceVariant, d(Dimen.icon)),
+                        null
+                    )
+                }, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = d(Dimen.sm) })
+            }
+        })
+    }
     private fun edit(theme: ColorScheme, title: String, initial: String, apply: (String) -> Appearance) {
         val input = UiKit.inputField(activity, theme, title, initial) {}.apply {
             setSingleLine()
@@ -68,8 +294,36 @@ class SettingsScreen(
     }
 
     fun render(container: LinearLayout, theme: ColorScheme, prefs: Appearance) {
+        if (accessibilityOpen) {
+            renderAccessibilityView(container, theme, prefs)
+            return
+        }
         val d = { v: Int -> UiDraw.dp(activity, v) }
         container.removeAllViews()
+
+        // Easy Access & Accessibility entry card
+        container.addView(UiKit.surfaceCard(activity, theme) {
+            addView(UiKit.sectionHeader(
+                activity, theme,
+                "Easy Access & Accessibility",
+                "Quick actions, text size, contrast, motion & menu visibility."
+            ))
+            addView(UiKit.tonalButton(activity, theme, "Open Accessibility") {
+                accessibilityOpen = true
+                onOpenAccessibilityChanged(true)
+            }.apply {
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                setCompoundDrawablesRelativeWithIntrinsicBounds(
+                    null, null,
+                    VectorIconDrawable(AppIcon.CHEVRON_RIGHT, theme.onSecondaryContainer, d(Dimen.icon)),
+                    null
+                )
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = d(Dimen.md) })
 
         // Appearance card
         container.addView(UiKit.surfaceCard(activity, theme) {

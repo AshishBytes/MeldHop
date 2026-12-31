@@ -1,9 +1,95 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use eframe::egui::{self, Color32, CornerRadius, Rect, Stroke, Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::storage;
+
+static TEXT_SCALE_PCT: AtomicU32 = AtomicU32::new(100);
+static HIGH_CONTRAST: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextScale {
+    Compact,
+    #[default]
+    Default,
+    Large,
+    Xl,
+}
+
+impl TextScale {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Compact => "Compact",
+            Self::Default => "Default",
+            Self::Large => "Large",
+            Self::Xl => "XL",
+        }
+    }
+
+    pub fn percent(self) -> u32 {
+        match self {
+            Self::Compact => 90,
+            Self::Default => 100,
+            Self::Large => 115,
+            Self::Xl => 130,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn factor(self) -> f32 {
+        self.percent() as f32 / 100.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AccessibilityPrefs {
+    pub text_scale: TextScale,
+    pub high_contrast: bool,
+    pub reduce_motion: bool,
+    pub spacious_controls: bool,
+    pub always_show_actions: bool,
+    pub status_labels_and_shapes: bool,
+}
+
+impl Default for AccessibilityPrefs {
+    fn default() -> Self {
+        Self {
+            text_scale: TextScale::Default,
+            high_contrast: false,
+            reduce_motion: false,
+            spacious_controls: false,
+            always_show_actions: false,
+            status_labels_and_shapes: true,
+        }
+    }
+}
+
+const A11Y_KEY: &str = "accessibility";
+
+impl AccessibilityPrefs {
+    pub fn load(db: &rusqlite::Connection) -> anyhow::Result<Self> {
+        let Some(raw) = storage::get_setting(db, A11Y_KEY)? else {
+            return Ok(Self::default());
+        };
+        Ok(serde_json::from_str::<Self>(&raw).unwrap_or_default())
+    }
+
+    pub fn save(&self, db: &rusqlite::Connection) -> anyhow::Result<()> {
+        storage::set_setting(db, A11Y_KEY, &serde_json::to_string(self)?)
+    }
+}
+
+pub fn text_scale_factor() -> f32 {
+    TEXT_SCALE_PCT.load(Ordering::Relaxed).clamp(85, 140) as f32 / 100.0
+}
+
+pub fn high_contrast_enabled() -> bool {
+    HIGH_CONTRAST.load(Ordering::Relaxed)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -359,7 +445,8 @@ impl Type {
         use egui::FontFamily::*;
         let heading = Name("SpaceGrotesk_600SemiBold".into());
         let label = Name("Geist_500Medium".into());
-        match self {
+        let scale = text_scale_factor();
+        let (size, family, height, spacing) = match self {
             Self::HeadlineLg => (24., heading, 32., -0.25),
             Self::HeadlineMd => (20., heading, 28., -0.15),
             Self::TitleMd => (16., heading, 24., 0.),
@@ -370,7 +457,13 @@ impl Type {
             Self::LabelMd => (12., label, 16., 0.2),
             Self::LabelSm => (12., label, 16., 0.3),
             Self::MonoSm => (12., Monospace, 16., 0.),
-        }
+        };
+        (
+            (size * scale).round(),
+            family,
+            (height * scale).round(),
+            spacing,
+        )
     }
     pub fn font(self) -> egui::FontId {
         let (size, family, ..) = self.spec();
@@ -473,6 +566,52 @@ pub fn apply_visuals(ctx: &egui::Context, p: &Palette) {
         style.spacing.item_spacing = vec2(SM, SM);
         style.spacing.button_padding = vec2(MD, XS);
         style.spacing.interact_size.y = SECTION;
+    });
+    ctx.request_repaint();
+}
+
+pub fn apply_accessibility(ctx: &egui::Context, p: &Palette, a: &AccessibilityPrefs) {
+    TEXT_SCALE_PCT.store(a.text_scale.percent(), Ordering::Relaxed);
+    HIGH_CONTRAST.store(a.high_contrast, Ordering::Relaxed);
+    let outline_stroke = if a.high_contrast {
+        Stroke::new(1.5_f32, p.outline)
+    } else {
+        Stroke::NONE
+    };
+    ctx.style_mut(|style| {
+        style.animation_time = if a.reduce_motion { 0.0 } else { CHANGE };
+        style.text_styles = [
+            (egui::TextStyle::Body, Type::BodyMd.font()),
+            (egui::TextStyle::Button, Type::LabelLg.font()),
+            (egui::TextStyle::Small, Type::BodySm.font()),
+            (egui::TextStyle::Heading, Type::HeadlineLg.font()),
+            (egui::TextStyle::Monospace, Type::MonoSm.font()),
+        ]
+        .into();
+        if a.spacious_controls {
+            style.spacing.item_spacing = vec2(MD, MD);
+            style.spacing.button_padding = vec2(LG, SM);
+            style.spacing.interact_size.y = SECTION + SM;
+        } else {
+            style.spacing.item_spacing = vec2(SM, SM);
+            style.spacing.button_padding = vec2(MD, XS);
+            style.spacing.interact_size.y = SECTION;
+        }
+        style.visuals.window_stroke = outline_stroke;
+        style.visuals.override_text_color = Some(if a.high_contrast {
+            if p.is_dark {
+                Color32::WHITE
+            } else {
+                Color32::BLACK
+            }
+        } else {
+            p.on_surface
+        });
+        let w = &mut style.visuals.widgets;
+        w.inactive.bg_stroke = outline_stroke;
+        w.hovered.bg_stroke = outline_stroke;
+        w.active.bg_stroke = outline_stroke;
+        w.open.bg_stroke = outline_stroke;
     });
     ctx.request_repaint();
 }
@@ -873,6 +1012,38 @@ mod tests {
                 Appearance::default()
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn accessibility_prefs_roundtrip_and_defaults() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let db = storage::open_db(temp.path())?;
+        let def = AccessibilityPrefs::load(&db)?;
+        assert_eq!(def, AccessibilityPrefs::default());
+        assert!(def.status_labels_and_shapes);
+        assert!(!def.high_contrast);
+        assert_eq!(TextScale::Compact.factor(), 0.9);
+        assert_eq!(TextScale::Default.factor(), 1.0);
+        assert_eq!(TextScale::Large.factor(), 1.15);
+        assert_eq!(TextScale::Xl.factor(), 1.3);
+
+        let custom = AccessibilityPrefs {
+            text_scale: TextScale::Large,
+            high_contrast: true,
+            reduce_motion: true,
+            spacious_controls: true,
+            always_show_actions: true,
+            status_labels_and_shapes: false,
+        };
+        custom.save(&db)?;
+        assert_eq!(AccessibilityPrefs::load(&db)?, custom);
+
+        storage::set_setting(&db, A11Y_KEY, "{not valid json")?;
+        assert_eq!(
+            AccessibilityPrefs::load(&db)?,
+            AccessibilityPrefs::default()
+        );
         Ok(())
     }
 }

@@ -174,6 +174,8 @@ pub struct MeldHopApp {
     pub root: PathBuf,
     pub db: Connection,
     pub appearance: Appearance,
+    pub accessibility: AccessibilityPrefs,
+    pub(super) settings_hub_open: bool,
     // The device catalog is independent of the active conversation.
     theme_catalog: Option<Connection>,
     pub custom_hex: String,
@@ -445,6 +447,7 @@ impl MeldHopApp {
         if !self.theme_applied || self.palette != next {
             self.palette = next;
             apply_visuals(ctx, &self.palette);
+            theme::apply_accessibility(ctx, &self.palette, &self.accessibility);
             self.theme_applied = true;
         }
         if let Err(e) = self
@@ -452,6 +455,16 @@ impl MeldHopApp {
             .save(self.theme_catalog.as_ref().unwrap_or(&self.db))
         {
             self.theme_error = format!("Could not save appearance. {e}");
+        }
+    }
+
+    pub(super) fn apply_accessibility(&mut self, ctx: &egui::Context) {
+        theme::apply_accessibility(ctx, &self.palette, &self.accessibility);
+        if let Err(e) = self
+            .accessibility
+            .save(self.theme_catalog.as_ref().unwrap_or(&self.db))
+        {
+            self.error_banner = format!("Could not save accessibility settings. {e}");
         }
     }
 
@@ -466,6 +479,7 @@ impl MeldHopApp {
                 next.tray_enabled = tray_enabled;
                 next.tray = tray;
                 next.appearance = self.appearance.clone();
+                next.accessibility = self.accessibility.clone();
                 next.palette = self.palette;
                 next.theme_applied = true;
                 *self = next;
@@ -517,6 +531,7 @@ impl MeldHopApp {
             .and_then(|s| s.parse().ok());
         let mut app = Self::from_profile(runtime, root, peer, peers, peer_hint_ip)?;
         app.appearance = Appearance::load(&catalog, app.appearance.mode)?;
+        app.accessibility = AccessibilityPrefs::load(&catalog)?;
         app.palette = app.appearance.accent.palette(app.appearance.mode.is_dark());
         app.theme_catalog = Some(catalog);
         app.tray_enabled = true;
@@ -545,6 +560,7 @@ impl MeldHopApp {
             _ => ThemeMode::System,
         };
         let appearance = Appearance::load(&db, legacy)?;
+        let accessibility = AccessibilityPrefs::load(&db)?;
         let palette = appearance.accent.palette(appearance.mode.is_dark());
 
         let local_ifaces = net::local_interfaces();
@@ -590,6 +606,8 @@ impl MeldHopApp {
             root,
             db,
             appearance,
+            accessibility,
+            settings_hub_open: false,
             theme_catalog: None,
             theme_name: String::new(),
             custom_hex: String::new(),
@@ -1402,12 +1420,14 @@ impl eframe::App for MeldHopApp {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         if !self.theme_applied {
             apply_visuals(ctx, &self.palette);
+            theme::apply_accessibility(ctx, &self.palette, &self.accessibility);
             self.theme_applied = true;
         } else if self.appearance.mode == ThemeMode::System {
             let dark = ThemeMode::System.is_dark();
             if dark != self.palette.is_dark {
                 self.palette = self.appearance.accent.palette(dark);
                 apply_visuals(ctx, &self.palette);
+                theme::apply_accessibility(ctx, &self.palette, &self.accessibility);
             }
         }
 

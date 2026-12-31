@@ -1,15 +1,27 @@
 use super::*;
 
 pub fn surface_card(p: &Palette) -> egui::Frame {
+    let stroke = if high_contrast_enabled() {
+        Stroke::new(1.5_f32, p.outline)
+    } else {
+        Stroke::NONE
+    };
     egui::Frame::new()
         .fill(p.surface_container_low)
+        .stroke(stroke)
         .corner_radius(R_CARD)
         .inner_margin(LG as i8)
 }
 
 pub fn elevated_card(p: &Palette) -> egui::Frame {
+    let stroke = if high_contrast_enabled() {
+        Stroke::new(1.5_f32, p.outline)
+    } else {
+        Stroke::NONE
+    };
     egui::Frame::new()
         .fill(p.surface_container)
+        .stroke(stroke)
         .corner_radius(R_CARD)
         .inner_margin(MD as i8)
 }
@@ -84,7 +96,11 @@ fn action(
                 enabled,
                 egui::Button::new(text)
                     .wrap_mode(egui::TextWrapMode::Extend)
-                    .stroke(Stroke::NONE)
+                    .stroke(if high_contrast_enabled() {
+                        Stroke::new(1.5_f32, p.outline)
+                    } else {
+                        Stroke::NONE
+                    })
                     .corner_radius(radius),
             )
         })
