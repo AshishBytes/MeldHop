@@ -34,7 +34,10 @@ data class FilesCallbacks(
     val copyText: (String) -> Unit,
     val requestReRender: () -> Unit,
     val onSubTabChanged: (FilesSubTab) -> Unit,
-    val onDlDraftChanged: (String, String) -> Unit
+    val onDlDraftChanged: (String, String) -> Unit,
+    val onPickLanShareFiles: () -> Unit = {},
+    val isLanShareActive: () -> Boolean = { false },
+    val onShowActiveLanShare: () -> Unit = {}
 )
 
 class FilesScreen(
@@ -113,6 +116,30 @@ class FilesScreen(
 
     private fun renderThisDevice(container: LinearLayout, theme: ColorScheme) {
         val d = { v: Int -> UiDraw.dp(activity, v) }
+        container.addView(UiKit.surfaceCard(activity, theme) {
+            addView(UiKit.sectionHeader(
+                activity, theme,
+                "Share via Wi-Fi link",
+                "LocalSend-style browser download for any device on the same Wi-Fi — no app required."
+            ))
+            val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(UiKit.primaryButton(activity, theme, "Pick files") {
+                cb.onPickLanShareFiles()
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = d(Dimen.sm) })
+            if (cb.isLanShareActive()) {
+                row.addView(UiKit.tonalButton(activity, theme, "Active link") {
+                    cb.onShowActiveLanShare()
+                })
+            }
+            addView(row, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = d(Dimen.xs) })
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = d(Dimen.md) })
+
         container.addView(UiKit.sectionHeader(
             activity, theme, "Shared folders",
             "Grant your paired PC access only to selected folders. Revoke anytime."
