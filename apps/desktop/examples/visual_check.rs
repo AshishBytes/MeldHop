@@ -15,6 +15,9 @@ mod device;
 #[path = "../src/download_manager.rs"]
 mod download_manager;
 #[cfg(windows)]
+#[path = "../src/lan_share.rs"]
+mod lan_share;
+#[cfg(windows)]
 #[path = "../src/net.rs"]
 mod net;
 #[cfg(windows)]

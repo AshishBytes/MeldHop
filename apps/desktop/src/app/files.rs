@@ -23,6 +23,31 @@ impl MeldHopApp {
                                 self.maybe_fetch_phone_roots(ctx);
                             }
                         }
+                        if let Some(session) = &self.active_lan_share {
+                            let snap = session.snapshot();
+                            if snap.active {
+                                let pending = snap
+                                    .requests
+                                    .iter()
+                                    .filter(|r| {
+                                        r.decision == crate::lan_share::RequestDecision::Pending
+                                    })
+                                    .count();
+                                let lbl = if pending > 0 {
+                                    format!("Wi-Fi link ({pending} pending)")
+                                } else {
+                                    "Wi-Fi link active".to_string()
+                                };
+                                if components::soft_button(ui, &p, true, &lbl).clicked() {
+                                    self.lan_share_modal_open = true;
+                                }
+                            }
+                        }
+                        if components::secondary_button(ui, &p, "Share Wi-Fi link…").clicked()
+                            && let Some(file) = rfd::FileDialog::new().pick_file()
+                        {
+                            self.open_lan_share_picker(file);
+                        }
                     });
                 });
                 ui.horizontal_wrapped(|ui| {
@@ -1681,6 +1706,10 @@ impl MeldHopApp {
                                             if let Err(e) = storage::reveal_local_file(&path) {
                                                 self.error_banner = e.to_string();
                                             }
+                                            ui.close();
+                                        }
+                                        if !is_dir && ui.button("Share Wi-Fi link…").clicked() {
+                                            self.open_lan_share_picker(path.clone());
                                             ui.close();
                                         }
                                         if !is_dir

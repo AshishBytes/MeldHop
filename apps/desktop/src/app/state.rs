@@ -324,7 +324,25 @@ pub struct MeldHopApp {
     // In-app updater (manual checks only)
     pub(super) update_state: UpdateState,
 
+    // Temporary LocalSend-style Wi-Fi browser file sharing
+    pub(super) lan_share_draft: Option<LanShareDraft>,
+    pub(super) active_lan_share: Option<crate::lan_share::LanShareSession>,
+    pub(super) lan_share_qr: Option<egui::TextureHandle>,
+    pub(super) lan_share_modal_open: bool,
+    pub(super) lan_share_error: String,
+
     pub(super) error_banner: String,
+}
+
+#[derive(Clone)]
+pub struct LanShareDraft {
+    pub file_path: PathBuf,
+    pub file_name: String,
+    pub bind_ip_idx: usize,
+    pub password: String,
+    pub approval_mode: crate::lan_share::ApprovalMode,
+    pub one_time: bool,
+    pub ttl_idx: usize,
 }
 
 #[derive(Clone)]
@@ -704,6 +722,11 @@ impl MeldHopApp {
             dl_filename_input: String::new(),
             active_downloads: HashMap::new(),
             update_state: UpdateState::Idle,
+            lan_share_draft: None,
+            active_lan_share: None,
+            lan_share_qr: None,
+            lan_share_modal_open: false,
+            lan_share_error: String::new(),
             error_banner: String::new(),
         })
     }
@@ -1639,6 +1662,347 @@ impl MeldHopApp {
         self.render_modals(ctx);
     }
 
+    pub(super) fn open_lan_share_picker(&mut self, file_path: PathBuf) {
+        let file_name = file_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("shared-file")
+            .to_string();
+        self.local_ifaces = net::local_interfaces();
+        self.lan_share_error.clear();
+        self.lan_share_draft = Some(LanShareDraft {
+            file_path,
+            file_name,
+            bind_ip_idx: 0,
+            password: String::new(),
+            approval_mode: crate::lan_share::ApprovalMode::ManualApprove,
+            one_time: false,
+            ttl_idx: 0,
+        });
+    }
+
+    pub(super) fn render_lan_share_modals(&mut self, ctx: &egui::Context) {
+        let p = self.palette;
+
+        // Keep active share status and incoming approval queue fresh.
+        let mut pending_count = 0usize;
+        if let Some(session) = &self.active_lan_share {
+            let snap = session.snapshot();
+            if snap.active {
+                ctx.request_repaint_after(Duration::from_millis(500));
+            }
+            pending_count = snap
+                .requests
+                .iter()
+                .filter(|r| r.decision == crate::lan_share::RequestDecision::Pending)
+                .count();
+            if pending_count > 0 {
+                self.lan_share_modal_open = true;
+            }
+        }
+
+        if let Some(mut draft) = self.lan_share_draft.take() {
+            let mut keep_open = true;
+            egui::Modal::new(egui::Id::new("lan_share_setup")).show(ctx, |ui| {
+                ui.heading("Share link on Wi-Fi");
+                ui.label(
+                    RichText::new(format!("File: {}", draft.file_name))
+                        .role(Type::BodyMd)
+                        .color(p.on_surface),
+                );
+                ui.label(
+                    RichText::new(
+                        "Any device on the same Wi-Fi can open this link in a browser — no MeldHop app needed.",
+                    )
+                    .role(Type::BodySm)
+                    .color(p.on_surface_variant),
+                );
+                ui.add_space(SM);
+                if self.local_ifaces.is_empty() {
+                    ui.label(
+                        RichText::new("No local Wi-Fi or Ethernet IPv4 network found.")
+                            .role(Type::BodySm)
+                            .color(p.error),
+                    );
+                } else {
+                    draft.bind_ip_idx = draft.bind_ip_idx.min(self.local_ifaces.len() - 1);
+                    ui.label(RichText::new("Network interface").role(Type::LabelMd));
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, iface) in self.local_ifaces.iter().enumerate() {
+                            let label = format!("{} ({})", iface.name, iface.ip);
+                            if components::filter_pill(ui, &p, draft.bind_ip_idx == i, &label)
+                                .clicked()
+                            {
+                                draft.bind_ip_idx = i;
+                            }
+                        }
+                    });
+                }
+                ui.add_space(SM);
+                ui.label(RichText::new("Approval mode").role(Type::LabelMd));
+                ui.horizontal_wrapped(|ui| {
+                    if components::filter_pill(
+                        ui,
+                        &p,
+                        draft.approval_mode == crate::lan_share::ApprovalMode::ManualApprove,
+                        "Ask me first",
+                    )
+                    .clicked()
+                    {
+                        draft.approval_mode = crate::lan_share::ApprovalMode::ManualApprove;
+                    }
+                    if components::filter_pill(
+                        ui,
+                        &p,
+                        draft.approval_mode == crate::lan_share::ApprovalMode::AllowEveryone,
+                        "Allow everyone with link",
+                    )
+                    .clicked()
+                    {
+                        draft.approval_mode = crate::lan_share::ApprovalMode::AllowEveryone;
+                    }
+                });
+                ui.add_space(SM);
+                ui.label(RichText::new("Optional password / PIN").role(Type::LabelMd));
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft.password)
+                        .password(true)
+                        .hint_text("Leave empty for no password")
+                        .desired_width(PREVIEW_WIDTH),
+                );
+                ui.add_space(SM);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Expires").role(Type::LabelMd));
+                    for (idx, lbl) in ["15 min", "1 hour", "Until stopped"].iter().enumerate() {
+                        if components::filter_pill(ui, &p, draft.ttl_idx == idx, lbl).clicked() {
+                            draft.ttl_idx = idx;
+                        }
+                    }
+                });
+                ui.checkbox(&mut draft.one_time, "One-time download (auto-stop after 1 download)");
+                ui.add_space(XS);
+                ui.label(
+                    RichText::new(
+                        "Note: Browser Wi-Fi links use plain HTTP (not encrypted). Use MeldHop pairing for encrypted QUIC + mTLS transfers.",
+                    )
+                    .role(Type::BodySm)
+                    .color(p.on_surface_variant),
+                );
+                if !self.lan_share_error.is_empty() {
+                    ui.label(
+                        RichText::new(&self.lan_share_error)
+                            .role(Type::BodySm)
+                            .color(p.error),
+                    );
+                }
+                ui.add_space(MD);
+                ui.horizontal(|ui| {
+                    if components::secondary_button(ui, &p, "Cancel").clicked() {
+                        keep_open = false;
+                        self.lan_share_error.clear();
+                    }
+                    let can_start = !self.local_ifaces.is_empty();
+                    if components::primary_button(ui, &p, can_start, "Start sharing").clicked() {
+                        let ip = self.local_ifaces[draft.bind_ip_idx].ip;
+                        let ttl = match draft.ttl_idx {
+                            0 => Some(Duration::from_secs(15 * 60)),
+                            1 => Some(Duration::from_secs(60 * 60)),
+                            _ => None,
+                        };
+                        let pw = (!draft.password.trim().is_empty())
+                            .then_some(draft.password.as_str());
+                        match crate::lan_share::LanShareSession::start(
+                            &self.runtime,
+                            ip,
+                            draft.file_path.clone(),
+                            pw,
+                            draft.approval_mode,
+                            draft.one_time,
+                            ttl,
+                        ) {
+                            Ok(session) => {
+                                self.lan_share_qr = session.qr.as_ref().map(|qr| {
+                                    let side = qr.width();
+                                    let quiet = 2usize;
+                                    let total = side + quiet * 2;
+                                    let mut pixels = vec![Color32::WHITE; total * total];
+                                    for y in 0..side {
+                                        for x in 0..side {
+                                            if qr[(x, y)] == qrcode::Color::Dark {
+                                                pixels[(y + quiet) * total + (x + quiet)] =
+                                                    Color32::BLACK;
+                                            }
+                                        }
+                                    }
+                                    ctx.load_texture(
+                                        "lan_share_qr",
+                                        egui::ColorImage {
+                                            size: [total, total],
+                                            source_size: egui::vec2(total as f32, total as f32),
+                                            pixels,
+                                        },
+                                        egui::TextureOptions::NEAREST,
+                                    )
+                                });
+                                self.active_lan_share = Some(session);
+                                self.lan_share_modal_open = true;
+                                self.lan_share_error.clear();
+                                keep_open = false;
+                            }
+                            Err(e) => self.lan_share_error = e.to_string(),
+                        }
+                    }
+                });
+            });
+            if keep_open {
+                self.lan_share_draft = Some(draft);
+            }
+        }
+
+        if self.lan_share_modal_open
+            && let Some(session) = &self.active_lan_share
+        {
+            let snap = session.snapshot();
+            let mut stop_now = false;
+            let mut hide_now = false;
+            let mut decisions = Vec::new();
+            egui::Modal::new(egui::Id::new("lan_share_active")).show(ctx, |ui| {
+                ui.heading(if snap.active {
+                    "Wi-Fi share active"
+                } else {
+                    "Wi-Fi share ended"
+                });
+                ui.label(
+                    RichText::new(format!(
+                        "{}  ·  {}",
+                        snap.file_name,
+                        format_bytes(snap.file_size)
+                    ))
+                    .role(Type::BodyMd)
+                    .color(p.on_surface),
+                );
+                let mode_txt = match snap.approval_mode {
+                    crate::lan_share::ApprovalMode::ManualApprove => "Ask before download",
+                    crate::lan_share::ApprovalMode::AllowEveryone => "Allow everyone",
+                };
+                let pw_txt = if snap.password_enabled {
+                    "Password on"
+                } else {
+                    "No password"
+                };
+                let once_txt = if snap.one_time { " · One-time" } else { "" };
+                let exp_txt = snap
+                    .expires_in_secs
+                    .map(|s| format!(" · expires in {}m {}s", s / 60, s % 60))
+                    .unwrap_or_default();
+                ui.label(
+                    RichText::new(format!(
+                        "{mode_txt} · {pw_txt}{once_txt} · {} downloads{exp_txt}",
+                        snap.downloads_completed
+                    ))
+                    .role(Type::BodySm)
+                    .color(p.on_surface_variant),
+                );
+                if snap.active {
+                    ui.add_space(SM);
+                    if let Some(tex) = &self.lan_share_qr {
+                        ui.horizontal(|ui| {
+                            ui.image((tex.id(), egui::vec2(140.0, 140.0)));
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new("Scan with any phone camera")
+                                        .role(Type::LabelMd)
+                                        .color(p.on_surface),
+                                );
+                                ui.add_space(XS);
+                                ui.label(
+                                    RichText::new(&snap.url).role(Type::MonoSm).color(p.primary),
+                                );
+                                ui.add_space(XS);
+                                if components::soft_button(ui, &p, true, "Copy link").clicked() {
+                                    ctx.copy_text(snap.url.clone());
+                                }
+                            });
+                        });
+                    }
+                } else {
+                    ui.label(
+                        RichText::new(&snap.status_note)
+                            .role(Type::BodySm)
+                            .color(p.on_surface_variant),
+                    );
+                }
+
+                if !snap.requests.is_empty() {
+                    ui.add_space(SM);
+                    ui.separator();
+                    ui.label(
+                        RichText::new(format!("Incoming requests ({pending_count} pending)"))
+                            .role(Type::LabelMd),
+                    );
+                    for req in &snap.requests {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("{} · {}", req.client_hint, req.peer_ip))
+                                    .role(Type::BodySm)
+                                    .color(p.on_surface),
+                            );
+                            match req.decision {
+                                crate::lan_share::RequestDecision::Pending => {
+                                    if components::primary_button(ui, &p, true, "Approve").clicked()
+                                    {
+                                        decisions.push((
+                                            req.id.clone(),
+                                            crate::lan_share::RequestDecision::Approved,
+                                        ));
+                                    }
+                                    if components::danger_button(ui, &p, "Deny").clicked() {
+                                        decisions.push((
+                                            req.id.clone(),
+                                            crate::lan_share::RequestDecision::Denied,
+                                        ));
+                                    }
+                                }
+                                crate::lan_share::RequestDecision::Approved => {
+                                    ui.label(RichText::new("Approved").color(p.success));
+                                }
+                                crate::lan_share::RequestDecision::Denied => {
+                                    ui.label(RichText::new("Denied").color(p.error));
+                                }
+                            }
+                        });
+                    }
+                }
+
+                ui.add_space(MD);
+                ui.horizontal(|ui| {
+                    if snap.active {
+                        if components::danger_button(ui, &p, "Stop sharing").clicked() {
+                            stop_now = true;
+                        }
+                        if components::secondary_button(ui, &p, "Hide").clicked() {
+                            hide_now = true;
+                        }
+                    } else if components::primary_button(ui, &p, true, "Close").clicked() {
+                        stop_now = true;
+                    }
+                });
+            });
+            for (rid, dec) in decisions {
+                session.set_decision(&rid, dec);
+            }
+            if hide_now {
+                self.lan_share_modal_open = false;
+            }
+            if stop_now {
+                session.stop();
+                self.active_lan_share = None;
+                self.lan_share_qr = None;
+                self.lan_share_modal_open = false;
+            }
+        }
+    }
+
     fn render_modals(&mut self, ctx: &egui::Context) {
         let p = self.palette;
         let forget_target = self
@@ -1733,6 +2097,7 @@ impl MeldHopApp {
         self.render_preview_modal(ctx);
         self.render_clipboard_modal(ctx);
         self.render_request_folder_modal(ctx);
+        self.render_lan_share_modals(ctx);
 
         if self.control.as_ref().is_some_and(|(_, tx)| tx.is_closed()) {
             self.control = None;

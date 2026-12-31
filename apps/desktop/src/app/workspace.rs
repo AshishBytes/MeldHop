@@ -679,6 +679,10 @@ impl MeldHopApp {
                 }
                 ui.close();
             }
+            if ui.button("Share Wi-Fi link…").clicked() {
+                self.open_lan_share_picker(path.clone());
+                ui.close();
+            }
         }
         if item.receipt == "queued" && ui.button("Cancel queued send").clicked() {
             let _ = storage::update_inbox_receipt(

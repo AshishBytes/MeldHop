@@ -79,6 +79,18 @@ pub fn sha256_image_rgba(width: u32, height: u32, rgba: &[u8]) -> [u8; 32] {
     out
 }
 
+pub fn random_token_hex(byte_len: usize) -> Result<String> {
+    let mut buf = vec![0u8; byte_len];
+    SystemRandom::new()
+        .fill(&mut buf)
+        .map_err(|_| anyhow::anyhow!("CSPRNG failed"))?;
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub fn constant_time_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && bool::from(a.ct_eq(b))
+}
+
 pub struct Receiver {
     endpoint: Endpoint,
     pub invitation: Invitation,
