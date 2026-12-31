@@ -131,11 +131,21 @@ class RelayEngine(private val context: Context) {
                 lastSharedImageHash = null
                 sendTextItem("Clipboard", text)
             } else if (text == null) {
-                val img = safeClipboardImage()
-                if (img != null && img.second != lastSharedImageHash) {
-                    lastSharedImageHash = img.second
-                    lastSharedClipText = null
-                    sendClipboardImageFile(img.first, img.second, img.third)
+                // Decode/copy clipboard images off the UI thread so copying feels instant.
+                Thread({
+                    val img = safeClipboardImage() ?: return@Thread
+                    mainHandler.post {
+                        if (activeTransferId == 0L && peerJson != null && img.second != lastSharedImageHash) {
+                            lastSharedImageHash = img.second
+                            lastSharedClipText = null
+                            sendClipboardImageFile(img.first, img.second, img.third)
+                        } else {
+                            img.first.delete()
+                        }
+                    }
+                }, "meldhop-clip-img").apply {
+                    isDaemon = true
+                    start()
                 }
             }
         }
@@ -157,21 +167,56 @@ class RelayEngine(private val context: Context) {
         val mime = context.contentResolver.getType(uri) ?: ""
         if (!mime.startsWith("image/")) return null
         return try {
-            val bmp = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } ?: return null
             val outDir = File(context.filesDir, "inbox")
             if (!outDir.isDirectory && !outDir.mkdirs()) return null
-            val name = "Clipboard-${System.currentTimeMillis()}.png"
-            val outFile = File(outDir, name)
-            outFile.outputStream().use { fos ->
-                if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)) return null
+            val maxBytes = 16L * 1024L * 1024L
+            val directExt = when (mime.lowercase(java.util.Locale.ROOT)) {
+                "image/png" -> "png"
+                "image/jpeg", "image/jpg" -> "jpg"
+                else -> null
             }
-            val size = outFile.length()
-            if (size <= 0L || size > 16L * 1024L * 1024L) {
-                outFile.delete()
-                return null
+            val outFile: File
+            val shaHex: String
+            if (directExt != null) {
+                // Stream already-compressed clipboard images directly to avoid slow PNG re-encoding.
+                outFile = File(outDir, "Clipboard-${System.currentTimeMillis()}.$directExt")
+                val md = java.security.MessageDigest.getInstance("SHA-256")
+                var total = 0L
+                val ok = context.contentResolver.openInputStream(uri)?.use outer@{ ins ->
+                    outFile.outputStream().use { fos ->
+                        val buf = ByteArray(32 * 1024)
+                        while (true) {
+                            val n = ins.read(buf)
+                            if (n < 0) break
+                            if (n == 0) continue
+                            total += n
+                            if (total > maxBytes) {
+                                return@outer false
+                            }
+                            md.update(buf, 0, n)
+                            fos.write(buf, 0, n)
+                        }
+                        total > 0L
+                    }
+                } ?: false
+                if (!ok) {
+                    outFile.delete()
+                    return null
+                }
+                shaHex = md.digest().joinToString("") { "%02x".format(it) }
+            } else {
+                val bmp = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } ?: return null
+                outFile = File(outDir, "Clipboard-${System.currentTimeMillis()}.png")
+                outFile.outputStream().use { fos ->
+                    if (!bmp.compress(Bitmap.CompressFormat.PNG, 95, fos)) return null
+                }
+                if (outFile.length() <= 0L || outFile.length() > maxBytes) {
+                    outFile.delete()
+                    return null
+                }
+                shaHex = sha256FileHex(outFile)
             }
-            val shaHex = sha256FileHex(outFile)
-            Triple(outFile, shaHex, size)
+            Triple(outFile, shaHex, outFile.length())
         } catch (_: Exception) {
             null
         }

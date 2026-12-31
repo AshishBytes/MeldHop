@@ -331,6 +331,9 @@ object UiKit {
             text = label
             role(Type.LabelMd)
             setTextColor(fg)
+            maxLines = 1
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
             background = UiDraw.pill(ctx, bg, Dimen.full, border)
             setPadding(d(Dimen.sm), d(Dimen.xs), d(Dimen.sm), d(Dimen.xs))
         }
@@ -476,6 +479,9 @@ object UiKit {
             text = label
             role(Type.LabelMd)
             setTextColor(fg)
+            maxLines = 1
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
             background = UiDraw.card(ctx, bg, border, Dimen.chip)
             setPadding(d(Dimen.md), d(Dimen.sm), d(Dimen.md), d(Dimen.sm))
             minimumHeight = d(Dimen.target)

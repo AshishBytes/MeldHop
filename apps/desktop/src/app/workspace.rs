@@ -621,15 +621,27 @@ impl MeldHopApp {
                 self.render_bubble_context_actions(ui, ctx, item);
             });
 
-            // Subtle contextual hover action pill just beside the bubble
+            // Keep the action trigger alive while hovered OR while its popup menu is open.
+            let menu_open = self.open_msg_menu_id == Some(item.id);
             let hovered_zone = frame_resp.response.hovered()
                 || ui.rect_contains_pointer(bubble_resp_rect.expand2(egui::vec2(RAIL, XS)));
-            if hovered_zone && !item.is_sending() {
-                ui.add_space(XS);
-                ui.menu_button("···", |ui| {
-                    self.render_bubble_context_actions(ui, ctx, item);
-                });
-            }
+            ui.add_space(XS);
+            ui.allocate_ui_with_layout(
+                egui::vec2(SECTION, SECTION),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    if (hovered_zone || menu_open) && !item.is_sending() {
+                        let menu_resp = ui.menu_button("···", |ui| {
+                            self.render_bubble_context_actions(ui, ctx, item);
+                        });
+                        if menu_resp.inner.is_some() {
+                            self.open_msg_menu_id = Some(item.id);
+                        } else if menu_open {
+                            self.open_msg_menu_id = None;
+                        }
+                    }
+                },
+            );
         });
     }
 

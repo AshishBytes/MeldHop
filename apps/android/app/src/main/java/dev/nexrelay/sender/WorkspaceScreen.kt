@@ -275,8 +275,22 @@ class WorkspaceScreen(
         val detail = if (isSent || isFailed) body else theme.onSurfaceVariant
         val link = if (isSent || isFailed) body else theme.primary
 
-        val bubble = LinearLayout(activity).apply {
+        val maxBubbleWidth = (activity.resources.displayMetrics.widthPixels * 0.78f).toInt()
+            .coerceAtLeast(d(180))
+        val bubble = object : LinearLayout(activity) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val mode = View.MeasureSpec.getMode(widthMeasureSpec)
+                val size = View.MeasureSpec.getSize(widthMeasureSpec)
+                val capped = if (mode == View.MeasureSpec.UNSPECIFIED || size > maxBubbleWidth) {
+                    View.MeasureSpec.makeMeasureSpec(maxBubbleWidth, View.MeasureSpec.AT_MOST)
+                } else {
+                    widthMeasureSpec
+                }
+                super.onMeasure(capped, heightMeasureSpec)
+            }
+        }.apply {
             orientation = LinearLayout.VERTICAL
+            minimumWidth = d(104)
             background = UiDraw.card(activity, bubbleBg, theme.outlineVariant, Dimen.bubble)
             setPadding(d(Dimen.md), d(Dimen.sm), d(Dimen.md), d(Dimen.sm))
             setOnLongClickListener {
@@ -355,8 +369,12 @@ class WorkspaceScreen(
             bubble.addView(TextView(activity).apply {
                 role(Type.BodyMd)
                 setTextColor(if (isLink) link else body)
+                maxWidth = (maxBubbleWidth - d(Dimen.md) * 2).coerceAtLeast(d(120))
+                breakStrategy = android.text.Layout.BREAK_STRATEGY_SIMPLE
                 if (isLink) {
                     text = item.title
+                    maxLines = 4
+                    ellipsize = TextUtils.TruncateAt.END
                     paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
                     setOnClickListener { cb.openValidatedLink(item.title) }
                 } else {
@@ -455,8 +473,12 @@ class WorkspaceScreen(
             text = "$savedPrefix${UiKit.formatTimeShort(item.arrived)}$statusSuffix"
             role(Type.BodySm)
             setTextColor(detail)
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            maxLines = 1
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         if (!isSending && !isAwaiting) {
+            metaRow.addView(View(activity), LinearLayout.LayoutParams(d(Dimen.sm), 1))
             metaRow.addView(TextView(activity).apply {
                 text = "···"
                 contentDescription = "Message actions"
