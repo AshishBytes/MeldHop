@@ -223,6 +223,10 @@ pub struct MeldHopApp {
     pub(super) local_ifaces: Vec<LocalInterface>,
     pub(super) qr: Option<egui::TextureHandle>,
     pub(super) confirm_forget: bool,
+    pub(super) confirm_forget_peer: Option<Peer>,
+    pub(super) rename_peer_modal: Option<(Peer, String)>,
+    pub(super) open_peer_menu_id: Option<String>,
+    pub(super) open_msg_menu_id: Option<i64>,
     pub(super) device_response: String,
     pub(super) control: Option<(meldhop_protocol::Action, oneshot::Sender<bool>)>,
     pub(super) control_session_req: Option<(String, oneshot::Sender<bool>)>,
@@ -262,6 +266,7 @@ pub struct MeldHopApp {
     pub(super) shared_clipboard: bool,
     pub(super) last_clipboard_seen: Option<String>,
     pub(super) last_clipboard_image_hash: Option<[u8; 32]>,
+    pub(super) last_clipboard_seq: u32,
     pub(super) last_clipboard_poll: Instant,
     pub(super) clipboard_entries: Vec<ClipboardEntry>,
 
@@ -608,6 +613,10 @@ impl MeldHopApp {
             local_ifaces,
             qr: None,
             confirm_forget: false,
+            confirm_forget_peer: None,
+            rename_peer_modal: None,
+            open_peer_menu_id: None,
+            open_msg_menu_id: None,
             device_response: String::new(),
             control: None,
             control_session_req: None,
@@ -643,6 +652,7 @@ impl MeldHopApp {
             shared_clipboard,
             last_clipboard_seen: initial_clip,
             last_clipboard_image_hash: initial_clip_img,
+            last_clipboard_seq: Self::clipboard_sequence_number(),
             last_clipboard_poll: Instant::now(),
             clipboard_entries,
             phone_roots: Vec::new(),
@@ -1460,7 +1470,12 @@ impl eframe::App for MeldHopApp {
         }
 
         if self.peer.is_some() {
-            ctx.request_repaint_after(Duration::from_secs(2));
+            let interval = if self.shared_clipboard {
+                Duration::from_millis(80)
+            } else {
+                Duration::from_secs(2)
+            };
+            ctx.request_repaint_after(interval);
             if self
                 .last_probe
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(18))
@@ -1621,9 +1636,11 @@ impl MeldHopApp {
 
     fn render_modals(&mut self, ctx: &egui::Context) {
         let p = self.palette;
-        if self.confirm_forget
-            && let Some(peer) = self.peer.clone()
-        {
+        let forget_target = self
+            .confirm_forget_peer
+            .clone()
+            .or_else(|| self.confirm_forget.then(|| self.peer.clone()).flatten());
+        if let Some(peer) = forget_target {
             egui::Modal::new(egui::Id::new("forget")).show(ctx, |ui| {
                 ui.heading(format!("Forget {}?", peer.name));
                 ui.label(
@@ -1633,9 +1650,11 @@ impl MeldHopApp {
                 ui.horizontal(|ui| {
                     if components::secondary_button(ui, &p, "Cancel").clicked() {
                         self.confirm_forget = false;
+                        self.confirm_forget_peer = None;
                     }
                     if components::danger_button(ui, &p, "Forget device").clicked() {
                         self.confirm_forget = false;
+                        self.confirm_forget_peer = None;
                         if let Err(err) = storage::forget(&peer) {
                             self.error_banner = err.to_string();
                         } else {
@@ -1644,6 +1663,66 @@ impl MeldHopApp {
                     }
                 });
             });
+        }
+
+        if let Some((target_peer, mut draft)) = self.rename_peer_modal.take() {
+            let mut keep_open = true;
+            egui::Modal::new(egui::Id::new("rename_peer")).show(ctx, |ui| {
+                ui.heading("Rename device");
+                ui.label(
+                    RichText::new(format!(
+                        "Fingerprint: {}",
+                        &trusted::peer_fingerprint(&target_peer)[..8]
+                    ))
+                    .role(Type::MonoSm)
+                    .color(p.on_surface_variant),
+                );
+                ui.add_space(SM);
+                let enter = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut draft)
+                            .hint_text("Device name")
+                            .char_limit(64)
+                            .desired_width(PREVIEW_WIDTH),
+                    )
+                    .lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ui.add_space(MD);
+                ui.horizontal(|ui| {
+                    if components::secondary_button(ui, &p, "Cancel").clicked() {
+                        keep_open = false;
+                    }
+                    let save_clicked =
+                        components::primary_button(ui, &p, !draft.trim().is_empty(), "Save")
+                            .clicked()
+                            || (enter && !draft.trim().is_empty());
+                    if save_clicked {
+                        keep_open = false;
+                        match storage::rename_peer(&target_peer, &draft) {
+                            Ok(updated) => {
+                                if self
+                                    .peer
+                                    .as_ref()
+                                    .is_some_and(|cur| cur.certificate == updated.certificate)
+                                {
+                                    self.peer = Some(updated.clone());
+                                }
+                                if let Some(entry) = self
+                                    .peers
+                                    .iter_mut()
+                                    .find(|cur| cur.certificate == updated.certificate)
+                                {
+                                    *entry = updated;
+                                }
+                            }
+                            Err(err) => self.error_banner = err.to_string(),
+                        }
+                    }
+                });
+            });
+            if keep_open {
+                self.rename_peer_modal = Some((target_peer, draft));
+            }
         }
 
         self.render_preview_modal(ctx);

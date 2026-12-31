@@ -1,6 +1,15 @@
 use super::*;
 
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn GetClipboardSequenceNumber() -> u32;
+}
+
 impl MeldHopApp {
+    pub(super) fn clipboard_sequence_number() -> u32 {
+        unsafe { GetClipboardSequenceNumber() }
+    }
+
     pub(super) fn current_clipboard_image_hash() -> Option<[u8; 32]> {
         let mut cb = arboard::Clipboard::new().ok()?;
         if cb.get_text().ok().is_some_and(|t| !t.is_empty()) {
@@ -32,10 +41,16 @@ impl MeldHopApp {
         if !self.shared_clipboard || self.peer.is_none() {
             return;
         }
-        if self.last_clipboard_poll.elapsed() < Duration::from_millis(900) {
+        if self.last_clipboard_poll.elapsed() < Duration::from_millis(50) {
             return;
         }
         self.last_clipboard_poll = Instant::now();
+        // Skip expensive clipboard reads unless Windows reports the clipboard changed.
+        let seq = Self::clipboard_sequence_number();
+        if seq != 0 && seq == self.last_clipboard_seq {
+            return;
+        }
+        self.last_clipboard_seq = seq;
         if let Ok(mut cb) = arboard::Clipboard::new() {
             if let Ok(text) = cb.get_text()
                 && !text.is_empty()

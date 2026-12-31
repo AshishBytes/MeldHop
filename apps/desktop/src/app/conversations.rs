@@ -244,6 +244,8 @@ impl MeldHopApp {
                             };
 
                             let mut switch_target: Option<Peer> = None;
+                            let mut pending_nav: Option<(NavTab, Option<FilesSubTab>)> = None;
+                            let mut pending_ping = false;
                             for peer in peers_list {
                                 let is_current = self
                                     .peer
@@ -251,24 +253,104 @@ impl MeldHopApp {
                                     .is_some_and(|cur| cur.certificate == peer.certificate);
                                 let is_selected =
                                     self.tab == NavTab::Workspace && !self.saved_only && is_current;
-                                let dot_color = if is_current {
-                                    if self.is_peer_online() {
-                                        Some(p.success)
-                                    } else {
-                                        Some(p.on_surface_variant)
-                                    }
+                                let dot_color = if is_current && self.is_peer_online() {
+                                    Some(p.success)
                                 } else {
                                     Some(p.on_surface_variant)
                                 };
-                                let clicked = self.render_chat_entry(
-                                    ui,
-                                    &peer.name,
-                                    dot_color,
-                                    is_selected,
-                                    false,
-                                    Some(&trusted::peer_fingerprint(&peer)[..4]),
-                                    || {},
-                                );
+                                let fp_full = trusted::peer_fingerprint(&peer);
+                                let fp_short = &fp_full[..4.min(fp_full.len())];
+                                let pid = trusted::peer_id(&peer);
+                                let menu_open =
+                                    self.open_peer_menu_id.as_deref() == Some(pid.as_str());
+                                let mut clicked = false;
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = XS;
+                                    let row_w = (ui.available_width() - SECTION - XS).max(SECTION);
+                                    clicked = self.render_chat_entry_sized(
+                                        ui,
+                                        row_w,
+                                        &peer.name,
+                                        dot_color,
+                                        is_selected,
+                                        false,
+                                        Some(fp_short),
+                                    );
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(SECTION, SECTION),
+                                        egui::Layout::centered_and_justified(
+                                            egui::Direction::LeftToRight,
+                                        ),
+                                        |ui| {
+                                            let menu_resp = ui.menu_button("···", |ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{} · {}",
+                                                        peer.name, fp_short
+                                                    ))
+                                                    .role(Type::LabelMd)
+                                                    .color(p.on_surface_variant),
+                                                );
+                                                ui.separator();
+                                                if ui.button("Reconnect / Ping now").clicked() {
+                                                    if !is_current {
+                                                        switch_target = Some(peer.clone());
+                                                    }
+                                                    pending_ping = true;
+                                                    ui.close();
+                                                }
+                                                if ui.button("Browse shared folders").clicked() {
+                                                    if !is_current {
+                                                        switch_target = Some(peer.clone());
+                                                    }
+                                                    pending_nav = Some((
+                                                        NavTab::Files,
+                                                        Some(FilesSubTab::PairedDevice),
+                                                    ));
+                                                    ui.close();
+                                                }
+                                                if ui.button("Permissions & details").clicked() {
+                                                    if !is_current {
+                                                        switch_target = Some(peer.clone());
+                                                    }
+                                                    pending_nav = Some((NavTab::Devices, None));
+                                                    ui.close();
+                                                }
+                                                if ui.button("Rename").clicked() {
+                                                    self.rename_peer_modal =
+                                                        Some((peer.clone(), peer.name.clone()));
+                                                    ui.close();
+                                                }
+                                                if ui.button("Copy fingerprint").clicked() {
+                                                    ctx.copy_text(fp_full.clone());
+                                                    ui.close();
+                                                }
+                                                if ui.button("Pair again / Add device").clicked() {
+                                                    self.tab = NavTab::Devices;
+                                                    self.adding_device = true;
+                                                    self.local_ifaces = net::local_interfaces();
+                                                    ui.close();
+                                                }
+                                                ui.separator();
+                                                if ui
+                                                    .button(
+                                                        RichText::new("Forget device")
+                                                            .color(p.error),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.confirm_forget_peer = Some(peer.clone());
+                                                    ui.close();
+                                                }
+                                            });
+                                            if menu_resp.inner.is_some() {
+                                                self.open_peer_menu_id = Some(pid.clone());
+                                            } else if menu_open {
+                                                self.open_peer_menu_id = None;
+                                            }
+                                        },
+                                    );
+                                });
                                 if clicked {
                                     self.tab = NavTab::Workspace;
                                     self.workspace_subview = WorkspaceSubView::Chat;
@@ -293,6 +375,16 @@ impl MeldHopApp {
                                 } else {
                                     self.reload_workspace(ctx);
                                 }
+                            }
+                            if let Some((nav, sub)) = pending_nav {
+                                self.tab = nav;
+                                if let Some(files_sub) = sub {
+                                    self.files_tab = files_sub;
+                                    self.maybe_fetch_phone_roots(ctx);
+                                }
+                            }
+                            if pending_ping {
+                                self.trigger_probe(ctx);
                             }
                         }
 
@@ -479,11 +571,23 @@ impl MeldHopApp {
         tag: Option<&str>,
         _on_click: impl FnOnce(),
     ) -> bool {
+        let width = ui.available_width();
+        self.render_chat_entry_sized(ui, width, title, dot, selected, is_saved, tag)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_chat_entry_sized(
+        &mut self,
+        ui: &mut egui::Ui,
+        width: f32,
+        title: &str,
+        dot: Option<Color32>,
+        selected: bool,
+        is_saved: bool,
+        tag: Option<&str>,
+    ) -> bool {
         let p = self.palette;
-        let (rect, resp) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), SECTION),
-            egui::Sense::click(),
-        );
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, SECTION), egui::Sense::click());
         let bg = if selected {
             p.surface_container
         } else if resp.hovered() {
@@ -513,7 +617,9 @@ impl MeldHopApp {
             ui.painter().circle_filled(left_icon_rect.center(), XS, d);
         }
 
-        ui.painter().text(
+        let right_reserve = if tag.is_some() { 42.0 } else { SM };
+        let text_clip = rect.with_max_x((rect.right() - right_reserve).max(rect.left() + SECTION));
+        ui.painter().with_clip_rect(text_clip).text(
             rect.left_center() + egui::vec2(SECTION, 0.0),
             egui::Align2::LEFT_CENTER,
             title,

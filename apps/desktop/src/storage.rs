@@ -127,6 +127,26 @@ pub fn migrate_legacy_catalog_entry(catalog: &Connection, peer: &Peer) -> Result
     Ok(id)
 }
 
+pub fn rename_peer(peer: &Peer, new_name: &str) -> Result<Peer> {
+    let trimmed = new_name.trim();
+    anyhow::ensure!(
+        !trimmed.is_empty()
+            && trimmed.chars().count() <= 64
+            && !trimmed.chars().any(|c| c.is_control()),
+        "Device name must be 1–64 printable characters."
+    );
+    let mut updated = peer.clone();
+    updated.name = trimmed.to_string();
+    let id = peer_id(peer);
+    save_credential(&format!("trusted-{id}"), &updated)?;
+    let active_is_this =
+        read_credential::<Peer>("phone")?.is_some_and(|p| p.certificate == peer.certificate);
+    if active_is_this {
+        save_credential("phone", &updated)?;
+    }
+    Ok(updated)
+}
+
 pub fn forget(peer: &Peer) -> Result<()> {
     let id = peer_id(peer);
     let root = app_root()?;
