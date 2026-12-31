@@ -6,29 +6,55 @@ impl MeldHopApp {
         components::header_bar_frame(&p).show(ui, |ui| {
             ui.set_min_height(SECTION);
             ui.vertical(|ui| {
-                ui.label(
-                    RichText::new("Files")
-                        .role(Type::HeadlineLg)
-                        .color(p.on_surface),
-                );
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Files")
+                            .role(Type::HeadlineLg)
+                            .color(p.on_surface),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if components::filter_pill(ui, &p, self.files_split_view, "Split view")
+                            .on_hover_text("Browse paired device and this PC side-by-side")
+                            .clicked()
+                        {
+                            self.files_split_view = !self.files_split_view;
+                            if self.files_split_view {
+                                self.files_tab = FilesSubTab::PairedDevice;
+                                self.maybe_fetch_phone_roots(ctx);
+                            }
+                        }
+                    });
+                });
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = SM;
+                    let sync_count = self.sync_pairs.len();
+                    let sync_label = if sync_count > 0 {
+                        format!("Folder sync · {sync_count}")
+                    } else {
+                        "Folder sync".into()
+                    };
+                    let dl_count = self.download_handoffs.len();
+                    let dl_label = if dl_count > 0 {
+                        format!("Downloads · {dl_count}")
+                    } else {
+                        "Downloads".into()
+                    };
                     for (sub, label) in [
-                        (FilesSubTab::PairedDevice, "Paired device"),
-                        (FilesSubTab::ThisDevice, "This device"),
-                        (FilesSubTab::SharedFolders, "Shared folders"),
-                        (FilesSubTab::FolderSync, "Folder sync"),
-                        (FilesSubTab::Downloads, "Downloads"),
-                        (FilesSubTab::Favorites, "Favorites"),
+                        (FilesSubTab::PairedDevice, "Paired device".to_string()),
+                        (FilesSubTab::ThisDevice, "This device".to_string()),
+                        (FilesSubTab::SharedFolders, "Permissions".to_string()),
+                        (FilesSubTab::FolderSync, sync_label),
+                        (FilesSubTab::Downloads, dl_label),
                     ] {
-                        if components::filter_pill(ui, &p, self.files_tab == sub, label).clicked() {
+                        let active = self.files_tab == sub && !self.files_split_view;
+                        if components::filter_pill(ui, &p, active, &label).clicked() {
                             self.files_tab = sub;
+                            self.files_split_view = false;
                             if matches!(
                                 sub,
                                 FilesSubTab::PairedDevice
                                     | FilesSubTab::SharedFolders
                                     | FilesSubTab::FolderSync
-                                    | FilesSubTab::Favorites
                             ) {
                                 self.maybe_fetch_phone_roots(ctx);
                             }
@@ -62,13 +88,84 @@ impl MeldHopApp {
                 .show(ui, |ui| self.render_error_banner(ui));
         }
 
+        if self.files_split_view {
+            egui::Frame::new()
+                .fill(p.surface)
+                .inner_margin(Margin::symmetric(XL as i8, SM as i8))
+                .show(ui, |ui| {
+                    let avail_h = (ui.available_height() - MD).max(0.);
+                    ui.columns(2, |cols| {
+                        cols[0].allocate_ui(egui::vec2(cols[0].available_width(), avail_h), |ui| {
+                            self.render_remote_explorer_inner(ui, ctx, false, true);
+                        });
+                        cols[1].allocate_ui(egui::vec2(cols[1].available_width(), avail_h), |ui| {
+                            self.render_this_device_explorer_inner(ui, true);
+                        });
+                    });
+                });
+            return;
+        }
+
         match self.files_tab {
             FilesSubTab::PairedDevice => self.render_remote_explorer(ui, ctx, false),
-            FilesSubTab::Favorites => self.render_remote_explorer(ui, ctx, true),
             FilesSubTab::ThisDevice => self.render_this_device_explorer(ui),
             FilesSubTab::SharedFolders => self.render_shared_folders_overview(ui, ctx),
             FilesSubTab::FolderSync => self.render_folder_sync(ui),
             FilesSubTab::Downloads => self.render_downloads(ui, ctx),
+        }
+    }
+
+    pub(super) fn render_request_folder_modal(&mut self, ctx: &egui::Context) {
+        let p = self.palette;
+        let Some((mut hint, mut writable)) = self.request_folder_modal.take() else {
+            return;
+        };
+        let mut keep_open = true;
+        let peer_name = self.peer_label().to_string();
+        egui::Modal::new(egui::Id::new("request_folder_modal")).show(ctx, |ui| {
+            ui.heading(format!("Request folder from {peer_name}"));
+            ui.label(
+                RichText::new(
+                    "Sends a request note in Workspace. Open MeldHop on your phone → Files → Grant folder to choose it safely.",
+                )
+                .role(Type::BodySm)
+                .color(p.on_surface_variant),
+            );
+            ui.add_space(SM);
+            ui.add(
+                egui::TextEdit::singleline(&mut hint)
+                    .hint_text("Folder name (e.g. DCIM, Documents, Downloads)")
+                    .desired_width(PREVIEW_WIDTH),
+            );
+            ui.add_space(XS);
+            ui.checkbox(&mut writable, "Ask for edit access (rename, upload, delete)");
+            ui.add_space(MD);
+            ui.horizontal(|ui| {
+                if components::secondary_button(ui, &p, "Cancel").clicked() {
+                    keep_open = false;
+                }
+                if components::primary_button(ui, &p, self.peer.is_some(), "Send request").clicked()
+                {
+                    let target = if hint.trim().is_empty() {
+                        "a folder".to_string()
+                    } else {
+                        format!("the '{}' folder", hint.trim())
+                    };
+                    let access = if writable {
+                        "with edit access (read & write)"
+                    } else {
+                        "(read-only)"
+                    };
+                    let text = format!(
+                        "Folder request: please share {target} {access} in MeldHop → Files → Grant folder."
+                    );
+                    self.send_share_item(ctx, Share::Text { text }, None);
+                    keep_open = false;
+                }
+            });
+        });
+        if keep_open {
+            self.request_folder_modal = Some((hint, writable));
         }
     }
 
@@ -77,6 +174,16 @@ impl MeldHopApp {
         ui: &mut egui::Ui,
         ctx: &egui::Context,
         favorites_only: bool,
+    ) {
+        self.render_remote_explorer_inner(ui, ctx, favorites_only, false);
+    }
+
+    fn render_remote_explorer_inner(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        favorites_only: bool,
+        compact: bool,
     ) {
         let p = self.palette;
         if self.peer.is_none() {
@@ -100,14 +207,20 @@ impl MeldHopApp {
 
         let peer_name = self.peer_label().to_string();
         let avail_h = (ui.available_height() - LG).max(0.);
-        let avail_w = ui.available_width() - XL * 2.;
-        let left_w = PANE_MAX.min((avail_w * 0.34).max(PANE_MIN));
+        let avail_w = ui.available_width() - if compact { 0. } else { XL * 2. };
+        let left_w = if compact {
+            168.0_f32.min((avail_w * 0.34).max(140.0))
+        } else {
+            300.0_f32.min((avail_w * 0.28).max(230.0))
+        };
         let right_w = (avail_w - left_w - LG).max(SIDEBAR);
         let online = self.is_peer_online();
 
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = LG;
-            ui.add_space(XL);
+            if !compact {
+                ui.add_space(XL);
+            }
 
             // Left Tree / Roots Pane
             ui.allocate_ui_with_layout(
@@ -117,13 +230,13 @@ impl MeldHopApp {
                     components::surface_card(&p).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.set_min_height((avail_h - SECTION).max(0.));
-                            ui.horizontal_wrapped(|ui| {
+                            ui.horizontal(|ui| {
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(if favorites_only {
-                                            "Favorite folders".into()
+                                            "Starred folders".into()
                                         } else {
-                                            format!("{peer_name} shared folders")
+                                            peer_name.clone()
                                         })
                                         .role(Type::TitleSm)
                                         .color(p.on_surface),
@@ -139,7 +252,7 @@ impl MeldHopApp {
                                                 &p,
                                                 theme::IconKind::Refresh,
                                                 false,
-                                                "Refresh granted roots",
+                                                "Refresh shared folders",
                                             )
                                             .clicked()
                                             && let Some(peer) = self.peer.clone()
@@ -153,14 +266,49 @@ impl MeldHopApp {
                                                 self.events(ctx),
                                             );
                                         }
+                                        if !compact
+                                            && components::soft_button(ui, &p, true, "+ Request")
+                                                .on_hover_text("Ask your phone to share a folder")
+                                                .clicked()
+                                        {
+                                            self.request_folder_modal = Some((String::new(), false));
+                                        }
                                     },
                                 );
                             });
-                            ui.add_space(MD);
+                            ui.add_space(SM);
+                            ui.horizontal(|ui| {
+                                if components::filter_pill(
+                                    ui,
+                                    &p,
+                                    !self.file_favs_only && !favorites_only,
+                                    "All",
+                                )
+                                .clicked()
+                                {
+                                    self.file_favs_only = false;
+                                }
+                                if components::filter_pill(
+                                    ui,
+                                    &p,
+                                    self.file_favs_only || favorites_only,
+                                    "★ Starred",
+                                )
+                                .clicked()
+                                {
+                                    self.file_favs_only = !self.file_favs_only;
+                                }
+                            });
+                            ui.add_space(SM);
 
                             egui::ScrollArea::vertical()
-                                .id_salt("phone_roots_scroll")
+                                .id_salt(if compact {
+                                    "phone_roots_scroll_split"
+                                } else {
+                                    "phone_roots_scroll"
+                                })
                                 .auto_shrink([false, false])
+                                .max_height((avail_h * 0.56).max(160.0))
                                 .show(ui, |ui| {
                                     let roots_clone = self.phone_roots.clone();
                                     let mut shown_any = false;
@@ -176,12 +324,18 @@ impl MeldHopApp {
                                             .is_some_and(|r| r.id == root.id);
                                         let (fill, fg) = if selected {
                                             (p.secondary_container, p.on_secondary_container)
-                                        } else { (p.surface_container, p.on_surface) };
-                                        let badge_txt = if root.writable { " · R/W" } else { "" };
-                                        let label_txt = format!("{}{}", root.name, badge_txt);
+                                        } else {
+                                            (p.surface_container, p.on_surface)
+                                        };
+                                        let perm_label = if root.writable {
+                                            "Can edit"
+                                        } else {
+                                            "Read-only"
+                                        };
+                                        let tip = format!("{} ({perm_label})", root.name);
                                         ui.horizontal(|ui| {
                                             let row_btn = egui::Button::new(
-                                                RichText::new(&label_txt)
+                                                RichText::new(&root.name)
                                                     .role(Type::BodySm)
                                                     .color(fg),
                                             )
@@ -190,8 +344,14 @@ impl MeldHopApp {
                                             .stroke(Stroke::NONE)
                                             .corner_radius(CornerRadius::same(R_CHIP));
                                             if ui
-                                                .add_sized(egui::vec2((ui.available_width() - TOP_BAR).max(ROW * 2.), SECTION), row_btn)
-                                                .on_hover_text(&label_txt)
+                                                .add_sized(
+                                                    egui::vec2(
+                                                        (ui.available_width() - TOP_BAR).max(ROW * 2.),
+                                                        SECTION,
+                                                    ),
+                                                    row_btn,
+                                                )
+                                                .on_hover_text(&tip)
                                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                                 .clicked()
                                                 && let Some(peer) = self.peer.clone()
@@ -223,7 +383,7 @@ impl MeldHopApp {
                                                     )
                                                     .frame(false),
                                                 )
-                                                .on_hover_text("Toggle favorite")
+                                                .on_hover_text("Star folder")
                                                 .clicked()
                                             {
                                                 let _ = crate::roots::toggle_favorite_root(
@@ -235,16 +395,44 @@ impl MeldHopApp {
                                     }
                                     if !shown_any {
                                         ui.label(
-                                            RichText::new(if favorites_only {
-                                                "Star folders in Paired device to pin favorites here."
+                                            RichText::new(if favorites_only || self.file_favs_only {
+                                                "No starred folders yet."
                                             } else {
-                                                "No folders shared from phone yet. Open MeldHop on Android -> Files -> Grant folder."
+                                                "No folders shared from your phone yet. Tap + Request above or open MeldHop on Android → Files → Grant folder."
                                             })
                                             .role(Type::BodySm)
                                             .color(p.on_surface_variant),
                                         );
                                     }
                                 });
+
+                            if !compact {
+                                ui.add_space(MD);
+                                ui.separator();
+                                ui.add_space(SM);
+                                ui.label(
+                                    RichText::new("THIS PC")
+                                        .role(Type::LabelMd)
+                                        .color(p.on_surface_variant),
+                                );
+                                ui.add_space(XS);
+                                if components::secondary_button(ui, &p, "Received files").clicked() {
+                                    self.files_tab = FilesSubTab::ThisDevice;
+                                    self.local_selected_root = None;
+                                    self.local_current_dir = Some(self.root.join("files"));
+                                }
+                                ui.add_space(XS);
+                                if components::soft_button(ui, &p, true, "+ Share PC folder…")
+                                    .clicked()
+                                    && let Some(picked) = rfd::FileDialog::new().pick_folder()
+                                {
+                                    if let Err(e) = crate::roots::grant(&self.db, &picked) {
+                                        self.error_banner = e.to_string();
+                                    } else {
+                                        self.files_tab = FilesSubTab::SharedFolders;
+                                    }
+                                }
+                            }
 
                             // Storage bar at bottom of left explorer rail
                             if let Some(listing) = &self.phone_listing
@@ -255,8 +443,6 @@ impl MeldHopApp {
                                 let used = total.saturating_sub(free);
                                 let frac = (used as f32 / total as f32).clamp(0.0, 1.0);
                                 ui.add_space(MD);
-                                ui.add_space(SM);
-                                ui.add_space(SM);
                                 ui.label(
                                     RichText::new(format!(
                                         "{} free of {}",
@@ -266,7 +452,10 @@ impl MeldHopApp {
                                     .role(Type::BodySm)
                                     .color(p.on_surface_variant),
                                 );
-                                ui.add(egui::ProgressBar::new(frac).desired_width(ui.available_width()));
+                                ui.add(
+                                    egui::ProgressBar::new(frac)
+                                        .desired_width(ui.available_width()),
+                                );
                             }
                         });
                 },
@@ -346,7 +535,34 @@ impl MeldHopApp {
                                         );
                                     }
                                 }
-                                if self.phone_browse_loading {ui.label("Loading folder…");}
+                                if self.phone_browse_loading {
+                                    ui.label("Loading folder…");
+                                }
+                                let can_edit = root.writable
+                                    && self.peer_features.as_ref().is_some_and(|f| f.browse_write);
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if can_edit {
+                                            components::pill_badge(
+                                                ui,
+                                                "Can edit",
+                                                p.success_container,
+                                                p.success,
+                                                None,
+                                            );
+                                        } else if components::secondary_button(
+                                            ui,
+                                            &p,
+                                            "Read-only · Request edit",
+                                        )
+                                        .clicked()
+                                        {
+                                            self.request_folder_modal =
+                                                Some((root.name.clone(), true));
+                                        }
+                                    },
+                                );
                             });
 
                             // Active pull / paused pull banner
@@ -747,16 +963,98 @@ impl MeldHopApp {
         entries: &[meldhop_protocol::RemoteEntry],
     ) {
         let p = self.palette;
+        // File-manager keyboard shortcuts when no text box has keyboard focus.
+        if !ctx.wants_keyboard_input() {
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.selected_file_ids.clear();
+            } else if ctx.input(|i| i.key_pressed(egui::Key::Backspace))
+                && !self.phone_breadcrumbs.is_empty()
+                && let Some(peer) = self.peer.clone()
+            {
+                self.phone_breadcrumbs.pop();
+                let parent = self.phone_breadcrumbs.last().map(|(id, _)| id.clone());
+                self.phone_browse_loading = true;
+                net::spawn_list_folder(
+                    &self.runtime,
+                    peer,
+                    self.effective_hint_ip(),
+                    root_id.to_string(),
+                    parent,
+                    self.events(ctx),
+                );
+            } else if ctx.input(|i| i.key_pressed(egui::Key::F5))
+                && let Some(peer) = self.peer.clone()
+            {
+                let cur = self.phone_breadcrumbs.last().map(|(id, _)| id.clone());
+                self.phone_browse_loading = true;
+                net::spawn_list_folder(
+                    &self.runtime,
+                    peer,
+                    self.effective_hint_ip(),
+                    root_id.to_string(),
+                    cur,
+                    self.events(ctx),
+                );
+            } else if root_writable
+                && ctx.input(|i| i.key_pressed(egui::Key::Delete))
+                && !self.selected_file_ids.is_empty()
+            {
+                let sel: Vec<_> = entries
+                    .iter()
+                    .filter(|e| self.selected_file_ids.contains(&e.id))
+                    .cloned()
+                    .collect();
+                if !sel.is_empty() {
+                    self.delete_entry_modal = Some((root_id.to_string(), sel));
+                }
+            } else if root_writable
+                && ctx.input(|i| i.key_pressed(egui::Key::F2))
+                && self.selected_file_ids.len() == 1
+                && let Some(entry) = entries
+                    .iter()
+                    .find(|e| self.selected_file_ids.contains(&e.id))
+            {
+                self.rename_entry_modal =
+                    Some((root_id.to_string(), entry.clone(), entry.name.clone()));
+            }
+        }
+
+        // Compact column header row
+        ui.horizontal(|ui| {
+            ui.add_space(28.0);
+            ui.label(
+                RichText::new("Name")
+                    .role(Type::LabelMd)
+                    .color(p.on_surface_variant),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(126.0);
+                ui.label(
+                    RichText::new("Size")
+                        .role(Type::LabelMd)
+                        .color(p.on_surface_variant),
+                );
+                ui.add_space(28.0);
+                ui.label(
+                    RichText::new("Type")
+                        .role(Type::LabelMd)
+                        .color(p.on_surface_variant),
+                );
+            });
+        });
+        ui.separator();
+
         for entry in entries {
             let selected = self.selected_file_ids.contains(&entry.id);
-            let frame_resp = egui::Frame::new()
+            let menu_open = self.open_file_menu_id.as_deref() == Some(entry.id.as_str());
+            let row_resp = egui::Frame::new()
                 .fill(if selected {
-                    p.surface_container_highest
+                    p.secondary_container
                 } else {
-                    p.surface_container
+                    CLEAR
                 })
-                .corner_radius(CornerRadius::same(R_CHIP))
-                .inner_margin(Margin::symmetric(MD as i8, SM as i8))
+                .corner_radius(CornerRadius::same(R_SM))
+                .inner_margin(Margin::symmetric(SM as i8, XS as i8))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
@@ -768,63 +1066,156 @@ impl MeldHopApp {
                                 self.selected_file_ids.remove(&entry.id);
                             }
                         }
-                        components::pill_badge(
-                            ui,
+                        let (icon_rect, _) =
+                            ui.allocate_exact_size(egui::vec2(LG, LG), egui::Sense::hover());
+                        theme::paint_icon(
+                            ui.painter(),
+                            icon_rect,
                             if entry.is_dir {
-                                "DIR"
+                                theme::IconKind::Folder
                             } else {
-                                components::file_type_tag(&entry.name, "file")
-                            },
-                            if entry.is_dir {
-                                p.surface_container
-                            } else {
-                                p.surface_container_high
+                                theme::IconKind::File
                             },
                             if entry.is_dir {
                                 p.primary
                             } else {
                                 p.on_surface_variant
                             },
-                            None,
                         );
-                        ui.label(
-                            RichText::new(&entry.name)
-                                .role(Type::TitleSm)
-                                .color(p.on_surface),
+                        let name_w = (ui.available_width() - 250.0).max(120.0);
+                        let name_resp = ui.add_sized(
+                            egui::vec2(name_w, 24.0),
+                            egui::Label::new(RichText::new(&entry.name).role(Type::BodyMd).color(
+                                if selected {
+                                    p.on_secondary_container
+                                } else {
+                                    p.on_surface
+                                },
+                            ))
+                            .truncate()
+                            .sense(egui::Sense::click()),
                         );
-                        if !entry.is_dir {
-                            ui.label(
-                                RichText::new(format_bytes(entry.size))
-                                    .role(Type::BodySm)
-                                    .color(p.on_surface_variant),
-                            );
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if name_resp.double_clicked() {
                             if entry.is_dir {
-                                if components::soft_button(ui, &p, true, "Open").clicked() {
-                                    self.open_remote_folder(ctx, root_id, entry);
+                                self.open_remote_folder(ctx, root_id, entry);
+                            } else {
+                                self.start_pull_entry(ctx, root_id, entry, None);
+                            }
+                        } else if name_resp.clicked() {
+                            let ctrl = ctx.input(|i| i.modifiers.command || i.modifiers.ctrl);
+                            if ctrl {
+                                if selected {
+                                    self.selected_file_ids.remove(&entry.id);
+                                } else {
+                                    self.selected_file_ids.insert(entry.id.clone());
                                 }
                             } else {
-                                if components::soft_button(ui, &p, true, "Download").clicked() {
-                                    self.start_pull_entry(ctx, root_id, entry, None);
-                                }
-                                if components::secondary_button(ui, &p, "Save as…").clicked()
-                                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
-                                {
-                                    self.start_pull_entry(ctx, root_id, entry, Some(folder));
-                                }
+                                self.selected_file_ids.clear();
+                                self.selected_file_ids.insert(entry.id.clone());
                             }
-                            if components::secondary_button(ui, &p, "Info").clicked() {
-                                self.props_entry_modal = Some(entry.clone());
-                            }
+                        }
+                        let row_hovered =
+                            ui.rect_contains_pointer(ui.max_rect().expand2(egui::vec2(0., 2.)));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            // Fixed action column so rows never jump on hover.
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(120.0, 26.0),
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if row_hovered || selected || menu_open {
+                                        let mresp = ui.menu_button("···", |ui| {
+                                            self.render_entry_context_menu(
+                                                ui,
+                                                ctx,
+                                                root_id,
+                                                root_writable,
+                                                entry,
+                                            );
+                                        });
+                                        if mresp.inner.is_some() {
+                                            self.open_file_menu_id = Some(entry.id.clone());
+                                        } else if menu_open {
+                                            self.open_file_menu_id = None;
+                                        }
+                                        if entry.is_dir {
+                                            if components::soft_button(ui, &p, true, "Open")
+                                                .clicked()
+                                            {
+                                                self.open_remote_folder(ctx, root_id, entry);
+                                            }
+                                        } else if components::soft_button(ui, &p, true, "Download")
+                                            .clicked()
+                                        {
+                                            self.start_pull_entry(ctx, root_id, entry, None);
+                                        }
+                                    }
+                                },
+                            );
+                            ui.add_sized(
+                                egui::vec2(72.0, 20.0),
+                                egui::Label::new(
+                                    RichText::new(if entry.is_dir {
+                                        "—".to_string()
+                                    } else {
+                                        format_bytes(entry.size)
+                                    })
+                                    .role(Type::BodySm)
+                                    .color(p.on_surface_variant),
+                                ),
+                            );
+                            ui.add_sized(
+                                egui::vec2(48.0, 20.0),
+                                egui::Label::new(
+                                    RichText::new(if entry.is_dir {
+                                        "DIR"
+                                    } else {
+                                        components::file_type_tag(&entry.name, "file")
+                                    })
+                                    .role(Type::LabelMd)
+                                    .color(p.on_surface_variant),
+                                ),
+                            );
                         });
                     });
                 });
-            frame_resp.response.context_menu(|ui| {
+            row_resp.response.context_menu(|ui| {
                 self.render_entry_context_menu(ui, ctx, root_id, root_writable, entry);
             });
-            ui.add_space(XS);
         }
+        // Compact status footer
+        let sel_bytes: u64 = entries
+            .iter()
+            .filter(|e| self.selected_file_ids.contains(&e.id) && !e.is_dir)
+            .map(|e| e.size)
+            .sum();
+        ui.add_space(SM);
+        ui.separator();
+        ui.horizontal(|ui| {
+            let status = if self.selected_file_ids.is_empty() {
+                format!("{} items", entries.len())
+            } else {
+                format!(
+                    "{} items  ·  {} selected ({})",
+                    entries.len(),
+                    self.selected_file_ids.len(),
+                    format_bytes(sel_bytes)
+                )
+            };
+            ui.label(
+                RichText::new(status)
+                    .role(Type::BodySm)
+                    .color(p.on_surface_variant),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    RichText::new(
+                        "Double-click to open  ·  Right-click for more  ·  Backspace = Up",
+                    )
+                    .role(Type::BodySm)
+                    .color(p.on_surface_variant),
+                );
+            });
+        });
     }
 
     fn render_remote_grid(
@@ -1037,6 +1428,10 @@ impl MeldHopApp {
     }
 
     fn render_this_device_explorer(&mut self, ui: &mut egui::Ui) {
+        self.render_this_device_explorer_inner(ui, false);
+    }
+
+    fn render_this_device_explorer_inner(&mut self, ui: &mut egui::Ui, compact: bool) {
         let p = self.palette;
         let received_dir = self.root.join("files");
         let roots = crate::roots::roots(&self.db).unwrap_or_default();
@@ -1048,13 +1443,19 @@ impl MeldHopApp {
             .clone()
             .unwrap_or_else(|| received_dir.clone());
         let avail_h = (ui.available_height() - LG).max(0.);
-        let avail_w = ui.available_width() - XL * 2.;
-        let left_w = PANE_MAX.min((avail_w * 0.34).max(PANE_MIN));
+        let avail_w = ui.available_width() - if compact { 0. } else { XL * 2. };
+        let left_w = if compact {
+            150.0_f32.min((avail_w * 0.34).max(120.0))
+        } else {
+            PANE_MAX.min((avail_w * 0.28).max(PANE_MIN))
+        };
         let right_w = (avail_w - left_w - LG).max(SIDEBAR);
 
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = LG;
-            ui.add_space(XL);
+            if !compact {
+                ui.add_space(XL);
+            }
             ui.allocate_ui_with_layout(
                 egui::vec2(left_w, avail_h),
                 egui::Layout::top_down(egui::Align::Min),
@@ -1173,33 +1574,51 @@ impl MeldHopApp {
                                     let meta = entry.metadata().ok();
                                     let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
                                     let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-                                    components::surface_card(&p)
-                                        .inner_margin(Margin::symmetric(MD as i8, SM as i8))
+                                    let row = egui::Frame::new()
+                                        .fill(CLEAR)
+                                        .corner_radius(CornerRadius::same(R_SM))
+                                        .inner_margin(Margin::symmetric(SM as i8, XS as i8))
                                         .show(ui, |ui| {
                                             ui.set_width(ui.available_width());
                                             ui.horizontal(|ui| {
-                                                components::pill_badge(
-                                                    ui,
+                                                let (icon_rect, _) = ui.allocate_exact_size(
+                                                    egui::vec2(LG, LG),
+                                                    egui::Sense::hover(),
+                                                );
+                                                theme::paint_icon(
+                                                    ui.painter(),
+                                                    icon_rect,
                                                     if is_dir {
-                                                        "DIR"
+                                                        theme::IconKind::Folder
                                                     } else {
-                                                        components::file_type_tag(&name, "file")
+                                                        theme::IconKind::File
                                                     },
-                                                    p.surface_container_high,
-                                                    p.on_surface_variant,
-                                                    None,
+                                                    if is_dir {
+                                                        p.primary
+                                                    } else {
+                                                        p.on_surface_variant
+                                                    },
                                                 );
-                                                ui.label(
-                                                    RichText::new(&name)
-                                                        .role(Type::TitleSm)
-                                                        .color(p.on_surface),
+                                                let name_w =
+                                                    (ui.available_width() - 180.0).max(80.0);
+                                                let name_resp = ui.add_sized(
+                                                    egui::vec2(name_w, 24.0),
+                                                    egui::Label::new(
+                                                        RichText::new(&name)
+                                                            .role(Type::BodyMd)
+                                                            .color(p.on_surface),
+                                                    )
+                                                    .truncate()
+                                                    .sense(egui::Sense::click()),
                                                 );
-                                                if !is_dir {
-                                                    ui.label(
-                                                        RichText::new(format_bytes(size))
-                                                            .role(Type::BodySm)
-                                                            .color(p.on_surface_variant),
-                                                    );
+                                                if name_resp.double_clicked() {
+                                                    if is_dir {
+                                                        self.local_current_dir = Some(path.clone());
+                                                    } else if let Err(e) =
+                                                        storage::open_local_file(&path)
+                                                    {
+                                                        self.error_banner = e.to_string();
+                                                    }
                                                 }
                                                 ui.with_layout(
                                                     egui::Layout::right_to_left(
@@ -1217,11 +1636,9 @@ impl MeldHopApp {
                                                             }
                                                         } else {
                                                             if self.peer.is_some()
+                                                                && !compact
                                                                 && components::soft_button(
-                                                                    ui,
-                                                                    &p,
-                                                                    true,
-                                                                    "Stage to chat",
+                                                                    ui, &p, true, "Send",
                                                                 )
                                                                 .clicked()
                                                             {
@@ -1240,11 +1657,41 @@ impl MeldHopApp {
                                                                 self.error_banner = e.to_string();
                                                             }
                                                         }
+                                                        if !is_dir {
+                                                            ui.label(
+                                                                RichText::new(format_bytes(size))
+                                                                    .role(Type::BodySm)
+                                                                    .color(p.on_surface_variant),
+                                                            );
+                                                        }
                                                     },
                                                 );
                                             });
                                         });
-                                    ui.add_space(XS);
+                                    row.response.context_menu(|ui| {
+                                        if ui.button("Open").clicked() {
+                                            if is_dir {
+                                                self.local_current_dir = Some(path.clone());
+                                            } else if let Err(e) = storage::open_local_file(&path) {
+                                                self.error_banner = e.to_string();
+                                            }
+                                            ui.close();
+                                        }
+                                        if !is_dir && ui.button("Show in Explorer").clicked() {
+                                            if let Err(e) = storage::reveal_local_file(&path) {
+                                                self.error_banner = e.to_string();
+                                            }
+                                            ui.close();
+                                        }
+                                        if !is_dir
+                                            && self.peer.is_some()
+                                            && ui.button("Send to paired device").clicked()
+                                        {
+                                            self.queue_paths(std::slice::from_ref(&path));
+                                            self.tab = NavTab::Workspace;
+                                            ui.close();
+                                        }
+                                    });
                                 }
                             });
                     });
