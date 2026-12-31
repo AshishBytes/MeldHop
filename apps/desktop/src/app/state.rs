@@ -45,7 +45,6 @@ pub enum FilesSubTab {
     SharedFolders,
     FolderSync,
     Downloads,
-    Favorites,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -285,6 +284,9 @@ pub struct MeldHopApp {
     pub(super) file_filter: FileBrowseFilter,
     pub file_grid: bool,
     pub(super) file_favs_only: bool,
+    pub(super) files_split_view: bool,
+    pub(super) open_file_menu_id: Option<String>,
+    pub(super) request_folder_modal: Option<(String, bool)>,
     pub(super) selected_file_ids: std::collections::HashSet<String>,
     pub(super) file_clipboard: Option<(String, meldhop_protocol::RemoteEntry)>,
     pub(super) new_folder_name: String,
@@ -669,6 +671,9 @@ impl MeldHopApp {
             file_filter: FileBrowseFilter::All,
             file_grid: false,
             file_favs_only: false,
+            files_split_view: false,
+            open_file_menu_id: None,
+            request_folder_modal: None,
             selected_file_ids: std::collections::HashSet::new(),
             file_clipboard: None,
             new_folder_name: String::new(),
@@ -1727,6 +1732,7 @@ impl MeldHopApp {
 
         self.render_preview_modal(ctx);
         self.render_clipboard_modal(ctx);
+        self.render_request_folder_modal(ctx);
 
         if self.control.as_ref().is_some_and(|(_, tx)| tx.is_closed()) {
             self.control = None;
