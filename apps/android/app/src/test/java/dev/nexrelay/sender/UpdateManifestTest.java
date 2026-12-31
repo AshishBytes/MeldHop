@@ -19,6 +19,11 @@ public final class UpdateManifestTest {
         void run() throws IOException;
     }
 
+    @org.junit.Test
+    public void runChecks() throws Exception {
+        main(new String[0]);
+    }
+
     public static void main(String[] args) throws Exception {
         // Semver parsing and strict ordering
         if (!Arrays.equals(UpdateManifest.parseVersion("v0.3.2"), new long[]{0, 3, 2})) {
