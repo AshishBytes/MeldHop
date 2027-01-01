@@ -1,9 +1,130 @@
 use super::*;
 
+// Keep the sorted snapshot with its grant-scoped listing. A refresh or
+// revocation replaces the whole view, including the search results.
+pub struct FolderView {
+    source: FolderListing,
+    cache: Option<FolderResults>,
+}
+
+struct FolderResults {
+    search: String,
+    filter: FileBrowseFilter,
+    sort: FileSort,
+    descending: bool,
+    entries: Arc<[meldhop_protocol::RemoteEntry]>,
+}
+
+impl From<FolderListing> for FolderView {
+    fn from(source: FolderListing) -> Self {
+        Self {
+            source,
+            cache: None,
+        }
+    }
+}
+
+impl FileBrowseFilter {
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All types",
+            Self::Folders => "Folders",
+            Self::Images => "Images",
+            Self::Docs => "Docs",
+            Self::Videos => "Videos",
+        }
+    }
+}
+
+impl FileSort {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Name",
+            Self::Size => "Size",
+            Self::Date => "Date",
+        }
+    }
+}
+
+impl FolderView {
+    fn entries(
+        &mut self,
+        search: &str,
+        filter: FileBrowseFilter,
+        sort: FileSort,
+        descending: bool,
+    ) -> Arc<[meldhop_protocol::RemoteEntry]> {
+        if let Some(cached) = &self.cache
+            && cached.search == search
+            && cached.filter == filter
+            && cached.sort == sort
+            && cached.descending == descending
+        {
+            return cached.entries.clone();
+        }
+        let q = search.trim().to_ascii_lowercase();
+        let mut entries: Vec<_> = self
+            .source
+            .entries
+            .iter()
+            .filter(|e| {
+                if !q.is_empty() && !e.name.to_ascii_lowercase().contains(&q) {
+                    return false;
+                }
+                let ext = Path::new(&e.name)
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                match filter {
+                    FileBrowseFilter::All => true,
+                    FileBrowseFilter::Folders => e.is_dir,
+                    FileBrowseFilter::Images => {
+                        !e.is_dir
+                            && matches!(
+                                ext.as_str(),
+                                "png" | "jpg" | "jpeg" | "webp" | "gif" | "heic" | "bmp"
+                            )
+                    }
+                    FileBrowseFilter::Docs => {
+                        !e.is_dir
+                            && matches!(
+                                ext.as_str(),
+                                "pdf" | "doc" | "docx" | "txt" | "md" | "xlsx" | "pptx" | "csv"
+                            )
+                    }
+                    FileBrowseFilter::Videos => {
+                        !e.is_dir && matches!(ext.as_str(), "mp4" | "mkv" | "mov" | "webm" | "avi")
+                    }
+                }
+            })
+            .cloned()
+            .collect();
+
+        match sort {
+            FileSort::Name => entries.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase())),
+            FileSort::Size => entries.sort_by_key(|e| (!e.is_dir, e.size)),
+            FileSort::Date => entries.sort_by_key(|e| (!e.is_dir, e.modified_ms.unwrap_or(0))),
+        }
+        if descending {
+            entries.reverse();
+        }
+        let entries: Arc<[_]> = entries.into();
+        self.cache = Some(FolderResults {
+            search: search.to_owned(),
+            filter,
+            sort,
+            descending,
+            entries: entries.clone(),
+        });
+        entries
+    }
+}
+
 impl MeldHopApp {
     pub(super) fn render_files(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let p = self.palette;
-        components::header_bar_frame(&p).show(ui, |ui| {
+        components::header_bar_frame().show(ui, |ui| {
             ui.set_min_height(SECTION);
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
@@ -72,7 +193,7 @@ impl MeldHopApp {
                         (FilesSubTab::Downloads, dl_label),
                     ] {
                         let active = self.files_tab == sub && !self.files_split_view;
-                        if components::filter_pill(ui, &p, active, &label).clicked() {
+                        if components::page_tab(ui, &p, active, &label).clicked() {
                             self.files_tab = sub;
                             self.files_split_view = false;
                             if matches!(
@@ -255,6 +376,11 @@ impl MeldHopApp {
                     components::surface_card(&p).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.set_min_height((avail_h - SECTION).max(0.));
+                            egui::ScrollArea::vertical()
+                                .id_salt(("explorer_sidebar", compact))
+                                .max_height((avail_h - SECTION).max(0.))
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.add(
                                     egui::Label::new(
@@ -333,7 +459,7 @@ impl MeldHopApp {
                                     "phone_roots_scroll"
                                 })
                                 .auto_shrink([false, false])
-                                .max_height((avail_h * 0.56).max(160.0))
+                                .max_height((avail_h - if compact { 215. } else { 390. }).max(88.))
                                 .show(ui, |ui| {
                                     let roots_clone = self.phone_roots.clone();
                                     let mut shown_any = false;
@@ -436,7 +562,7 @@ impl MeldHopApp {
                                 ui.separator();
                                 ui.add_space(SM);
                                 ui.label(
-                                    RichText::new("THIS PC")
+                                    RichText::new("This PC")
                                         .role(Type::LabelMd)
                                         .color(p.on_surface_variant),
                                 );
@@ -462,7 +588,7 @@ impl MeldHopApp {
                             // Storage bar at bottom of left explorer rail
                             if let Some(listing) = &self.phone_listing
                                 && let (Some(free), Some(total)) =
-                                    (listing.free_bytes, listing.total_bytes)
+                                    (listing.source.free_bytes, listing.source.total_bytes)
                                 && total > 0
                             {
                                 let used = total.saturating_sub(free);
@@ -482,6 +608,7 @@ impl MeldHopApp {
                                         .desired_width(ui.available_width()),
                                 );
                             }
+                                });
                         });
                 },
             );
@@ -565,29 +692,13 @@ impl MeldHopApp {
                                 }
                                 let can_edit = root.writable
                                     && self.peer_features.as_ref().is_some_and(|f| f.browse_write);
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if can_edit {
-                                            components::pill_badge(
-                                                ui,
-                                                "Can edit",
-                                                p.success_container,
-                                                p.success,
-                                                None,
-                                            );
-                                        } else if components::secondary_button(
-                                            ui,
-                                            &p,
-                                            "Read-only · Request edit",
-                                        )
-                                        .clicked()
-                                        {
-                                            self.request_folder_modal =
-                                                Some((root.name.clone(), true));
-                                        }
-                                    },
-                                );
+                                let permission_width = if can_edit {100.} else {210.} * text_scale_factor();
+                                ui.add_space((ui.available_width() - permission_width).max(0.));
+                                if can_edit {
+                                    components::pill_badge(ui, "Can edit", p.success_container, p.success, None);
+                                } else if components::secondary_button(ui, &p, "Read-only · Request edit").clicked() {
+                                    self.request_folder_modal = Some((root.name.clone(), true));
+                                }
                             });
 
                             // Active pull / paused pull banner
@@ -681,9 +792,7 @@ impl MeldHopApp {
 
                             ui.add_space(SM);
 
-                            let Some(listing) = self.phone_listing.clone() else {
-                                return;
-                            };
+                            if self.phone_listing.is_none() { return; }
 
                             let root_writable = root.writable
                                 && self.peer_features.as_ref().is_some_and(|f| f.browse_write);
@@ -691,47 +800,34 @@ impl MeldHopApp {
                             // Compact Explorer Toolbar
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing.x = SM;
+                                let search_width = (ui.available_width() - 320.).clamp(INPUT_MIN, FIELD);
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.file_search)
                                         .hint_text("Search folder…")
-                                        .desired_width(SHORT_INPUT),
+                                        .desired_width(search_width),
                                 );
-                                for (flt, lbl) in [
-                                    (FileBrowseFilter::All, "All"),
-                                    (FileBrowseFilter::Folders, "Folders"),
-                                    (FileBrowseFilter::Images, "Images"),
-                                    (FileBrowseFilter::Docs, "Docs"),
-                                    (FileBrowseFilter::Videos, "Videos"),
-                                ] {
-                                    if components::filter_pill(ui, &p, self.file_filter == flt, lbl)
-                                        .clicked()
-                                    {
-                                        self.file_filter = flt;
-                                    }
-                                }
-                                for (srt, lbl) in [
-                                    (FileSort::Name, "Name"),
-                                    (FileSort::Size, "Size"),
-                                    (FileSort::Date, "Date"),
-                                ] {
-                                    let active = self.file_sort == srt;
-                                    let caption = if active {
-                                        format!(
-                                            "{lbl} {}",
-                                            if self.file_sort_desc { "↓" } else { "↑" }
-                                        )
-                                    } else {
-                                        lbl.to_string()
-                                    };
-                                    if components::filter_pill(ui, &p, active, &caption).clicked() {
-                                        if active {
-                                            self.file_sort_desc = !self.file_sort_desc;
-                                        } else {
-                                            self.file_sort = srt;
-                                            self.file_sort_desc = false;
+                                egui::ComboBox::from_id_salt("file_filter")
+                                    .selected_text(self.file_filter.label())
+                                    .width(96.)
+                                    .show_ui(ui,|ui| {
+                                        for filter in [FileBrowseFilter::All, FileBrowseFilter::Folders, FileBrowseFilter::Images, FileBrowseFilter::Docs, FileBrowseFilter::Videos] {
+                                            ui.selectable_value(&mut self.file_filter, filter, filter.label());
+                                        }
+                                    });
+                                let order = if self.file_sort_desc {"↓"} else {"↑"};
+                                let sort_label = self.file_sort.label();
+                                ui.menu_button(format!("{sort_label}  {order}"), |ui| {
+                                    for sort in [FileSort::Name,FileSort::Size,FileSort::Date] {
+                                        let label = sort.label();
+                                        let selected = self.file_sort == sort;
+                                        let title = if selected {format!("{label}  {order}")} else {label.to_owned()};
+                                        if ui.selectable_label(selected,title).clicked() {
+                                            self.file_sort_desc = selected && !self.file_sort_desc;
+                                            self.file_sort = sort;
+                                            ui.close();
                                         }
                                     }
-                                }
+                                }).response.on_hover_text("Sort by name, size or date. Select again to reverse.");
 
                                 if components::icon_button(
                                     ui,
@@ -856,59 +952,9 @@ impl MeldHopApp {
                             }
 
                             ui.add_space(SM);
-                            ui.add_space(SM);
-                            ui.add_space(SM);
 
-                            // Filter & sort entries
-                            let q = self.file_search.trim().to_ascii_lowercase();
-                            let mut entries: Vec<_> = listing
-                                .entries
-                                .into_iter()
-                                .filter(|e| {
-                                    if !q.is_empty() && !e.name.to_ascii_lowercase().contains(&q) {
-                                        return false;
-                                    }
-                                    let ext = Path::new(&e.name)
-                                        .extension()
-                                        .and_then(|s| s.to_str())
-                                        .unwrap_or("")
-                                        .to_ascii_lowercase();
-                                    match self.file_filter {
-                                        FileBrowseFilter::All => true,
-                                        FileBrowseFilter::Folders => e.is_dir,
-                                        FileBrowseFilter::Images => {
-                                            !e.is_dir
-                                                && matches!(
-                                                    ext.as_str(),
-                                                    "png" | "jpg" | "jpeg" | "webp" | "gif" | "heic" | "bmp"
-                                                )
-                                        }
-                                        FileBrowseFilter::Docs => {
-                                            !e.is_dir
-                                                && matches!(
-                                                    ext.as_str(),
-                                                    "pdf" | "doc" | "docx" | "txt" | "md" | "xlsx" | "pptx" | "csv"
-                                                )
-                                        }
-                                        FileBrowseFilter::Videos => {
-                                            !e.is_dir
-                                                && matches!(
-                                                    ext.as_str(),
-                                                    "mp4" | "mkv" | "mov" | "webm" | "avi"
-                                                )
-                                        }
-                                    }
-                                })
-                                .collect();
-
-                            entries.sort_by(|a, b| {
-                                let cmp = b.is_dir.cmp(&a.is_dir).then_with(|| match self.file_sort {
-                                    FileSort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-                                    FileSort::Size => a.size.cmp(&b.size),
-                                    FileSort::Date => a.modified_ms.unwrap_or(0).cmp(&b.modified_ms.unwrap_or(0)),
-                                });
-                                if self.file_sort_desc { cmp.reverse() } else { cmp }
-                            });
+                            let Some(listing) = &mut self.phone_listing else {return;};
+                            let entries = listing.entries(&self.file_search, self.file_filter, self.file_sort, self.file_sort_desc);
 
                             if !self.selected_file_ids.is_empty() {
                                 let sel: Vec<_> = entries
@@ -989,7 +1035,10 @@ impl MeldHopApp {
     ) {
         let p = self.palette;
         // File-manager keyboard shortcuts when no text box has keyboard focus.
-        if !ctx.wants_keyboard_input() {
+        if self.tab == NavTab::Files
+            && self.navigation.finder.is_none()
+            && !ctx.wants_keyboard_input()
+        {
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.selected_file_ids.clear();
             } else if ctx.input(|i| i.key_pressed(egui::Key::Backspace))
@@ -1309,23 +1358,52 @@ impl MeldHopApp {
                                         egui::vec2(ui.available_width(), TOP_BAR),
                                         egui::Sense::click(),
                                     );
-                                    theme::paint_icon(
-                                        ui.painter(),
-                                        egui::Rect::from_center_size(
-                                            icon_rect.center(),
-                                            egui::vec2(SECTION, SECTION),
-                                        ),
-                                        if entry.is_dir {
-                                            theme::IconKind::Folder
-                                        } else {
-                                            theme::IconKind::File
-                                        },
-                                        if entry.is_dir {
-                                            p.primary
-                                        } else {
-                                            p.on_surface_variant
-                                        },
+                                    let hover = transition(
+                                        ctx,
+                                        icon_resp.id.with("file_hover"),
+                                        icon_resp.hovered(),
                                     );
+                                    let badge = egui::Rect::from_center_size(
+                                        icon_rect.center(),
+                                        Vec2::splat(44. + hover * 4.),
+                                    );
+                                    ui.painter().rect_filled(
+                                        badge,
+                                        R_CARD,
+                                        p.secondary_container.gamma_multiply(0.40 + hover * 0.32),
+                                    );
+                                    if entry.is_dir {
+                                        theme::paint_icon(
+                                            ui.painter(),
+                                            badge.shrink(SM),
+                                            IconKind::Folder,
+                                            p.primary,
+                                        );
+                                    } else {
+                                        let kind = components::file_type_tag(&entry.name, "file");
+                                        ui.painter().text(
+                                            badge.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            kind,
+                                            Type::LabelMd.font(),
+                                            p.primary,
+                                        );
+                                    }
+                                    if icon_resp.has_focus() {
+                                        ui.painter().rect_stroke(
+                                            badge,
+                                            R_CARD,
+                                            Stroke::new(FOCUS, p.primary),
+                                            egui::StrokeKind::Outside,
+                                        );
+                                    }
+                                    icon_resp.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::WidgetType::Button,
+                                            true,
+                                            &entry.name,
+                                        )
+                                    });
                                     ui.add_space(SM);
                                     ui.add(
                                         egui::Label::new(
@@ -1952,4 +2030,45 @@ impl MeldHopApp {
                     });
             });
     }
+}
+
+#[test]
+fn folder_view_reuses_only_matching_search_sort_and_filter_results() {
+    use meldhop_protocol::RemoteEntry;
+    let mut view = FolderView::from(FolderListing {
+        entries: [("notes.txt", 10), ("Sun.PNG", 15), ("apple.jpg", 20)]
+            .into_iter()
+            .map(|(name, size)| RemoteEntry {
+                id: name.into(),
+                name: name.into(),
+                size,
+                is_dir: false,
+                modified_ms: None,
+            })
+            .collect(),
+        ..Default::default()
+    });
+    let original = view.entries("", FileBrowseFilter::All, FileSort::Name, false);
+    assert_eq!(original[0].name, "apple.jpg");
+    assert!(Arc::ptr_eq(
+        &original,
+        &view.entries("", FileBrowseFilter::All, FileSort::Name, false)
+    ));
+    assert_eq!(
+        view.entries("", FileBrowseFilter::All, FileSort::Size, false)[0].size,
+        10
+    );
+    assert_eq!(
+        view.entries("", FileBrowseFilter::All, FileSort::Size, true)[0].size,
+        20
+    );
+    assert_eq!(
+        view.entries("", FileBrowseFilter::Images, FileSort::Size, true)
+            .len(),
+        2
+    );
+    assert_eq!(
+        view.entries("sun", FileBrowseFilter::Images, FileSort::Size, true)[0].name,
+        "Sun.PNG"
+    );
 }

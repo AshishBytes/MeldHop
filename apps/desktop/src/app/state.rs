@@ -157,6 +157,7 @@ pub struct PreviewModal {
     pub size_bytes: Option<i64>,
     pub arrived: String,
     pub texture: Option<egui::TextureHandle>,
+    pub(super) loading: Option<oneshot::Receiver<Option<egui::ColorImage>>>,
 }
 
 pub struct StatusBadge {
@@ -175,7 +176,10 @@ pub struct MeldHopApp {
     pub db: Connection,
     pub appearance: Appearance,
     pub accessibility: AccessibilityPrefs,
-    pub(super) settings_hub_open: bool,
+    pub settings_page: SettingsPage,
+    pub(super) start_page: NavTab,
+    pub(super) navigation: navigation::Navigation,
+    pub(super) mini: mini::MiniWindow,
     // The device catalog is independent of the active conversation.
     theme_catalog: Option<Connection>,
     pub custom_hex: String,
@@ -186,6 +190,7 @@ pub struct MeldHopApp {
     pub show_themes: bool,
     pub palette: Palette,
     pub theme_applied: bool,
+    last_theme_check: Instant,
     pub sidebar_collapsed: bool,
     pub tab: NavTab,
     pub workspace_subview: WorkspaceSubView,
@@ -240,17 +245,19 @@ pub struct MeldHopApp {
     pub(super) approval: Option<(String, oneshot::Sender<bool>)>,
 
     // Workspace & composer
-    pub inbox_items: Vec<InboxItem>,
+    pub inbox_items: Arc<[InboxItem]>,
+    pub(super) timeline: workspace::TimelineLayout,
     pub(super) inbox_search: String,
     pub(super) inbox_filter: InboxFilter,
     pub(super) direction_filter: DirectionFilter,
     pub(super) saved_only: bool,
+    pub(super) loading_thumbnails: HashMap<i64, oneshot::Receiver<Option<egui::ColorImage>>>,
     pub(super) thumbnails: HashMap<i64, Option<egui::TextureHandle>>,
     pub(super) preview_modal: Option<PreviewModal>,
     pub staged_files: Vec<(String, PathBuf, u64)>,
     pub compose_text: String,
     pub(super) reply_quote: Option<String>,
-    pub(super) active_transfer: Option<ActiveTransfer>,
+    pub(crate) active_transfer: Option<ActiveTransfer>,
     pub(super) in_flight_items: HashMap<i64, InFlightItem>,
     pub(super) retry_sources: HashMap<i64, RetryPayload>,
     pub(super) pending_note_inbox_id: Option<i64>,
@@ -273,7 +280,7 @@ pub struct MeldHopApp {
 
     // Files explorer (Paired device & This device)
     pub phone_roots: Vec<RemoteRoot>,
-    pub phone_listing: Option<FolderListing>,
+    pub phone_listing: Option<files::FolderView>,
     pub(super) phone_breadcrumbs: Vec<(String, String)>,
     pub phone_current_root: Option<RemoteRoot>,
     pub(super) phone_browse_loading: bool,
@@ -410,7 +417,7 @@ impl eframe::App for Startup {
         if ctx.style().visuals.panel_fill != palette.surface {
             apply_visuals(ctx, &palette);
         }
-        conversations::title_bar(ctx, palette, None);
+        chrome::title_bar(ctx, palette, None, SIDEBAR);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(palette.surface))
             .show(ctx, |ui| {
@@ -458,6 +465,47 @@ impl MeldHopApp {
         }
     }
 
+    fn load_start_page(db: &Connection) -> Result<NavTab> {
+        Ok(match storage::get_setting(db, "start_page")?.as_deref() {
+            Some("files") => NavTab::Files,
+            Some("devices") => NavTab::Devices,
+            Some("settings") => NavTab::Settings,
+            _ => NavTab::Workspace,
+        })
+    }
+
+    pub(super) fn save_start_page(&mut self, tab: NavTab) {
+        let key = match tab {
+            NavTab::Files => "files",
+            NavTab::Devices => "devices",
+            NavTab::Settings => "settings",
+            NavTab::Workspace | NavTab::Remote => "workspace",
+        };
+        match storage::set_setting(
+            self.theme_catalog.as_ref().unwrap_or(&self.db),
+            "start_page",
+            key,
+        ) {
+            Ok(()) => self.start_page = tab,
+            Err(e) => self.error_banner = format!("Could not save launch preference. {e}"),
+        }
+    }
+
+    pub(super) fn toggle_sidebar(&mut self) {
+        self.sidebar_collapsed = !self.sidebar_collapsed;
+        if let Err(e) = storage::set_setting(
+            self.theme_catalog.as_ref().unwrap_or(&self.db),
+            "sidebar_collapsed",
+            if self.sidebar_collapsed {
+                "true"
+            } else {
+                "false"
+            },
+        ) {
+            self.error_banner = format!("Could not save sidebar preference. {e}");
+        }
+    }
+
     pub(super) fn apply_accessibility(&mut self, ctx: &egui::Context) {
         theme::apply_accessibility(ctx, &self.palette, &self.accessibility);
         if let Err(e) = self
@@ -469,6 +517,7 @@ impl MeldHopApp {
     }
 
     pub(super) fn reload_workspace(&mut self, ctx: &egui::Context) {
+        self.leave_mini(ctx);
         let tray_enabled = self.tray_enabled;
         let tray = self.tray.take();
         self.invalidate_sync_connection();
@@ -476,6 +525,7 @@ impl MeldHopApp {
         self.stop_pairing();
         match Self::load(self.runtime.clone()) {
             Ok(mut next) => {
+                next.tab = NavTab::Workspace;
                 next.tray_enabled = tray_enabled;
                 next.tray = tray;
                 next.appearance = self.appearance.clone();
@@ -533,6 +583,10 @@ impl MeldHopApp {
         app.appearance = Appearance::load(&catalog, app.appearance.mode)?;
         app.accessibility = AccessibilityPrefs::load(&catalog)?;
         app.palette = app.appearance.accent.palette(app.appearance.mode.is_dark());
+        app.sidebar_collapsed =
+            storage::get_setting(&catalog, "sidebar_collapsed")?.as_deref() == Some("true");
+        app.start_page = Self::load_start_page(&catalog)?;
+        app.tab = app.start_page;
         app.theme_catalog = Some(catalog);
         app.tray_enabled = true;
         Ok(app)
@@ -569,6 +623,9 @@ impl MeldHopApp {
             .map(|i| (i.name.clone(), i.ip))
             .collect();
         last_iface_sig.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        let start_page = Self::load_start_page(&db)?;
+        let sidebar_collapsed =
+            storage::get_setting(&db, "sidebar_collapsed")?.as_deref() == Some("true");
         let minimize_to_tray =
             storage::get_setting(&db, "minimize_to_tray")?.as_deref() == Some("true");
         let start_with_windows = crate::system::is_startup_enabled();
@@ -607,7 +664,10 @@ impl MeldHopApp {
             db,
             appearance,
             accessibility,
-            settings_hub_open: false,
+            settings_page: SettingsPage::default(),
+            start_page,
+            navigation: navigation::Navigation::default(),
+            mini: mini::MiniWindow::default(),
             theme_catalog: None,
             theme_name: String::new(),
             custom_hex: String::new(),
@@ -617,8 +677,9 @@ impl MeldHopApp {
             show_themes: false,
             palette,
             theme_applied: false,
-            sidebar_collapsed: false,
-            tab: NavTab::Workspace,
+            last_theme_check: Instant::now(),
+            sidebar_collapsed,
+            tab: start_page,
             workspace_subview: WorkspaceSubView::Chat,
             workspace_search_open: false,
             files_tab: FilesSubTab::PairedDevice,
@@ -666,11 +727,13 @@ impl MeldHopApp {
             remote_screen_tex: None,
             approval: None,
             inbox_items,
+            timeline: workspace::TimelineLayout::default(),
             inbox_search: String::new(),
             inbox_filter: InboxFilter::All,
             direction_filter: DirectionFilter::All,
             saved_only: false,
             thumbnails: HashMap::new(),
+            loading_thumbnails: HashMap::new(),
             preview_modal: None,
             staged_files: Vec::new(),
             compose_text: String::new(),
@@ -685,7 +748,7 @@ impl MeldHopApp {
             clipboard_modal: None,
             clipboard_submitted_at: None,
             copied_to_pc_toast: None,
-            devices_details_open: true,
+            devices_details_open: false,
             copy_feedback: None,
             shared_clipboard,
             last_clipboard_seen: initial_clip,
@@ -1232,7 +1295,10 @@ impl MeldHopApp {
                     } else if receipt == "failed" && self.pending_note_inbox_id == Some(inbox_id) {
                         self.pending_note_inbox_id = None;
                     }
-                    if let Some(item) = self.inbox_items.iter_mut().find(|i| i.id == inbox_id) {
+                    if let Some(item) = Arc::make_mut(&mut self.inbox_items)
+                        .iter_mut()
+                        .find(|i| i.id == inbox_id)
+                    {
                         item.receipt = receipt;
                         item.receipt_detail = detail;
                     }
@@ -1288,7 +1354,7 @@ impl MeldHopApp {
                         continue;
                     }
                     self.selected_file_ids.clear();
-                    self.phone_listing = Some(listing);
+                    self.phone_listing = Some(listing.into());
                     self.phone_browse_loading = false;
                     self.phone_browse_error.clear();
                 }
@@ -1417,12 +1483,18 @@ impl MeldHopApp {
 }
 
 impl eframe::App for MeldHopApp {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if !self.theme_applied {
             apply_visuals(ctx, &self.palette);
             theme::apply_accessibility(ctx, &self.palette, &self.accessibility);
             self.theme_applied = true;
-        } else if self.appearance.mode == ThemeMode::System {
+            if self.tab == NavTab::Files {
+                self.maybe_fetch_phone_roots(ctx);
+            }
+        } else if self.appearance.mode == ThemeMode::System
+            && self.last_theme_check.elapsed() >= Duration::from_secs(2)
+        {
+            self.last_theme_check = Instant::now();
             let dark = ThemeMode::System.is_dark();
             if dark != self.palette.is_dark {
                 self.palette = self.appearance.accent.palette(dark);
@@ -1532,9 +1604,9 @@ impl eframe::App for MeldHopApp {
             }
         }
 
-        // Ctrl+V pastes clipboard image directly into the composer when in Workspace.
-        if self.tab == NavTab::Workspace
-            && !self.saved_only
+        // Pasting an image in the mini window always stages it locally.
+        if (self.mini.active() || (self.tab == NavTab::Workspace && !self.saved_only))
+            && self.navigation.finder.is_none()
             && self.clipboard_modal.is_none()
             && self.preview_modal.is_none()
             && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::V))
@@ -1554,7 +1626,15 @@ impl eframe::App for MeldHopApp {
                 .filter_map(|f| f.path.clone())
                 .collect()
         });
-        if !dropped.is_empty() && !(self.tab == NavTab::Workspace && self.saved_only) {
+        if self.mini.active() && !dropped.is_empty() {
+            // A drop in the floating window always stages locally, regardless
+            // of the folder or view left open behind it.
+            self.queue_paths(&dropped);
+        } else if self.tab != NavTab::Settings
+            && self.navigation.finder.is_none()
+            && !dropped.is_empty()
+            && !(self.tab == NavTab::Workspace && self.saved_only)
+        {
             if self.tab == NavTab::Files
                 && self.files_tab == FilesSubTab::PairedDevice
                 && let Some(root) = self.phone_current_root.clone()
@@ -1604,15 +1684,76 @@ impl eframe::App for MeldHopApp {
         }
 
         self.render_panels(ctx);
+        self.update_mini_shape(ctx, frame);
     }
 }
 
 impl MeldHopApp {
+    pub(super) fn disconnect_remote(&mut self, ctx: &egui::Context) {
+        crate::device::revoke_session();
+        if let Some(sid) = self.remote_client_session_id.take()
+            && let Some(peer) = self.peer.clone()
+        {
+            self.device_response.clear();
+            crate::device::request_end_remote_session(
+                &self.runtime,
+                peer,
+                self.effective_hint_ip(),
+                sid,
+                self.events(ctx),
+            );
+        }
+        self.remote_screen_tex = None;
+    }
+
     pub fn render_panels(&mut self, ctx: &egui::Context) {
         let p = self.palette;
-        conversations::title_bar(ctx, p, Some(self));
+        self.navigation_keys(ctx);
+        if self.render_mini_if_active(ctx) {
+            return;
+        }
+        if self.accessibility.reduce_motion || !self.accessibility.smooth_scrolling {
+            // Keep native precision touchpad deltas. Skip egui's multi-frame wheel tail.
+            ctx.input_mut(|i| {
+                if !i.modifiers.command {
+                    i.smooth_scroll_delta = i.raw_scroll_delta;
+                }
+            });
+        }
+        let narrow = ctx.viewport_rect().width() < COLLAPSE_AT;
+        let expanded = ctx.animate_bool_with_time_and_easing(
+            egui::Id::new("sidebar_expanded"),
+            !self.sidebar_collapsed && !narrow,
+            if self.accessibility.reduce_motion || narrow {
+                0.
+            } else {
+                ENTER
+            },
+            egui::emath::easing::cubic_out,
+        );
+        let sidebar_width = egui::lerp(RAIL..=SIDEBAR, expanded).round();
+        let screen = ctx.viewport_rect();
+        let background = ctx.layer_painter(egui::LayerId::background());
+        let tinted = self.accessibility.tint_background && !self.accessibility.high_contrast;
+        if tinted {
+            backdrop(&background, screen, &p);
+        } else {
+            background.rect_filled(screen, 0, p.surface);
+        }
+        background.rect_filled(
+            screen.with_max_x(screen.left() + sidebar_width),
+            0,
+            if tinted {
+                p.surface_container_lowest
+                    .gamma_multiply(if p.is_dark { 0.45 } else { 0.54 })
+            } else {
+                p.surface_container_lowest
+            },
+        );
+        chrome::title_bar(ctx, p, Some(self), sidebar_width);
         let incoming_session = crate::device::active_session_info();
-        if incoming_session.is_some() || self.remote_client_session_id.is_some() {
+        let remote_active = incoming_session.is_some() || self.remote_client_session_id.is_some();
+        if remote_active {
             egui::TopBottomPanel::top("remote_control_active_banner")
                 .show_separator_line(false)
                 .frame(
@@ -1635,50 +1776,42 @@ impl MeldHopApp {
                         ui.label(RichText::new(summary).role(Type::LabelMd).color(p.primary));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if components::danger_button(ui, &p, "Disconnect remote").clicked() {
-                                crate::device::revoke_session();
-                                if let Some(sid) = self.remote_client_session_id.take()
-                                    && let Some(peer) = self.peer.clone()
-                                {
-                                    self.device_response.clear();
-                                    crate::device::request_end_remote_session(
-                                        &self.runtime,
-                                        peer,
-                                        self.effective_hint_ip(),
-                                        sid,
-                                        self.events(ctx),
-                                    );
-                                }
-                                self.remote_screen_tex = None;
+                                self.disconnect_remote(ctx);
                             }
                         });
                     });
                 });
         }
 
-        self.render_sidebar(ctx);
-
-        if self.tab == NavTab::Workspace
+        let content_tab = if self.tab == NavTab::Settings {
+            self.navigation.background_tab()
+        } else {
+            self.tab
+        };
+        let chat = content_tab == NavTab::Workspace
             && !self.saved_only
-            && self.workspace_subview == WorkspaceSubView::Chat
-        {
+            && self.workspace_subview == WorkspaceSubView::Chat;
+        if chat {
             self.render_workspace_composer(ctx);
         }
+        self.render_sidebar(ctx, sidebar_width, chat);
 
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(p.surface)
-                    .inner_margin(Margin::ZERO),
-            )
-            .show(ctx, |ui| match self.tab {
+            .frame(egui::Frame::NONE)
+            .show(ctx, |ui| match content_tab {
                 NavTab::Workspace => self.render_workspace_body(ui, ctx),
                 NavTab::Files => self.render_files(ui, ctx),
                 NavTab::Remote => self.render_remote(ui, ctx),
                 NavTab::Devices => self.render_devices(ui, ctx),
-                NavTab::Settings => self.render_settings(ui, ctx),
+                NavTab::Settings => unreachable!("settings are an overlay"),
             });
 
-        self.render_drag_overlay(ctx);
+        if self.tab == NavTab::Settings {
+            self.render_settings(ctx, remote_active);
+        } else if self.navigation.finder.is_none() {
+            self.render_drag_overlay(ctx);
+        }
+        self.render_finder(ctx, remote_active);
         self.render_modals(ctx);
     }
 
@@ -1712,10 +1845,8 @@ impl MeldHopApp {
         });
     }
 
-    pub(super) fn render_lan_share_modals(&mut self, ctx: &egui::Context) {
-        let p = self.palette;
-
-        // Keep active share status and incoming approval queue fresh.
+    pub(super) fn poll_lan_approvals(&mut self, ctx: &egui::Context) -> usize {
+        // A request must be visible even when the full interface is hidden.
         let mut pending_count = 0usize;
         if let Some(session) = &self.active_lan_share {
             let snap = session.snapshot();
@@ -1732,6 +1863,12 @@ impl MeldHopApp {
             }
         }
 
+        pending_count
+    }
+
+    pub(super) fn render_lan_share_modals(&mut self, ctx: &egui::Context) {
+        let p = self.palette;
+        let pending_count = self.poll_lan_approvals(ctx);
         if let Some(mut draft) = self.lan_share_draft.take() {
             let mut keep_open = true;
             egui::Modal::new(egui::Id::new("lan_share_setup")).show(ctx, |ui| {

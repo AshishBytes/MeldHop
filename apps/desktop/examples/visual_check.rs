@@ -1,4 +1,4 @@
-//! Developer-only W1–W7 visual render harness. Does not open installed credentials or start a listener.
+//! Developer-only W1–W35 visual render harness. Does not open installed credentials or start a listener.
 #[cfg(not(windows))]
 fn main() {}
 
@@ -45,16 +45,33 @@ mod fixture {
 
     use crate::{app::*, storage};
 
+    fn has_round_region(frame: &eframe::Frame) -> bool {
+        use wgpu::rwh::{HasWindowHandle, RawWindowHandle};
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetWindowRgnBox(hwnd: isize, rect: *mut [i32; 4]) -> i32;
+        }
+        let RawWindowHandle::Win32(window) = frame.window_handle().unwrap().as_raw() else {
+            unreachable!()
+        };
+        let mut bounds = [0; 4];
+        // SAFETY: The live HWND is ours. RECT is four consecutive Win32 LONGs.
+        // A rounded region is reported as COMPLEXREGION (3).
+        unsafe { GetWindowRgnBox(window.hwnd.get(), &mut bounds) == 3 }
+    }
+
     pub struct Capture {
         _root: tempfile::TempDir,
         pub app: MeldHopApp,
         page: usize,
         frame: usize,
+        page_started: std::time::Instant,
     }
 
     impl Capture {
         pub fn new() -> Result<Self> {
             let dir = tempfile::tempdir()?;
+            std::fs::create_dir(dir.path().join("unpaired"))?;
             let peer = Identity::create("My Nord".into())?.peer;
             let mut app = MeldHopApp::from_profile(
                 Arc::new(Runtime::new()?),
@@ -65,16 +82,13 @@ mod fixture {
             )?;
 
             let shot = dir.path().join("Screenshot_20261210_1022.png");
-            let img = image::RgbaImage::from_fn(270, 520, |x, y| {
-                if y < 56 {
-                    image::Rgba([37, 99, 235, 255])
-                } else if !(20..=250).contains(&x) {
-                    image::Rgba([241, 245, 249, 255])
-                } else {
-                    image::Rgba([255, 255, 255, 255])
-                }
-            });
-            img.save(&shot)?;
+            std::fs::copy(
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../docs/readme/android-settings-dark.png"
+                ),
+                &shot,
+            )?;
             let shot_len = std::fs::metadata(&shot)?.len() as i64;
 
             let pdf_item = dir.path().join("Architecture_Notes_v2.pdf");
@@ -146,53 +160,76 @@ mod fixture {
                 },
             ];
             app.phone_current_root = Some(root);
-            app.phone_listing = Some(meldhop_protocol::FolderListing {
-                root_id: "screenshots".into(),
-                folder_id: None,
-                entries: vec![
-                    meldhop_protocol::RemoteEntry {
-                        id: "0".into(),
-                        name: "SharedAssets".into(),
-                        is_dir: true,
-                        size: 0,
-                        modified_ms: None,
-                    },
-                    meldhop_protocol::RemoteEntry {
-                        id: "1".into(),
-                        name: "Screenshot_20261210_1022.png".into(),
-                        is_dir: false,
-                        size: 1_600_000,
-                        modified_ms: None,
-                    },
-                    meldhop_protocol::RemoteEntry {
-                        id: "2".into(),
-                        name: "Screenshot_20261210_1014.png".into(),
-                        is_dir: false,
-                        size: 1_400_000,
-                        modified_ms: None,
-                    },
-                    meldhop_protocol::RemoteEntry {
-                        id: "3".into(),
-                        name: "Wireframe_Notes_03.png".into(),
-                        is_dir: false,
-                        size: 920_000,
-                        modified_ms: None,
-                    },
-                ],
-                free_bytes: Some(42_000_000_000),
-                total_bytes: Some(128_000_000_000),
-            });
+            app.phone_listing = Some(
+                meldhop_protocol::FolderListing {
+                    root_id: "screenshots".into(),
+                    folder_id: None,
+                    entries: vec![
+                        meldhop_protocol::RemoteEntry {
+                            id: "0".into(),
+                            name: "SharedAssets".into(),
+                            is_dir: true,
+                            size: 0,
+                            modified_ms: None,
+                        },
+                        meldhop_protocol::RemoteEntry {
+                            id: "1".into(),
+                            name: "Screenshot_20261210_1022.png".into(),
+                            is_dir: false,
+                            size: 1_600_000,
+                            modified_ms: None,
+                        },
+                        meldhop_protocol::RemoteEntry {
+                            id: "2".into(),
+                            name: "Screenshot_20261210_1014.png".into(),
+                            is_dir: false,
+                            size: 1_400_000,
+                            modified_ms: None,
+                        },
+                        meldhop_protocol::RemoteEntry {
+                            id: "3".into(),
+                            name: "Wireframe_Notes_03.png".into(),
+                            is_dir: false,
+                            size: 920_000,
+                            modified_ms: None,
+                        },
+                    ],
+                    free_bytes: Some(42_000_000_000),
+                    total_bytes: Some(128_000_000_000),
+                }
+                .into(),
+            );
             Ok(Self {
                 _root: dir,
                 app,
                 page: 1,
                 frame: 0,
+                page_started: std::time::Instant::now(),
             })
         }
     }
 
     impl eframe::App for Capture {
-        fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+            use egui::Event;
+            let hover = Event::PointerMoved(egui::pos2(80., 24.));
+            match self.page {
+                30 => input.events.push(Event::PointerGone),
+                31 => input.events.push(hover),
+                34 if self.frame < 2 => {
+                    input.modifiers = egui::Modifiers::NONE;
+                    input.events.push(hover);
+                    input.events.push(Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(-36., 30.),
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                _ => {}
+            }
+        }
+
+        fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
             if self.frame == 0 {
                 match self.page {
                     1 => {
@@ -234,15 +271,172 @@ mod fixture {
                         self.app.tab = NavTab::Devices;
                         self.app.adding_device = true;
                     }
-                    _ => {
+                    6 => {
+                        self.app.apply_theme(ctx, ThemeMode::Dark);
+                        self.app.settings_page = navigation::SettingsPage::Appearance;
+                        self.app.tab = NavTab::Settings;
+                    }
+                    8..=11 => {
+                        use navigation::SettingsPage;
+                        self.app.tab = NavTab::Settings;
+                        self.app.appearance.accent = Accent::Teal;
+                        self.app.apply_theme(ctx, ThemeMode::Light);
+                        self.app.settings_page = match self.page {
+                            8 => SettingsPage::Appearance,
+                            9 => SettingsPage::General,
+                            10 => SettingsPage::Accessibility,
+                            _ => SettingsPage::About,
+                        };
+                    }
+                    25 => {
+                        self.app.tab = NavTab::Settings;
+                        self.app.settings_page = navigation::SettingsPage::General;
+                    }
+                    26 | 27 => {}
+                    28 => {
+                        self.app.tab = NavTab::Workspace;
+                        self.app.staged_files.clear();
+                        self.app
+                            .queue_paths(&[self._root.path().join("Screenshot_20261210_1022.png")]);
+                    }
+                    29 => {
+                        self.app
+                            .queue_paths(&[self._root.path().join("Project_Brief_v2.pdf")]);
+                        self.app.review_mini_attachments();
+                    }
+                    30 => {
+                        self.app.staged_files.clear();
+                        self.app.accessibility.mini_pill = true;
+                    }
+                    31 => {}
+                    32..=35 => {
+                        self.app.accessibility.mini_pill = false;
+                        self.app.accessibility.mini_swipe = self.page == 34;
+                    }
+                    17..=24 => {
+                        if self.page == 17 {
+                            let mut fresh = Self::new().unwrap();
+                            fresh.page = self.page;
+                            *self = fresh;
+                            self.app.apply_theme(ctx, ThemeMode::Dark);
+                            self.app.tab = NavTab::Workspace;
+                        }
+                        if self.page == 18 {
+                            let path = self._root.path().join("Project_Brief_v2.pdf");
+                            std::fs::write(&path, b"fixture").unwrap();
+                            self.app.queue_paths(&[path]);
+                        }
+                        if self.page == 19 {
+                            self.app.active_transfer = Some(ActiveTransfer {
+                                id: 1,
+                                label: "Sending Project_Brief_v2.pdf".into(),
+                                transferred: 1550000,
+                                total: 2400000,
+                                cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                            });
+                        }
+                        if self.page == 21 || self.page == 24 {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(
+                                self.page == 21,
+                            ));
+                        }
+                        if matches!(self.page, 17 | 20 | 22 | 23) {
+                            self.app.active_transfer = None;
+                            ctx.input_mut(|i| {
+                                i.events.push(egui::Event::Key {
+                                    key: egui::Key::M,
+                                    physical_key: None,
+                                    pressed: true,
+                                    repeat: false,
+                                    modifiers: egui::Modifiers::COMMAND,
+                                })
+                            });
+                        }
+                    }
+                    14..=16 => {
                         self.app.apply_theme(ctx, ThemeMode::Dark);
                         self.app.tab = NavTab::Settings;
+                        self.app.settings_page = match self.page {
+                            14 => navigation::SettingsPage::Layout,
+                            15 => navigation::SettingsPage::QuickAccess,
+                            _ => navigation::SettingsPage::Shortcuts,
+                        };
+                    }
+                    13 => {
+                        self.app = MeldHopApp::from_profile(
+                            Arc::new(Runtime::new().unwrap()),
+                            self._root.path().join("unpaired"),
+                            None,
+                            vec![],
+                            None,
+                        )
+                        .unwrap();
+                        self.app.apply_theme(ctx, ThemeMode::Dark);
+                    }
+                    _ => {
+                        self.app.apply_theme(ctx, ThemeMode::Dark);
+                        self.app.tab = NavTab::Workspace;
+                        self.app.sidebar_collapsed = true;
+                        ctx.input_mut(|i| {
+                            i.events.push(egui::Event::Key {
+                                key: egui::Key::K,
+                                physical_key: None,
+                                pressed: true,
+                                repeat: false,
+                                modifiers: egui::Modifiers::COMMAND,
+                            })
+                        });
                     }
                 }
             }
+            let key = |key, modifiers| egui::Event::Key {
+                key,
+                modifiers,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+            };
+            match (self.page, self.frame) {
+                (30, 0) => {
+                    ctx.input_mut(|i| i.events.push(key(egui::Key::Escape, egui::Modifiers::NONE)))
+                }
+                (32, 0) => ctx.input_mut(|i| {
+                    i.events
+                        .push(key(egui::Key::ArrowLeft, egui::Modifiers::COMMAND))
+                }),
+                (33, 0) => {
+                    ctx.input_mut(|i| i.events.push(key(egui::Key::End, egui::Modifiers::COMMAND)))
+                }
+                (28, 3) | (35, 0) => {
+                    ctx.input_mut(|i| i.events.push(key(egui::Key::M, egui::Modifiers::COMMAND)))
+                }
+                (25, 3) | (27, 3) => {
+                    ctx.input_mut(|i| i.events.push(key(egui::Key::F, egui::Modifiers::COMMAND)))
+                }
+                (25, 5) => {
+                    ctx.input_mut(|i| i.events.push(egui::Event::Text("mini player".into())))
+                }
+                (26, 0) => {
+                    ctx.input_mut(|i| i.events.push(key(egui::Key::Enter, egui::Modifiers::NONE)))
+                }
+                (27, 5) => ctx.input_mut(|i| i.events.push(egui::Event::Text("clipboard".into()))),
+                _ => {}
+            }
             self.app.render_panels(ctx);
+            self.app.update_mini_shape(ctx, frame);
+            if self.frame == 20
+                && self.page_started.elapsed().as_millis()
+                    < match self.page {
+                        30 => 1150,
+                        32..=34 => 280,
+                        _ => 0,
+                    }
+            {
+                ctx.request_repaint_after(std::time::Duration::from_millis(25));
+                return;
+            }
             self.frame += 1;
-            if self.frame == 4 {
+            if self.frame == if self.page == 28 { 100 } else { 24 } {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
             }
             let capture = ctx.input(|i| {
@@ -255,6 +449,46 @@ mod fixture {
                 })
             });
             if let Some(image) = capture {
+                if matches!(self.page,17 | 20..=24 | 28 | 30..=35)
+                    && let Some(win) = ctx.input(|i| i.viewport().outer_rect)
+                {
+                    let scale = ctx.pixels_per_point();
+                    let area =
+                        crate::system::monitor_work_area(win, scale).expect("monitor work area");
+                    let gaps = area.max - win.max;
+                    println!(
+                        "W{} window={win:?} work={area:?} gaps={gaps:?} scale={scale}",
+                        self.page
+                    );
+                    if matches!(self.page, 17 | 22 | 28 | 30..=34) {
+                        let x = if matches!(self.page, 32 | 34) {
+                            win.left() - area.left()
+                        } else {
+                            gaps.x
+                        };
+                        let y = if self.page == 34 {
+                            win.top() - area.top()
+                        } else {
+                            gaps.y
+                        };
+                        assert!(
+                            (x - 16.).abs() <= 0.6 / scale && (y - 16.).abs() <= 0.6 / scale,
+                            "mini window is not docked"
+                        );
+                        if matches!(self.page, 30 | 31) {
+                            assert_eq!(has_round_region(frame), self.page == 30);
+                        }
+                        let expected = if self.page == 30 {
+                            egui::vec2(196., 48.)
+                        } else {
+                            egui::vec2(408., 118.)
+                        };
+                        assert!(
+                            (win.size() - expected).abs().max_elem() < 2.,
+                            "incorrect mini window size"
+                        );
+                    }
+                }
                 let bytes: Vec<_> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
                 image::save_buffer(
                     format!("target/visual-fixtures/fixture-W{}.png", self.page),
@@ -266,8 +500,9 @@ mod fixture {
                 .unwrap();
                 self.frame = 0;
                 self.page += 1;
+                self.page_started = std::time::Instant::now();
             }
-            if self.page > 7 || self.frame > 120 {
+            if self.page > 35 || self.frame > 120 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             ctx.request_repaint();
@@ -279,10 +514,15 @@ mod fixture {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all("target/visual-fixtures")?;
     let app = fixture::Capture::new()?;
+    let size = if std::env::args().any(|arg| arg == "--compact") {
+        app::MIN_WINDOW_SIZE
+    } else {
+        app::WINDOW_SIZE
+    };
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_decorations(false)
-            .with_inner_size(app::WINDOW_SIZE)
+            .with_inner_size(size)
             .with_min_inner_size(app::MIN_WINDOW_SIZE),
         ..Default::default()
     };

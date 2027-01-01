@@ -26,10 +26,8 @@ pub fn elevated_card(p: &Palette) -> egui::Frame {
         .inner_margin(MD as i8)
 }
 
-pub fn header_bar_frame(p: &Palette) -> egui::Frame {
-    egui::Frame::new()
-        .fill(p.surface)
-        .inner_margin(Margin::symmetric(XL as i8, MD as i8))
+pub fn header_bar_frame() -> egui::Frame {
+    egui::Frame::new().inner_margin(Margin::symmetric(XL as i8, MD as i8))
 }
 
 pub fn section_heading(ui: &mut egui::Ui, p: &Palette, title: &str, subtitle: Option<&str>) {
@@ -81,30 +79,29 @@ fn action(
         (p.surface_container_highest, p.on_surface_variant)
     };
     let text = RichText::new(label).role(Type::LabelLg).color(fg);
-    let hover = if fill == p.surface_container || fill == p.surface_container_low {
-        p.surface_container_high
+    let bg = ui.painter().add(egui::Shape::Noop);
+    let response = ui.add_enabled(
+        enabled,
+        egui::Button::new(text)
+            .wrap_mode(egui::TextWrapMode::Extend)
+            .fill(CLEAR)
+            .stroke(if high_contrast_enabled() {
+                Stroke::new(1.5_f32, p.outline)
+            } else {
+                Stroke::NONE
+            })
+            .corner_radius(radius),
+    );
+    let hover = transition(ui.ctx(), response.id.with("hover"), response.hovered());
+    let amount = if response.is_pointer_button_down_on() {
+        0.16
     } else {
-        fill
+        hover * 0.08
     };
-    let response = ui
-        .scope(|ui| {
-            let widgets = &mut ui.visuals_mut().widgets;
-            widgets.inactive.weak_bg_fill = fill;
-            widgets.hovered.weak_bg_fill = hover;
-            widgets.active.weak_bg_fill = hover;
-            ui.add_enabled(
-                enabled,
-                egui::Button::new(text)
-                    .wrap_mode(egui::TextWrapMode::Extend)
-                    .stroke(if high_contrast_enabled() {
-                        Stroke::new(1.5_f32, p.outline)
-                    } else {
-                        Stroke::NONE
-                    })
-                    .corner_radius(radius),
-            )
-        })
-        .inner;
+    ui.painter().set(
+        bg,
+        egui::Shape::rect_filled(response.rect, radius, fill.lerp_to_gamma(fg, amount)),
+    );
     if response.has_focus() {
         ui.painter().rect_stroke(
             response.rect.expand(FOCUS),
@@ -174,6 +171,43 @@ pub fn filter_pill(ui: &mut egui::Ui, p: &Palette, selected: bool, label: &str) 
     action(ui, p, label, true, colors, R_CHIP)
 }
 
+/// Page-level navigation uses an underline, reserving filled buttons for actions.
+pub fn page_tab(ui: &mut egui::Ui, p: &Palette, selected: bool, label: &str) -> egui::Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), Type::TitleSm.font(), p.on_surface);
+    let size = egui::vec2(galley.size().x + LG, ui.spacing().interact_size.y.max(36.));
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label)
+    });
+    let hover = transition(ui.ctx(), resp.id.with("tab_hover"), resp.hovered());
+    let active = transition(ui.ctx(), resp.id.with("tab_active"), selected);
+    let painter = ui.painter();
+    painter.rect_filled(rect, R_CHIP, p.on_surface.gamma_multiply(0.06 * hover));
+    painter.galley_with_override_text_color(
+        rect.center() - galley.size() * 0.5,
+        galley,
+        p.on_surface_variant.lerp_to_gamma(p.primary, active),
+    );
+    if active > 0. {
+        let line = egui::Rect::from_center_size(
+            rect.center_bottom() - egui::vec2(0., 1.),
+            egui::vec2((rect.width() - LG) * active, 2.),
+        );
+        painter.rect_filled(line, R_FULL, p.primary);
+    }
+    if resp.has_focus() {
+        painter.rect_stroke(
+            rect,
+            R_CHIP,
+            Stroke::new(FOCUS, p.primary),
+            egui::StrokeKind::Outside,
+        );
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 pub fn icon_button(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -185,17 +219,24 @@ pub fn icon_button(
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tooltip)
     });
-    let color = if active || response.has_focus() {
-        ui.painter().rect_filled(rect, R_FULL, p.primary_container);
+    let hover = transition(ui.ctx(), response.id.with("icon"), response.hovered());
+    let color = if active {
+        ui.painter().rect_filled(rect, R_CHIP, p.primary_container);
         p.on_primary_container
     } else {
-        if response.hovered() {
-            ui.painter()
-                .rect_filled(rect, R_FULL, p.surface_container_high);
-        }
-        p.on_surface_variant
+        ui.painter()
+            .rect_filled(rect, R_CHIP, p.on_surface.gamma_multiply(0.1 * hover));
+        p.on_surface_variant.lerp_to_gamma(p.on_surface, hover)
     };
-    paint_icon(ui.painter(), rect.shrink(XS), kind, color);
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            R_CHIP,
+            Stroke::new(FOCUS, p.primary),
+            egui::StrokeKind::Outside,
+        );
+    }
+    paint_icon(ui.painter(), rect.shrink(6.), kind, color);
     response
         .on_hover_text(tooltip)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -211,14 +252,15 @@ pub fn toggle_switch(
     let mut changed = false;
     let total_w = ui.available_width();
     let label_max_w = (total_w - TOP_BAR).max(ROW * 2.);
-    ui.horizontal(|ui| {
+    let row = ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(
             egui::vec2(label_max_w, 0.0),
             egui::Layout::top_down(egui::Align::LEFT),
             |ui| {
                 ui.set_max_width(label_max_w);
+                ui.spacing_mut().item_spacing.y = 2.;
                 ui.add(
-                    egui::Label::new(RichText::new(label).role(Type::BodyMd).color(p.on_surface))
+                    egui::Label::new(RichText::new(label).role(Type::TitleSm).color(p.on_surface))
                         .wrap(),
                 );
                 if let Some(sub) = sublabel {
@@ -242,17 +284,8 @@ pub fn toggle_switch(
             resp.widget_info(|| {
                 egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, *value, label)
             });
-            let progress = ui.ctx().animate_bool_with_time_and_easing(
-                resp.id,
-                *value,
-                CHANGE,
-                egui::emath::easing::quadratic_out,
-            );
-            let bg = if *value {
-                p.primary_container
-            } else {
-                p.outline
-            };
+            let progress = transition(ui.ctx(), resp.id.with("switch"), *value);
+            let bg = p.outline.lerp_to_gamma(p.primary_container, progress);
             ui.painter().rect_filled(rect, R_FULL, bg);
             if resp.has_focus() {
                 ui.painter().rect_stroke(
@@ -267,16 +300,21 @@ pub fn toggle_switch(
             ui.painter().circle_filled(
                 egui::pos2(x, rect.center().y),
                 SM,
-                if *value {
-                    p.on_primary_container
-                } else {
-                    p.surface
-                },
+                p.surface.lerp_to_gamma(p.on_primary_container, progress),
             );
             let _ = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         });
     });
+    search::mark(ui, label, &row.response);
     changed
+}
+
+pub fn attachment_icon(title: &str) -> IconKind {
+    match file_type_tag(title, "file") {
+        "IMG" => IconKind::Photo,
+        "VID" => IconKind::Video,
+        _ => IconKind::File,
+    }
 }
 
 pub fn file_type_tag(title: &str, kind: &str) -> &'static str {
@@ -341,4 +379,66 @@ pub fn stream(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
             },
         );
     });
+}
+
+pub fn send_button(ui: &mut egui::Ui, p: &Palette, enabled: bool) -> egui::Response {
+    action_pill(ui, p, IconKind::Send, "Send", enabled)
+}
+
+pub fn action_pill(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    kind: IconKind,
+    text: &str,
+    enabled: bool,
+) -> egui::Response {
+    let label = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), Type::TitleSm.font(), p.on_surface);
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(label.size().x + 54., ROW),
+        if enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, text));
+    let hover = transition(ui.ctx(), resp.id.with("send"), enabled && resp.hovered());
+    let fg = if enabled {
+        p.surface
+    } else {
+        p.on_surface_variant
+    };
+    let bg = if enabled {
+        p.on_surface.lerp_to_gamma(p.primary, hover * 0.38)
+    } else {
+        p.surface_container_highest
+    };
+    ui.painter().rect_filled(rect, R_FULL, bg);
+    let center = rect.left_center();
+    paint_icon(
+        ui.painter(),
+        egui::Rect::from_center_size(center + egui::vec2(23., 0.), Vec2::splat(20.)),
+        kind,
+        fg,
+    );
+    ui.painter().galley_with_override_text_color(
+        center + egui::vec2(38., -label.size().y / 2.),
+        label,
+        fg,
+    );
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(2.),
+            R_FULL,
+            Stroke::new(FOCUS, p.primary),
+            egui::StrokeKind::Outside,
+        );
+    }
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
 }
