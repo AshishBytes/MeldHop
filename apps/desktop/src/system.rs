@@ -168,17 +168,33 @@ pub(crate) fn set_round_region(frame: &eframe::Frame, region_spec: Option<RoundR
     }
 }
 
-/// Applies Windows 11 native window styling (rounded frame corners + matching
-/// immersive dark mode) to an undecorated window via runtime `dwmapi.dll` lookup.
-/// Safe no-op on older Windows or self-contained GNU linkers.
-pub(crate) fn sync_window_chrome(frame: &eframe::Frame, dark: bool) {
+/// Returns true when the native HWND currently has a non-empty window clipping region.
+pub(crate) fn has_window_region(frame: &eframe::Frame) -> bool {
+    use wgpu::rwh::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = frame.window_handle() else {
+        return false;
+    };
+    let RawWindowHandle::Win32(window) = handle.as_raw() else {
+        return false;
+    };
+    let mut bounds = WinRect::default();
+    // SAFETY: Our live HWND and a valid repr(C) RECT.
+    unsafe { GetWindowRgnBox(window.hwnd.get() as Hwnd, &raw mut bounds) > 1 }
+}
+
+/// Applies Windows 11 native window styling via runtime `dwmapi.dll` lookup.
+/// In full-window mode, enables native rounded corners and default border.
+/// In mini-window mode, disables DWM rounding and border (`DWMWCP_DONOTROUND` +
+/// `DWMWA_COLOR_NONE`) so Win32 `SetWindowRgn` clips the DX12 surface cleanly
+/// with zero stray rectangular frame or padding box.
+pub(crate) fn sync_window_chrome(frame: &eframe::Frame, dark: bool, mini_active: bool) {
     use std::sync::atomic::{AtomicU8, Ordering};
     use wgpu::rwh::{HasWindowHandle, RawWindowHandle};
     type DwmSetFn = unsafe extern "system" fn(Hwnd, Dword, *const c_void, Dword) -> i32;
-    static LAST_DARK: AtomicU8 = AtomicU8::new(u8::MAX);
+    static LAST_STATE: AtomicU8 = AtomicU8::new(u8::MAX);
     static DWM_FN: std::sync::OnceLock<Option<DwmSetFn>> = std::sync::OnceLock::new();
-    let state = u8::from(dark);
-    if LAST_DARK.swap(state, Ordering::Relaxed) == state {
+    let state = u8::from(dark) | (u8::from(mini_active) << 1);
+    if LAST_STATE.swap(state, Ordering::Relaxed) == state {
         return;
     }
     let Some(dwm_set) = *DWM_FN.get_or_init(|| unsafe {
@@ -204,9 +220,22 @@ pub(crate) fn sync_window_chrome(frame: &eframe::Frame, dark: bool) {
     let hwnd = window.hwnd.get() as Hwnd;
     const DWMWA_USE_IMMERSIVE_DARK_MODE: Dword = 20;
     const DWMWA_WINDOW_CORNER_PREFERENCE: Dword = 33;
+    const DWMWA_BORDER_COLOR: Dword = 34;
+    const DWMWCP_DONOTROUND: Dword = 1;
     const DWMWCP_ROUND: Dword = 2;
+    const DWMWA_COLOR_NONE: Dword = 0xFFFF_FFFE;
+    const DWMWA_COLOR_DEFAULT: Dword = 0xFFFF_FFFF;
     let dark_val: Bool = if dark { 1 } else { 0 };
-    let corner_val: Dword = DWMWCP_ROUND;
+    let corner_val: Dword = if mini_active {
+        DWMWCP_DONOTROUND
+    } else {
+        DWMWCP_ROUND
+    };
+    let border_val: Dword = if mini_active {
+        DWMWA_COLOR_NONE
+    } else {
+        DWMWA_COLOR_DEFAULT
+    };
     // SAFETY: Our live HWND; attributes are scalar values matching the byte sizes passed.
     unsafe {
         let _ = dwm_set(
@@ -219,6 +248,12 @@ pub(crate) fn sync_window_chrome(frame: &eframe::Frame, dark: bool) {
             hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE,
             (&raw const corner_val).cast(),
+            std::mem::size_of::<Dword>() as Dword,
+        );
+        let _ = dwm_set(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&raw const border_val).cast(),
             std::mem::size_of::<Dword>() as Dword,
         );
     }
@@ -491,6 +526,7 @@ unsafe extern "system" {
     fn MonitorFromRect(rect: *const WinRect, flags: Dword) -> Handle;
     fn GetMonitorInfoW(monitor: Handle, info: *mut MonitorInfo) -> Bool;
     fn SetWindowRgn(hwnd: Hwnd, region: Handle, redraw: Bool) -> i32;
+    fn GetWindowRgnBox(hwnd: Hwnd, rect: *mut WinRect) -> i32;
     fn RegisterClassW(lp_wnd_class: *const WndClassW) -> u16;
     fn UnregisterClassW(lp_class_name: *const u16, h_instance: Handle) -> Bool;
     fn CreateWindowExW(

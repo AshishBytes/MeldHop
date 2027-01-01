@@ -1,7 +1,9 @@
 //! Compact view of the active profile with three cohesive modes:
 //! - Strip (`408 × 118`) with rounded artwork, actions, and attachment review
-//! - Smart Pill (`216 × 56` rest, smoothly expanding to `394 × 56` toward screen interior)
-//! - Floating Card (`356 × 252`) opening upward/downward away from screen edges
+//! - Smart Pill (`216 × 56` rest, smoothly expanding to `394 × 56` on hover)
+//! - Floating Card (`356 × 252`, radius `22`) morphing cleanly inside a fixed
+//!   padded window (`396 × 450`) clipped via Win32 `SetWindowRgn` — including
+//!   zero-flash auto-expansion when dragging files over the pill.
 //!
 //! The same viewport keeps the listener, transfer queue, composer draft, and navigation alive.
 mod docking;
@@ -56,7 +58,7 @@ impl MeldHopApp {
         if !self.mini.dock.can_save_place(now) {
             return;
         }
-        let Some(place) = docking::Dock::current_place(ctx) else {
+        let Some(place) = docking::Dock::current_place(ctx, self.mini.dock.pill) else {
             return;
         };
         let (key, slot) = if self.mini.dock.pill {
@@ -98,7 +100,6 @@ impl MeldHopApp {
         {
             return;
         }
-        // A maximized HWND must be restored before reading its normal bounds.
         if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
             self.mini
                 .maximized_work_area
@@ -208,15 +209,17 @@ impl MeldHopApp {
             .show(ctx, |ui| {
                 let rect = ui.max_rect();
                 let painter = ui.painter().clone();
-                if self.mini.dock.card {
-                    self.render_card(ui, rect, animate_bg);
-                    expand_full = ui.data(|d| d.get_temp(egui::Id::new("mini_expand_full"))).unwrap_or(false);
-                    ui.data_mut(|d| d.remove::<bool>(egui::Id::new("mini_expand_full")));
-                    return;
-                }
                 if self.mini.dock.pill {
-                    self.render_pill(ui, rect, animate_bg);
-                    expand_full = ui.data(|d| d.get_temp(egui::Id::new("mini_expand_full"))).unwrap_or(false);
+                    if ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                        && !egui::Popup::is_any_open(ctx)
+                        && self.mini.dock.card
+                    {
+                        self.mini.dock.set_card(ctx, false);
+                    }
+                    self.render_pill_or_card(ui, rect, animate_bg);
+                    expand_full = ui
+                        .data(|d| d.get_temp(egui::Id::new("mini_expand_full")))
+                        .unwrap_or(false);
                     ui.data_mut(|d| d.remove::<bool>(egui::Id::new("mini_expand_full")));
                     return;
                 }
@@ -263,7 +266,8 @@ impl MeldHopApp {
                     egui::pos2(left, head.bottom()),
                     rect.right_top() + vec2(-12., 59.),
                 );
-                let (detail, color) = self.mini_subtitle(hovering_files, paired, online, staged, &badge);
+                let (detail, color) =
+                    self.mini_subtitle(hovering_files, paired, online, staged, &badge);
                 painter.circle_filled(sub.left_center() + vec2(4., 0.), 3.5, badge.dot);
                 let mut caption = ui.new_child(
                     egui::UiBuilder::new()
@@ -369,27 +373,21 @@ impl MeldHopApp {
         }
     }
 
-    /// Clips the native Win32 window to the exact animated capsule, card, or rounded strip.
+    /// Clips the native Win32 window to the exact animated pill, morphed card, or rounded strip.
     pub(crate) fn update_mini_shape(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        crate::system::sync_window_chrome(frame, self.palette.is_dark);
+        let mini_active = self.mini.active();
+        crate::system::sync_window_chrome(frame, self.palette.is_dark, mini_active);
         crate::system::set_mini_topmost_guard(
             frame,
-            self.mini.active() && self.accessibility.pin_mini,
+            mini_active && self.accessibility.pin_mini,
         );
-        let desired = if !self.mini.active() {
+        let desired = if !mini_active {
             None
         } else {
             let scale = ctx.pixels_per_point();
             let viewport = ctx.viewport_rect();
-            let (rect, radius) = if self.mini.dock.card {
-                (viewport, docking::CARD_RADIUS)
-            } else if self.mini.dock.pill {
-                let w = egui::lerp(
-                    docking::PILL_REST.x..=docking::PILL_OPEN.x,
-                    visual::ease_out_cubic(self.mini.dock.pill_t),
-                );
-                let capsule = docking::pill_rect(viewport, w, self.mini.dock.alignment);
-                (capsule, docking::PILL_REST.y * 0.5)
+            let (rect, radius) = if self.mini.dock.pill {
+                self.mini.dock.morphed_rect(viewport)
             } else {
                 (viewport, 16.0)
             };
@@ -398,32 +396,111 @@ impl MeldHopApp {
                 top: (rect.top() * scale).floor() as i32,
                 right: (rect.right() * scale).ceil() as i32,
                 bottom: (rect.bottom() * scale).ceil() as i32,
-                diameter: (radius * 2.0 * scale).round() as i32,
+                diameter: ((radius + 0.5) * 2.0 * scale).round() as i32,
             })
         };
-        if desired != self.mini.region && crate::system::set_round_region(frame, desired) {
+        let lost_region = desired.is_some() && !crate::system::has_window_region(frame);
+        if (desired != self.mini.region || lost_region)
+            && crate::system::set_round_region(frame, desired)
+        {
             self.mini.region = desired;
         }
     }
 
-    /// Smooth capsule pill: `216 × 56` at rest, expanding cleanly toward the screen interior to `394 × 56` on hover.
-    fn render_pill(&mut self, ui: &mut egui::Ui, viewport: Rect, animate_bg: bool) {
+    /// Single morphing renderer inside the fixed `PILL_WINDOW`:
+    /// `0.0 ≤ grow < 0.5` fades the pill row out; `0.5 ≤ grow ≤ 1.0` fades the card body
+    /// (or live drag-drop target zone) in, with a click-guard until settled.
+    fn render_pill_or_card(&mut self, ui: &mut egui::Ui, viewport: Rect, animate_bg: bool) {
         let ctx = ui.ctx().clone();
         let p = self.palette;
         let look = active_look();
         let open_t = visual::ease_out_cubic(self.mini.dock.pill_t);
-        let width = egui::lerp(docking::PILL_REST.x..=docking::PILL_OPEN.x, open_t);
-        let capsule = docking::pill_rect(viewport, width, self.mini.dock.alignment);
-        let radius = docking::PILL_REST.y * 0.5;
-        let painter = ui.painter().clone();
+        let grow_t = visual::ease_out_cubic(self.mini.dock.card_t);
+        let (rect, radius) = docking::morph_geometry(
+            viewport,
+            open_t,
+            grow_t,
+            self.mini.dock.card_up,
+            self.mini.dock.alignment,
+        );
+        let small = docking::pill_rect(
+            viewport,
+            egui::lerp(docking::PILL_REST.x..=docking::PILL_OPEN.x, open_t),
+            self.mini.dock.alignment,
+        );
+        let card = docking::card_rect(viewport, self.mini.dock.card_up, self.mini.dock.alignment);
+        let hovering_files = ctx.input(|i| !i.raw.hovered_files.is_empty());
+        let drop_mode = self.mini.dock.drag_card || hovering_files;
+        let now = ctx.input(|i| i.time);
 
-        // Background inside the animated capsule.
+        // Background painted strictly inside `rect` matching the Win32 `SetWindowRgn` clip.
+        let painter = ui.painter().with_clip_rect(rect);
         if self.accessibility.tint_background && !high_contrast_enabled() {
-            backdrop_animated(&painter, capsule, &p, ctx.input(|i| i.time), animate_bg);
+            backdrop_animated(&painter, rect, &p, now, animate_bg);
         } else {
-            painter.rect_filled(capsule, radius, look.canvas(&p));
+            painter.rect_filled(rect, radius, look.canvas(&p));
         }
 
+        // Settled click guard (never click controls fading in under a pointer mid-morph).
+        let wait = self.mini.dock.card_opened_at + 0.35 - now;
+        if self.mini.dock.card_target_open() && wait > 0.0 && !drop_mode {
+            ctx.request_repaint_after(Duration::from_secs_f64(wait));
+        }
+        let settled = if grow_t < 0.5 {
+            grow_t <= 0.01
+        } else {
+            self.mini.dock.card && grow_t >= 0.99 && wait <= 0.0
+        };
+
+        let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        inside.set_clip_rect(rect.intersect(ui.clip_rect()));
+        if !settled && !drop_mode {
+            inside.visuals_mut().disabled_alpha = 1.0;
+            inside.disable();
+        }
+
+        let mut expand = false;
+        if grow_t < 0.5 {
+            let pill_alpha = (1.0 - grow_t * 2.0).clamp(0.0, 1.0);
+            inside.multiply_opacity(pill_alpha);
+            expand = self.render_pill_row(&mut inside, small, open_t, &ctx);
+        } else {
+            let card_alpha = (grow_t * 2.0 - 1.0).clamp(0.0, 1.0);
+            inside.multiply_opacity(card_alpha);
+            if drop_mode {
+                self.render_drop_card(&mut inside, card, hovering_files);
+            } else {
+                expand = self.render_card_body(&mut inside, card, &ctx);
+            }
+        }
+
+        // Crisp specular rim or active drop-target outline matching the exact morphed radius.
+        if drop_mode {
+            painter.rect_stroke(
+                rect,
+                radius,
+                Stroke::new(2.0_f32, p.primary),
+                egui::StrokeKind::Inside,
+            );
+        } else {
+            visual::paint_specular_border(&painter, rect, radius, &p, look.border_alpha * 1.6);
+        }
+
+        if expand {
+            ui.data_mut(|d| d.insert_temp(egui::Id::new("mini_expand_full"), true));
+        }
+    }
+
+    fn render_pill_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        capsule: Rect,
+        open_t: f32,
+        ctx: &egui::Context,
+    ) -> bool {
+        let p = self.palette;
+        let look = active_look();
+        let painter = ui.painter().clone();
         let badge = self.status_badge();
         let art_size = 38.0;
         let art_rect = Rect::from_center_size(
@@ -431,11 +508,10 @@ impl MeldHopApp {
             Vec2::splat(art_size),
         );
         visual::paint_soft_shadow(&painter, art_rect, 10.0, look.shadow_strength * 0.55);
-        self.mini_artwork(&ctx, &painter, art_rect);
+        self.mini_artwork(ctx, &painter, art_rect);
         painter.circle_filled(art_rect.right_bottom() - vec2(1., 1.), 5.5, look.canvas(&p));
         painter.circle_filled(art_rect.right_bottom() - vec2(1., 1.), 3.8, badge.dot);
 
-        // Text slot shrinks gracefully as quick controls fade in on hover.
         let controls_w = egui::lerp(0.0..=164.0, open_t);
         let text_left = art_rect.right() + 10.0;
         let text_right = (capsule.right() - 16.0 - controls_w).max(text_left + 44.0);
@@ -490,7 +566,6 @@ impl MeldHopApp {
             .truncate(),
         );
 
-        // Drag handle over the artwork + title region (with double-click to restore & right-click menu).
         let drag = ui.interact(
             capsule.with_max_x(text_right),
             ui.id().with("pill_drag"),
@@ -500,10 +575,9 @@ impl MeldHopApp {
             ctx.send_viewport_cmd(Cmd::StartDrag);
         }
         let mut expand = drag.double_clicked();
-        self.attach_mini_context_menu(&drag, &ctx, &mut expand);
+        self.attach_mini_context_menu(&drag, ctx, &mut expand);
 
-        // Hover-revealed quick controls inside the capsule.
-        if open_t > 0.15 {
+        if open_t > 0.25 {
             let controls_rect = Rect::from_min_max(
                 egui::pos2(capsule.right() - 166., capsule.top() + 4.),
                 egui::pos2(capsule.right() - 8., capsule.bottom() - 4.),
@@ -513,10 +587,16 @@ impl MeldHopApp {
                     .max_rect(controls_rect)
                     .layout(egui::Layout::right_to_left(egui::Align::Center)),
             );
-            row.set_opacity(((open_t - 0.15) / 0.85).clamp(0.0, 1.0));
+            row.multiply_opacity(((open_t - 0.25) / 0.75).clamp(0.0, 1.0));
             row.spacing_mut().item_spacing.x = 2.;
-            if components::icon_button(&mut row, &p, IconKind::Expand, false, "Restore full window (Ctrl+M)")
-                .clicked()
+            if components::icon_button(
+                &mut row,
+                &p,
+                IconKind::Expand,
+                false,
+                "Restore full window (Ctrl+M)",
+            )
+            .clicked()
             {
                 expand = true;
             }
@@ -525,24 +605,38 @@ impl MeldHopApp {
             } else {
                 IconKind::ChevronDown
             };
-            if components::icon_button(&mut row, &p, card_icon, false, "Expand mini card").clicked() {
-                self.mini.dock.set_card(&ctx, true);
+            if components::icon_button(&mut row, &p, card_icon, false, "Expand mini card").clicked()
+            {
+                self.mini.dock.set_card(ctx, true);
             }
             if let Some(t) = &self.active_transfer {
-                if components::icon_button(&mut row, &p, IconKind::Stop, false, "Cancel transfer").clicked() {
+                if components::icon_button(&mut row, &p, IconKind::Stop, false, "Cancel transfer")
+                    .clicked()
+                {
                     t.cancel.store(true, Ordering::Relaxed);
                 }
             } else if !self.staged_files.is_empty() && self.peer.is_some() {
-                if components::icon_button(&mut row, &p, IconKind::Send, true, "Send staged files").clicked() {
-                    self.send_staged_files(&ctx);
+                if components::icon_button(&mut row, &p, IconKind::Send, true, "Send staged files")
+                    .clicked()
+                {
+                    self.send_staged_files(ctx);
                 }
-            } else if components::icon_button(&mut row, &p, IconKind::Plus, false, "Add files").clicked()
+            } else if components::icon_button(&mut row, &p, IconKind::Plus, false, "Add files")
+                .clicked()
                 && let Some(files) = rfd::FileDialog::new().pick_files()
             {
                 self.queue_paths(&files);
-                self.mini.dock.set_card(&ctx, true);
+                self.mini.dock.set_card(ctx, true);
             }
-            if components::icon_button(&mut row, &p, IconKind::Clipboard, false, "Review clipboard").clicked() {
+            if components::icon_button(
+                &mut row,
+                &p,
+                IconKind::Clipboard,
+                false,
+                "Review clipboard",
+            )
+            .clicked()
+            {
                 self.show_mini_destination(WorkspaceSubView::Chat);
                 self.open_clipboard_modal();
                 expand = true;
@@ -556,26 +650,59 @@ impl MeldHopApp {
             );
             t.paint_progress(&painter, bar_rect, &p);
         }
-
-        // Specular rim border matching the capsule contour.
-        visual::paint_specular_border(&painter, capsule, radius, &p, look.border_alpha * 1.6);
-
-        if expand {
-            ui.data_mut(|d| d.insert_temp(egui::Id::new("mini_expand_full"), true));
-        }
+        expand
     }
 
-    /// Floating card (`356 × 252`, radius `22`) expanded from the pill, anchored away from screen edges.
-    fn render_card(&mut self, ui: &mut egui::Ui, rect: Rect, animate_bg: bool) {
-        let ctx = ui.ctx().clone();
+    /// Dedicated drop-target view rendered when dragging files over the mini pill.
+    fn render_drop_card(&self, ui: &mut egui::Ui, rect: Rect, hovering: bool) {
+        let p = self.palette;
+        let inner = rect.shrink(18.0);
+        ui.painter().rect_filled(
+            inner,
+            16.0,
+            p.primary_container.gamma_multiply(if hovering { 0.24 } else { 0.14 }),
+        );
+        ui.painter().rect_stroke(
+            inner,
+            16.0,
+            Stroke::new(
+                1.5_f32,
+                p.primary.gamma_multiply(if hovering { 0.9 } else { 0.55 }),
+            ),
+            egui::StrokeKind::Inside,
+        );
+        let center = inner.center();
+        paint_icon(
+            ui.painter(),
+            Rect::from_center_size(center - vec2(0., 30.), Vec2::splat(40.)),
+            IconKind::Attach,
+            p.primary,
+        );
+        let target = if self.peer.is_some() {
+            format!("Drop to send to {}", self.peer_label())
+        } else {
+            "Drop files to attach".into()
+        };
+        ui.painter().text(
+            center + vec2(0., 14.),
+            egui::Align2::CENTER_CENTER,
+            target,
+            Type::TitleMd.font(),
+            p.on_surface,
+        );
+        ui.painter().text(
+            center + vec2(0., 38.),
+            egui::Align2::CENTER_CENTER,
+            "Release to review and send immediately",
+            Type::BodySm.font(),
+            p.on_surface_variant,
+        );
+    }
+
+    fn render_card_body(&mut self, ui: &mut egui::Ui, rect: Rect, ctx: &egui::Context) -> bool {
         let p = self.palette;
         let look = active_look();
         let painter = ui.painter().clone();
-        if self.accessibility.tint_background && !high_contrast_enabled() {
-            backdrop_animated(&painter, rect, &p, ctx.input(|i| i.time), animate_bg);
-        } else {
-            painter.rect_filled(rect, docking::CARD_RADIUS, look.canvas(&p));
-        }
 
         // 46pt top header row.
         let header = rect.with_max_y(rect.top() + 46.);
@@ -588,7 +715,7 @@ impl MeldHopApp {
             ctx.send_viewport_cmd(Cmd::StartDrag);
         }
         let mut expand = drag.double_clicked();
-        self.attach_mini_context_menu(&drag, &ctx, &mut expand);
+        self.attach_mini_context_menu(&drag, ctx, &mut expand);
 
         let mut head_ui = ui.new_child(
             egui::UiBuilder::new()
@@ -596,10 +723,15 @@ impl MeldHopApp {
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         head_ui.spacing_mut().item_spacing.x = 4.;
-        if components::icon_button(&mut head_ui, &p, IconKind::ChevronDown, false, "Collapse to pill")
+        let collapse_icon = if self.mini.dock.card_up {
+            IconKind::ChevronDown
+        } else {
+            IconKind::ChevronUp
+        };
+        if components::icon_button(&mut head_ui, &p, collapse_icon, false, "Collapse to pill")
             .clicked()
         {
-            self.mini.dock.set_card(&ctx, false);
+            self.mini.dock.set_card(ctx, false);
         }
         let list_active = self.mini.reviewing && !self.staged_files.is_empty();
         if components::icon_button(
@@ -618,8 +750,14 @@ impl MeldHopApp {
             if components::icon_button(ui, &p, IconKind::Close, false, "Close").clicked() {
                 ctx.send_viewport_cmd(Cmd::Close);
             }
-            if components::icon_button(ui, &p, IconKind::Expand, false, "Restore full window (Ctrl+M)")
-                .clicked()
+            if components::icon_button(
+                ui,
+                &p,
+                IconKind::Expand,
+                false,
+                "Restore full window (Ctrl+M)",
+            )
+            .clicked()
             {
                 expand = true;
             }
@@ -637,8 +775,8 @@ impl MeldHopApp {
             .clicked()
             {
                 self.accessibility.pin_mini = !self.accessibility.pin_mini;
-                self.mini_level(&ctx);
-                self.apply_accessibility(&ctx);
+                self.mini_level(ctx);
+                self.apply_accessibility(ctx);
             }
         });
 
@@ -653,14 +791,13 @@ impl MeldHopApp {
                 Vec2::splat(art_side),
             );
             visual::paint_soft_shadow(&painter, art, 14.0, look.shadow_strength * 0.9);
-            self.mini_artwork(&ctx, &painter, art);
+            self.mini_artwork(ctx, &painter, art);
 
             let badge = self.status_badge();
             let paired = self.peer.is_some();
             let online = self.is_peer_online();
             let staged = self.staged_files.len();
-            let hovering_files = ctx.input(|i| !i.raw.hovered_files.is_empty());
-            let (detail, color) = self.mini_subtitle(hovering_files, paired, online, staged, &badge);
+            let (detail, color) = self.mini_subtitle(false, paired, online, staged, &badge);
 
             let info = Rect::from_min_max(
                 egui::pos2(art.right() + 16., art.top() + 8.),
@@ -706,11 +843,7 @@ impl MeldHopApp {
             );
             t.paint_progress(&painter, bar, &p);
         }
-        visual::paint_specular_border(&painter, rect, docking::CARD_RADIUS, &p, look.border_alpha * 1.5);
-
-        if expand {
-            ui.data_mut(|d| d.insert_temp(egui::Id::new("mini_expand_full"), true));
-        }
+        expand
     }
 
     fn attach_mini_context_menu(
@@ -798,8 +931,12 @@ impl MeldHopApp {
             let crop =
                 Rect::from_center_size(egui::pos2(0.5, 0.5), Vec2::splat(size.min_elem()) / size);
             painter.add(
-                egui::epaint::RectShape::filled(tile, (tile.width() * 0.14).round().clamp(8., 14.), Color32::WHITE)
-                    .with_texture(texture.id(), crop),
+                egui::epaint::RectShape::filled(
+                    tile,
+                    (tile.width() * 0.14).round().clamp(8., 14.),
+                    Color32::WHITE,
+                )
+                .with_texture(texture.id(), crop),
             );
             return;
         }
