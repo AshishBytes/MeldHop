@@ -34,7 +34,12 @@ data class FilesCallbacks(
     val copyText: (String) -> Unit,
     val requestReRender: () -> Unit,
     val onSubTabChanged: (FilesSubTab) -> Unit,
-    val onDlDraftChanged: (String, String) -> Unit
+    val onDlDraftChanged: (String, String) -> Unit,
+    val onPickLanShareFiles: () -> Unit = {},
+    val onOpenWebDrop: () -> Unit = {},
+    val onPickApk: () -> Unit = {},
+    val isLanShareActive: () -> Boolean = { false },
+    val onShowActiveLanShare: () -> Unit = {}
 )
 
 class FilesScreen(
@@ -113,6 +118,34 @@ class FilesScreen(
 
     private fun renderThisDevice(container: LinearLayout, theme: ColorScheme) {
         val d = { v: Int -> UiDraw.dp(activity, v) }
+        container.addView(UiKit.surfaceCard(activity, theme) {
+            addView(UiKit.sectionHeader(
+                activity, theme,
+                "Share via Wi-Fi link",
+                "Two-way LocalSend-style browser portal for any device on the same Wi-Fi — no app required."
+            ))
+            val row = UiFlowLayout(activity, d(Dimen.sm), d(Dimen.xs))
+            row.addView(UiKit.primaryButton(activity, theme, "Pick files") {
+                cb.onPickLanShareFiles()
+            })
+            row.addView(UiKit.tonalButton(activity, theme, "Web drop (no app)") {
+                cb.onOpenWebDrop()
+            })
+            row.addView(UiKit.secondaryButton(activity, theme, "Share APK") {
+                cb.onPickApk()
+            })
+            if (cb.isLanShareActive()) {
+                row.addView(UiKit.tonalButton(activity, theme, "Active link") {
+                    cb.onShowActiveLanShare()
+                })
+            }
+            addView(row, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = d(Dimen.xs) })
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = d(Dimen.md) })
+
         container.addView(UiKit.sectionHeader(
             activity, theme, "Shared folders",
             "Grant your paired PC access only to selected folders. Revoke anytime."

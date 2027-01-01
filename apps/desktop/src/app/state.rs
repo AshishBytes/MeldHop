@@ -45,7 +45,6 @@ pub enum FilesSubTab {
     SharedFolders,
     FolderSync,
     Downloads,
-    Favorites,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -158,6 +157,7 @@ pub struct PreviewModal {
     pub size_bytes: Option<i64>,
     pub arrived: String,
     pub texture: Option<egui::TextureHandle>,
+    pub(super) loading: Option<oneshot::Receiver<Option<egui::ColorImage>>>,
 }
 
 pub struct StatusBadge {
@@ -175,8 +175,13 @@ pub struct MeldHopApp {
     pub root: PathBuf,
     pub db: Connection,
     pub appearance: Appearance,
+    pub accessibility: AccessibilityPrefs,
+    pub settings_page: SettingsPage,
+    pub(super) start_page: NavTab,
+    pub(super) navigation: navigation::Navigation,
+    pub(super) mini: mini::MiniWindow,
     // The device catalog is independent of the active conversation.
-    theme_catalog: Option<Connection>,
+    pub(super) theme_catalog: Option<Connection>,
     pub custom_hex: String,
     pub theme_name: String,
     pub renaming: Option<usize>,
@@ -185,6 +190,7 @@ pub struct MeldHopApp {
     pub show_themes: bool,
     pub palette: Palette,
     pub theme_applied: bool,
+    last_theme_check: Instant,
     pub sidebar_collapsed: bool,
     pub tab: NavTab,
     pub workspace_subview: WorkspaceSubView,
@@ -239,23 +245,26 @@ pub struct MeldHopApp {
     pub(super) approval: Option<(String, oneshot::Sender<bool>)>,
 
     // Workspace & composer
-    pub inbox_items: Vec<InboxItem>,
+    pub inbox_items: Arc<[InboxItem]>,
+    pub(super) timeline: workspace::TimelineLayout,
     pub(super) inbox_search: String,
     pub(super) inbox_filter: InboxFilter,
     pub(super) direction_filter: DirectionFilter,
     pub(super) saved_only: bool,
+    pub(super) loading_thumbnails: HashMap<i64, oneshot::Receiver<Option<egui::ColorImage>>>,
     pub(super) thumbnails: HashMap<i64, Option<egui::TextureHandle>>,
     pub(super) preview_modal: Option<PreviewModal>,
     pub staged_files: Vec<(String, PathBuf, u64)>,
     pub compose_text: String,
     pub(super) reply_quote: Option<String>,
-    pub(super) active_transfer: Option<ActiveTransfer>,
+    pub(crate) active_transfer: Option<ActiveTransfer>,
     pub(super) in_flight_items: HashMap<i64, InFlightItem>,
     pub(super) retry_sources: HashMap<i64, RetryPayload>,
     pub(super) pending_note_inbox_id: Option<i64>,
     pub(super) attachment_removed_hint: bool,
     pub(super) show_timeline_filters: bool,
     pub(super) scroll_to_latest_requested: bool,
+    pub(super) chat_show_latest: bool,
     pub(super) clipboard_modal: Option<ClipboardModalDraft>,
     pub(super) clipboard_submitted_at: Option<Instant>,
     pub(super) copied_to_pc_toast: Option<(String, Instant)>,
@@ -272,7 +281,7 @@ pub struct MeldHopApp {
 
     // Files explorer (Paired device & This device)
     pub phone_roots: Vec<RemoteRoot>,
-    pub phone_listing: Option<FolderListing>,
+    pub phone_listing: Option<files::FolderView>,
     pub(super) phone_breadcrumbs: Vec<(String, String)>,
     pub phone_current_root: Option<RemoteRoot>,
     pub(super) phone_browse_loading: bool,
@@ -285,6 +294,9 @@ pub struct MeldHopApp {
     pub(super) file_filter: FileBrowseFilter,
     pub file_grid: bool,
     pub(super) file_favs_only: bool,
+    pub(super) files_split_view: bool,
+    pub(super) open_file_menu_id: Option<String>,
+    pub(super) request_folder_modal: Option<(String, bool)>,
     pub(super) selected_file_ids: std::collections::HashSet<String>,
     pub(super) file_clipboard: Option<(String, meldhop_protocol::RemoteEntry)>,
     pub(super) new_folder_name: String,
@@ -322,7 +334,48 @@ pub struct MeldHopApp {
     // In-app updater (manual checks only)
     pub(super) update_state: UpdateState,
 
+    // Temporary LocalSend-style Wi-Fi browser file sharing
+    pub(super) lan_share_draft: Option<LanShareDraft>,
+    pub(super) active_lan_share: Option<crate::lan_share::LanShareSession>,
+    pub(super) lan_share_qr: Option<egui::TextureHandle>,
+    pub(super) lan_share_modal_open: bool,
+    pub(super) lan_share_error: String,
+
+    // LocalSend v2 discovery, settings, and nearby LAN devices
+    pub(super) localsend_prefs: crate::localsend_prefs::LocalSendPrefs,
+    pub(super) localsend_svc: Option<crate::localsend::LocalSendService>,
+    pub(super) localsend_tx: mpsc::Sender<crate::localsend::LocalSendEvent>,
+    pub(super) localsend_rx: mpsc::Receiver<crate::localsend::LocalSendEvent>,
+    pub(super) nearby_devices: Vec<crate::localsend::LocalSendDevice>,
+    pub(super) selected_nearby_fps: std::collections::HashSet<String>,
+    pub(super) localsend_logs: std::collections::VecDeque<String>,
+    pub(super) localsend_pending_approval:
+        Option<(crate::localsend::PendingLanOffer, oneshot::Sender<bool>)>,
+    pub(super) localsend_status_note: String,
+    pub(super) localsend_http_ok: bool,
+    pub(super) localsend_mcast_ok: bool,
+    pub(super) ls_pin_draft: String,
+    pub(super) ls_whitelist_draft: String,
+    pub(super) ls_blacklist_draft: String,
+    pub(super) ls_port_draft: String,
+    pub(super) ls_mcast_draft: String,
+    pub(super) ls_text_draft: String,
+    pub(super) window_placement_applied: bool,
+    pub(super) last_placement_save: Instant,
+
     pub(super) error_banner: String,
+}
+
+#[derive(Clone)]
+pub struct LanShareDraft {
+    pub file_paths: Vec<PathBuf>,
+    pub summary_name: String,
+    pub bind_ip_idx: usize,
+    pub password: String,
+    pub approval_mode: crate::lan_share::ApprovalMode,
+    pub one_time: bool,
+    pub allow_upload: bool,
+    pub ttl_idx: usize,
 }
 
 #[derive(Clone)]
@@ -388,7 +441,7 @@ impl eframe::App for Startup {
         if ctx.style().visuals.panel_fill != palette.surface {
             apply_visuals(ctx, &palette);
         }
-        conversations::title_bar(ctx, palette, None);
+        chrome::title_bar(ctx, palette, None, SIDEBAR);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(palette.surface))
             .show(ctx, |ui| {
@@ -419,12 +472,73 @@ impl eframe::App for Startup {
 }
 
 impl MeldHopApp {
+    pub fn theme_file_path(&self) -> PathBuf {
+        theme_file::default_theme_path(&self.root)
+    }
+
+    pub fn sync_theme_file(&mut self, ctx: &egui::Context, force: bool) {
+        if !self.appearance.use_file_theme {
+            if theme_file::get_file_theme().is_some() {
+                theme_file::set_file_theme(None);
+                self.reapply_palette(ctx);
+            }
+            return;
+        }
+        let path = self.theme_file_path();
+        if force {
+            theme_file::reset_watcher();
+        }
+        if let Some(loaded) = theme_file::check_theme_file_changes(&path) {
+            theme_file::set_file_theme(Some(loaded));
+            self.reapply_palette(ctx);
+        }
+    }
+
+    fn reapply_palette(&mut self, ctx: &egui::Context) {
+        let file = self
+            .appearance
+            .use_file_theme
+            .then(theme_file::get_file_theme)
+            .flatten();
+        let look = self.appearance.resolve_look(file.as_ref());
+        theme::set_active_look(look);
+        let dark = match (
+            self.appearance.use_file_theme,
+            file.as_ref().and_then(|f| f.prefers_light()),
+        ) {
+            (true, Some(light)) => !light,
+            _ => self.appearance.mode.is_dark(),
+        };
+        let next = self.appearance.resolve_palette(dark, file.as_ref());
+        self.palette = next;
+        apply_visuals(ctx, &self.palette);
+        theme::apply_accessibility(ctx, &self.palette, &self.accessibility);
+        self.theme_applied = true;
+    }
+
     pub fn apply_theme(&mut self, ctx: &egui::Context, mode: ThemeMode) {
         self.appearance.mode = mode;
-        let next = self.appearance.accent.palette(mode.is_dark());
+        let file = if self.appearance.use_file_theme {
+            if theme_file::get_file_theme().is_none() {
+                let path = self.theme_file_path();
+                if let Ok(loaded) = theme_file::load_theme_file(&path) {
+                    theme_file::set_file_theme(Some(loaded));
+                }
+            }
+            theme_file::get_file_theme()
+        } else {
+            theme_file::set_file_theme(None);
+            None
+        };
+        let look = self.appearance.resolve_look(file.as_ref());
+        theme::set_active_look(look);
+        let next = self
+            .appearance
+            .resolve_palette(mode.is_dark(), file.as_ref());
         if !self.theme_applied || self.palette != next {
             self.palette = next;
             apply_visuals(ctx, &self.palette);
+            theme::apply_accessibility(ctx, &self.palette, &self.accessibility);
             self.theme_applied = true;
         }
         if let Err(e) = self
@@ -435,7 +549,59 @@ impl MeldHopApp {
         }
     }
 
+    fn load_start_page(db: &Connection) -> Result<NavTab> {
+        Ok(match storage::get_setting(db, "start_page")?.as_deref() {
+            Some("files") => NavTab::Files,
+            Some("devices") => NavTab::Devices,
+            Some("settings") => NavTab::Settings,
+            _ => NavTab::Workspace,
+        })
+    }
+
+    pub(super) fn save_start_page(&mut self, tab: NavTab) {
+        let key = match tab {
+            NavTab::Files => "files",
+            NavTab::Devices => "devices",
+            NavTab::Settings => "settings",
+            NavTab::Workspace | NavTab::Remote => "workspace",
+        };
+        match storage::set_setting(
+            self.theme_catalog.as_ref().unwrap_or(&self.db),
+            "start_page",
+            key,
+        ) {
+            Ok(()) => self.start_page = tab,
+            Err(e) => self.error_banner = format!("Could not save launch preference. {e}"),
+        }
+    }
+
+    pub(super) fn toggle_sidebar(&mut self) {
+        self.sidebar_collapsed = !self.sidebar_collapsed;
+        if let Err(e) = storage::set_setting(
+            self.theme_catalog.as_ref().unwrap_or(&self.db),
+            "sidebar_collapsed",
+            if self.sidebar_collapsed {
+                "true"
+            } else {
+                "false"
+            },
+        ) {
+            self.error_banner = format!("Could not save sidebar preference. {e}");
+        }
+    }
+
+    pub(super) fn apply_accessibility(&mut self, ctx: &egui::Context) {
+        theme::apply_accessibility(ctx, &self.palette, &self.accessibility);
+        if let Err(e) = self
+            .accessibility
+            .save(self.theme_catalog.as_ref().unwrap_or(&self.db))
+        {
+            self.error_banner = format!("Could not save accessibility settings. {e}");
+        }
+    }
+
     pub(super) fn reload_workspace(&mut self, ctx: &egui::Context) {
+        self.leave_mini(ctx);
         let tray_enabled = self.tray_enabled;
         let tray = self.tray.take();
         self.invalidate_sync_connection();
@@ -443,9 +609,11 @@ impl MeldHopApp {
         self.stop_pairing();
         match Self::load(self.runtime.clone()) {
             Ok(mut next) => {
+                next.tab = NavTab::Workspace;
                 next.tray_enabled = tray_enabled;
                 next.tray = tray;
                 next.appearance = self.appearance.clone();
+                next.accessibility = self.accessibility.clone();
                 next.palette = self.palette;
                 next.theme_applied = true;
                 *self = next;
@@ -497,7 +665,12 @@ impl MeldHopApp {
             .and_then(|s| s.parse().ok());
         let mut app = Self::from_profile(runtime, root, peer, peers, peer_hint_ip)?;
         app.appearance = Appearance::load(&catalog, app.appearance.mode)?;
+        app.accessibility = AccessibilityPrefs::load(&catalog)?;
         app.palette = app.appearance.accent.palette(app.appearance.mode.is_dark());
+        app.sidebar_collapsed =
+            storage::get_setting(&catalog, "sidebar_collapsed")?.as_deref() == Some("true");
+        app.start_page = Self::load_start_page(&catalog)?;
+        app.tab = app.start_page;
         app.theme_catalog = Some(catalog);
         app.tray_enabled = true;
         Ok(app)
@@ -525,6 +698,7 @@ impl MeldHopApp {
             _ => ThemeMode::System,
         };
         let appearance = Appearance::load(&db, legacy)?;
+        let accessibility = AccessibilityPrefs::load(&db)?;
         let palette = appearance.accent.palette(appearance.mode.is_dark());
 
         let local_ifaces = net::local_interfaces();
@@ -533,6 +707,9 @@ impl MeldHopApp {
             .map(|i| (i.name.clone(), i.ip))
             .collect();
         last_iface_sig.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        let start_page = Self::load_start_page(&db)?;
+        let sidebar_collapsed =
+            storage::get_setting(&db, "sidebar_collapsed")?.as_deref() == Some("true");
         let minimize_to_tray =
             storage::get_setting(&db, "minimize_to_tray")?.as_deref() == Some("true");
         let start_with_windows = crate::system::is_startup_enabled();
@@ -551,6 +728,13 @@ impl MeldHopApp {
         let download_handoffs = storage::list_download_handoffs(&db)?;
 
         let (event_tx, event_rx) = mpsc::channel();
+        let (localsend_tx, localsend_rx) = mpsc::channel();
+        let localsend_prefs = crate::localsend_prefs::LocalSendPrefs::load(&db).unwrap_or_default();
+        let ls_pin_draft = localsend_prefs.receive_pin.clone().unwrap_or_default();
+        let ls_whitelist_draft = localsend_prefs.whitelist_csv();
+        let ls_blacklist_draft = localsend_prefs.blacklist_csv();
+        let ls_port_draft = localsend_prefs.port.to_string();
+        let ls_mcast_draft = localsend_prefs.multicast_group.clone();
         let initial_clip = if shared_clipboard {
             arboard::Clipboard::new()
                 .ok()
@@ -570,6 +754,11 @@ impl MeldHopApp {
             root,
             db,
             appearance,
+            accessibility,
+            settings_page: SettingsPage::default(),
+            start_page,
+            navigation: navigation::Navigation::default(),
+            mini: mini::MiniWindow::default(),
             theme_catalog: None,
             theme_name: String::new(),
             custom_hex: String::new(),
@@ -579,8 +768,9 @@ impl MeldHopApp {
             show_themes: false,
             palette,
             theme_applied: false,
-            sidebar_collapsed: false,
-            tab: NavTab::Workspace,
+            last_theme_check: Instant::now(),
+            sidebar_collapsed,
+            tab: start_page,
             workspace_subview: WorkspaceSubView::Chat,
             workspace_search_open: false,
             files_tab: FilesSubTab::PairedDevice,
@@ -628,11 +818,13 @@ impl MeldHopApp {
             remote_screen_tex: None,
             approval: None,
             inbox_items,
+            timeline: workspace::TimelineLayout::default(),
             inbox_search: String::new(),
             inbox_filter: InboxFilter::All,
             direction_filter: DirectionFilter::All,
             saved_only: false,
             thumbnails: HashMap::new(),
+            loading_thumbnails: HashMap::new(),
             preview_modal: None,
             staged_files: Vec::new(),
             compose_text: String::new(),
@@ -644,10 +836,11 @@ impl MeldHopApp {
             attachment_removed_hint: false,
             show_timeline_filters: false,
             scroll_to_latest_requested: false,
+            chat_show_latest: false,
             clipboard_modal: None,
             clipboard_submitted_at: None,
             copied_to_pc_toast: None,
-            devices_details_open: true,
+            devices_details_open: false,
             copy_feedback: None,
             shared_clipboard,
             last_clipboard_seen: initial_clip,
@@ -669,6 +862,9 @@ impl MeldHopApp {
             file_filter: FileBrowseFilter::All,
             file_grid: false,
             file_favs_only: false,
+            files_split_view: false,
+            open_file_menu_id: None,
+            request_folder_modal: None,
             selected_file_ids: std::collections::HashSet::new(),
             file_clipboard: None,
             new_folder_name: String::new(),
@@ -699,6 +895,30 @@ impl MeldHopApp {
             dl_filename_input: String::new(),
             active_downloads: HashMap::new(),
             update_state: UpdateState::Idle,
+            lan_share_draft: None,
+            active_lan_share: None,
+            lan_share_qr: None,
+            lan_share_modal_open: false,
+            lan_share_error: String::new(),
+            localsend_prefs,
+            localsend_svc: None,
+            localsend_tx,
+            localsend_rx,
+            nearby_devices: Vec::new(),
+            selected_nearby_fps: std::collections::HashSet::new(),
+            localsend_logs: std::collections::VecDeque::new(),
+            localsend_pending_approval: None,
+            localsend_status_note: String::new(),
+            localsend_http_ok: false,
+            localsend_mcast_ok: false,
+            ls_pin_draft,
+            ls_whitelist_draft,
+            ls_blacklist_draft,
+            ls_port_draft,
+            ls_mcast_draft,
+            ls_text_draft: String::new(),
+            window_placement_applied: false,
+            last_placement_save: Instant::now(),
             error_banner: String::new(),
         })
     }
@@ -1186,7 +1406,10 @@ impl MeldHopApp {
                     } else if receipt == "failed" && self.pending_note_inbox_id == Some(inbox_id) {
                         self.pending_note_inbox_id = None;
                     }
-                    if let Some(item) = self.inbox_items.iter_mut().find(|i| i.id == inbox_id) {
+                    if let Some(item) = Arc::make_mut(&mut self.inbox_items)
+                        .iter_mut()
+                        .find(|i| i.id == inbox_id)
+                    {
                         item.receipt = receipt;
                         item.receipt_detail = detail;
                     }
@@ -1242,7 +1465,7 @@ impl MeldHopApp {
                         continue;
                     }
                     self.selected_file_ids.clear();
-                    self.phone_listing = Some(listing);
+                    self.phone_listing = Some(listing.into());
                     self.phone_browse_loading = false;
                     self.phone_browse_error.clear();
                 }
@@ -1371,15 +1594,58 @@ impl MeldHopApp {
 }
 
 impl eframe::App for MeldHopApp {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if !self.theme_applied {
+            let file = if self.appearance.use_file_theme {
+                theme_file::load_theme_file(&self.theme_file_path())
+                    .ok()
+                    .inspect(|f| theme_file::set_file_theme(Some(*f)))
+            } else {
+                None
+            };
+            theme::set_active_look(self.appearance.resolve_look(file.as_ref()));
+            self.palette = self
+                .appearance
+                .resolve_palette(self.appearance.mode.is_dark(), file.as_ref());
             apply_visuals(ctx, &self.palette);
+            theme::apply_accessibility(ctx, &self.palette, &self.accessibility);
             self.theme_applied = true;
-        } else if self.appearance.mode == ThemeMode::System {
-            let dark = ThemeMode::System.is_dark();
-            if dark != self.palette.is_dark {
-                self.palette = self.appearance.accent.palette(dark);
-                apply_visuals(ctx, &self.palette);
+            if self.localsend_prefs.always_on_top {
+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+                    egui::WindowLevel::AlwaysOnTop,
+                ));
+            }
+            if !self.window_placement_applied && self.localsend_prefs.save_window_placement {
+                self.window_placement_applied = true;
+                if let Some([w, h]) = self.localsend_prefs.window_size
+                    && w >= MIN_WINDOW_SIZE[0]
+                    && h >= MIN_WINDOW_SIZE[1]
+                {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
+                }
+                if let Some([x, y]) = self.localsend_prefs.window_pos
+                    && x > -4000
+                    && y > -4000
+                {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+                        x as f32, y as f32,
+                    )));
+                }
+            }
+            self.ensure_localsend(ctx);
+            if self.tab == NavTab::Files {
+                self.maybe_fetch_phone_roots(ctx);
+            }
+        } else if self.last_theme_check.elapsed() >= Duration::from_millis(1500) {
+            self.last_theme_check = Instant::now();
+            if self.appearance.use_file_theme {
+                self.sync_theme_file(ctx, false);
+            }
+            if self.appearance.mode == ThemeMode::System {
+                let dark = ThemeMode::System.is_dark();
+                if dark != self.palette.is_dark && !self.appearance.use_file_theme {
+                    self.reapply_palette(ctx);
+                }
             }
         }
 
@@ -1410,10 +1676,37 @@ impl eframe::App for MeldHopApp {
         }
 
         self.poll_events(ctx);
+        self.poll_localsend_events(ctx);
         self.poll_network_switch(ctx);
         self.poll_folder_sync(ctx);
         self.ensure_listener(ctx);
         self.poll_shared_clipboard(ctx);
+
+        if self.localsend_prefs.save_window_placement
+            && !self.mini.active()
+            && self.last_placement_save.elapsed() >= Duration::from_secs(5)
+        {
+            self.last_placement_save = Instant::now();
+            let (outer, inner, maxd) = ctx.input(|i| {
+                let v = i.viewport();
+                (v.outer_rect, v.inner_rect, v.maximized.unwrap_or(false))
+            });
+            if !maxd
+                && let (Some(o), Some(inn)) = (outer, inner)
+                && inn.width() >= MIN_WINDOW_SIZE[0]
+                && inn.height() >= MIN_WINDOW_SIZE[1]
+            {
+                let pos = [o.left() as i32, o.top() as i32];
+                let sz = [inn.width(), inn.height()];
+                if self.localsend_prefs.window_pos != Some(pos)
+                    || self.localsend_prefs.window_size != Some(sz)
+                {
+                    self.localsend_prefs.window_pos = Some(pos);
+                    self.localsend_prefs.window_size = Some(sz);
+                    let _ = self.localsend_prefs.save(&self.db);
+                }
+            }
+        }
 
         // Drain offline queue in FIFO order once reachable.
         if self.is_peer_online()
@@ -1484,9 +1777,9 @@ impl eframe::App for MeldHopApp {
             }
         }
 
-        // Ctrl+V pastes clipboard image directly into the composer when in Workspace.
-        if self.tab == NavTab::Workspace
-            && !self.saved_only
+        // Pasting an image in the mini window always stages it locally.
+        if (self.mini.active() || (self.tab == NavTab::Workspace && !self.saved_only))
+            && self.navigation.finder.is_none()
             && self.clipboard_modal.is_none()
             && self.preview_modal.is_none()
             && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::V))
@@ -1506,7 +1799,15 @@ impl eframe::App for MeldHopApp {
                 .filter_map(|f| f.path.clone())
                 .collect()
         });
-        if !dropped.is_empty() && !(self.tab == NavTab::Workspace && self.saved_only) {
+        if self.mini.active() && !dropped.is_empty() {
+            // A drop in the floating window always stages locally, regardless
+            // of the folder or view left open behind it.
+            self.queue_paths(&dropped);
+        } else if self.tab != NavTab::Settings
+            && self.navigation.finder.is_none()
+            && !dropped.is_empty()
+            && !(self.tab == NavTab::Workspace && self.saved_only)
+        {
             if self.tab == NavTab::Files
                 && self.files_tab == FilesSubTab::PairedDevice
                 && let Some(root) = self.phone_current_root.clone()
@@ -1556,15 +1857,101 @@ impl eframe::App for MeldHopApp {
         }
 
         self.render_panels(ctx);
+        self.update_mini_shape(ctx, frame);
     }
 }
 
 impl MeldHopApp {
+    pub(super) fn disconnect_remote(&mut self, ctx: &egui::Context) {
+        crate::device::revoke_session();
+        if let Some(sid) = self.remote_client_session_id.take()
+            && let Some(peer) = self.peer.clone()
+        {
+            self.device_response.clear();
+            crate::device::request_end_remote_session(
+                &self.runtime,
+                peer,
+                self.effective_hint_ip(),
+                sid,
+                self.events(ctx),
+            );
+        }
+        self.remote_screen_tex = None;
+    }
+
     pub fn render_panels(&mut self, ctx: &egui::Context) {
         let p = self.palette;
-        conversations::title_bar(ctx, p, Some(self));
+        self.navigation_keys(ctx);
+        if self.render_mini_if_active(ctx) {
+            return;
+        }
+        if self.accessibility.reduce_motion || !self.accessibility.smooth_scrolling {
+            // Keep native precision touchpad deltas. Skip egui's multi-frame wheel tail.
+            ctx.input_mut(|i| {
+                if !i.modifiers.command {
+                    i.smooth_scroll_delta = i.raw_scroll_delta;
+                }
+            });
+        }
+        let narrow = ctx.viewport_rect().width() < COLLAPSE_AT;
+        let expanded = ctx.animate_bool_with_time_and_easing(
+            egui::Id::new("sidebar_expanded"),
+            !self.sidebar_collapsed && !narrow,
+            if self.accessibility.reduce_motion || narrow {
+                0.
+            } else {
+                ENTER
+            },
+            egui::emath::easing::cubic_out,
+        );
+        let sidebar_width = egui::lerp(RAIL..=SIDEBAR, expanded).round();
+        let screen = ctx.viewport_rect();
+        let look = active_look();
+        let background = ctx.layer_painter(egui::LayerId::background());
+        let tinted = self.accessibility.tint_background && !self.accessibility.high_contrast;
+        let animate_bg = visual::backdrop_should_animate(
+            &look,
+            self.accessibility.reduce_motion || !self.accessibility.animated_backgrounds,
+            tinted,
+        );
+        if tinted {
+            let now = ctx.input(|i| i.time);
+            backdrop_animated(&background, screen, &p, now, animate_bg);
+            if animate_bg {
+                ctx.request_repaint_after(Duration::from_millis(33));
+            }
+        } else {
+            background.rect_filled(screen, 0, look.canvas(&p));
+        }
+        let sidebar_fill = if tinted {
+            visual::frosted_fill(
+                p.surface_container_lowest,
+                look.sidebar_alpha(p.is_dark),
+                p.is_dark,
+            )
+        } else {
+            p.surface_container_lowest
+        };
+        let sidebar_rect = screen.with_max_x(screen.left() + sidebar_width);
+        background.rect_filled(sidebar_rect, 0, sidebar_fill);
+        if !self.accessibility.high_contrast && look.border_alpha > 0.001 {
+            background.vline(
+                sidebar_rect.right(),
+                sidebar_rect.y_range(),
+                Stroke::new(
+                    1.0_f32,
+                    if p.is_dark {
+                        Color32::from_white_alpha((look.border_alpha * 130.0).clamp(0.0, 255.0) as u8)
+                    } else {
+                        Color32::from_black_alpha((look.border_alpha * 90.0).clamp(0.0, 255.0) as u8)
+                    },
+                ),
+            );
+        }
+        chrome::title_bar(ctx, p, Some(self), sidebar_width);
         let incoming_session = crate::device::active_session_info();
-        if incoming_session.is_some() || self.remote_client_session_id.is_some() {
+        let remote_active = incoming_session.is_some() || self.remote_client_session_id.is_some();
+        if remote_active {
             egui::TopBottomPanel::top("remote_control_active_banner")
                 .show_separator_line(false)
                 .frame(
@@ -1587,51 +1974,510 @@ impl MeldHopApp {
                         ui.label(RichText::new(summary).role(Type::LabelMd).color(p.primary));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if components::danger_button(ui, &p, "Disconnect remote").clicked() {
-                                crate::device::revoke_session();
-                                if let Some(sid) = self.remote_client_session_id.take()
-                                    && let Some(peer) = self.peer.clone()
-                                {
-                                    self.device_response.clear();
-                                    crate::device::request_end_remote_session(
-                                        &self.runtime,
-                                        peer,
-                                        self.effective_hint_ip(),
-                                        sid,
-                                        self.events(ctx),
-                                    );
-                                }
-                                self.remote_screen_tex = None;
+                                self.disconnect_remote(ctx);
                             }
                         });
                     });
                 });
         }
 
-        self.render_sidebar(ctx);
-
-        if self.tab == NavTab::Workspace
+        let content_tab = if self.tab == NavTab::Settings {
+            self.navigation.background_tab()
+        } else {
+            self.tab
+        };
+        let chat = content_tab == NavTab::Workspace
             && !self.saved_only
-            && self.workspace_subview == WorkspaceSubView::Chat
-        {
+            && self.workspace_subview == WorkspaceSubView::Chat;
+        // Option E: sidebar spans full height down to the bottom edge; the centered
+        // floating composer capsule sits only inside the main chat column.
+        self.render_sidebar(ctx, sidebar_width, chat);
+        if chat {
             self.render_workspace_composer(ctx);
         }
 
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(p.surface)
-                    .inner_margin(Margin::ZERO),
-            )
-            .show(ctx, |ui| match self.tab {
+            .frame(egui::Frame::NONE)
+            .show(ctx, |ui| match content_tab {
                 NavTab::Workspace => self.render_workspace_body(ui, ctx),
                 NavTab::Files => self.render_files(ui, ctx),
                 NavTab::Remote => self.render_remote(ui, ctx),
                 NavTab::Devices => self.render_devices(ui, ctx),
-                NavTab::Settings => self.render_settings(ui, ctx),
+                NavTab::Settings => unreachable!("settings are an overlay"),
             });
 
-        self.render_drag_overlay(ctx);
+        if self.tab == NavTab::Settings {
+            self.render_settings(ctx, remote_active);
+        } else if self.navigation.finder.is_none() {
+            self.render_drag_overlay(ctx);
+        }
+        self.render_finder(ctx, remote_active);
         self.render_modals(ctx);
+    }
+
+    pub(super) fn open_lan_share_picker(&mut self, file_path: PathBuf) {
+        self.open_lan_share_files(vec![file_path]);
+    }
+
+    pub(super) fn open_web_drop_portal(&mut self) {
+        self.local_ifaces = net::local_interfaces();
+        self.lan_share_error.clear();
+        let default_mode = if self.localsend_prefs.web_auto_accept {
+            crate::lan_share::ApprovalMode::AllowEveryone
+        } else {
+            crate::lan_share::ApprovalMode::ManualApprove
+        };
+        self.lan_share_draft = Some(LanShareDraft {
+            file_paths: Vec::new(),
+            summary_name: "Web drop (receive files & notes — no app needed)".into(),
+            bind_ip_idx: 0,
+            password: String::new(),
+            approval_mode: default_mode,
+            one_time: false,
+            allow_upload: true,
+            ttl_idx: 0,
+        });
+    }
+
+    pub(super) fn open_lan_share_files(&mut self, file_paths: Vec<PathBuf>) {
+        if file_paths.is_empty() {
+            return;
+        }
+        let summary_name = if file_paths.len() == 1 {
+            file_paths[0]
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("shared-file")
+                .to_string()
+        } else {
+            format!("{} files", file_paths.len())
+        };
+        self.local_ifaces = net::local_interfaces();
+        self.lan_share_error.clear();
+        let default_mode = if self.localsend_prefs.web_auto_accept {
+            crate::lan_share::ApprovalMode::AllowEveryone
+        } else {
+            crate::lan_share::ApprovalMode::ManualApprove
+        };
+        self.lan_share_draft = Some(LanShareDraft {
+            file_paths,
+            summary_name,
+            bind_ip_idx: 0,
+            password: String::new(),
+            approval_mode: default_mode,
+            one_time: false,
+            allow_upload: self.localsend_prefs.web_allow_upload,
+            ttl_idx: 0,
+        });
+    }
+
+    pub(super) fn poll_lan_approvals(&mut self, ctx: &egui::Context) -> usize {
+        // A request must be visible even when the full interface is hidden.
+        let mut pending_count = 0usize;
+        let mut received = Vec::new();
+        if let Some(session) = &self.active_lan_share {
+            let snap = session.snapshot();
+            if snap.active {
+                ctx.request_repaint_after(Duration::from_millis(500));
+            }
+            pending_count = snap
+                .requests
+                .iter()
+                .filter(|r| r.decision == crate::lan_share::RequestDecision::Pending)
+                .count();
+            if pending_count > 0 {
+                self.lan_share_modal_open = true;
+            }
+            received = session.drain_received();
+        }
+        if !received.is_empty() {
+            for item in received {
+                if self.localsend_prefs.save_to_history {
+                    let kind = if item.path.is_some() { "file" } else { "text" };
+                    let _ = storage::insert_inbox_item(
+                        &self.db,
+                        &item.title,
+                        &item.sender,
+                        item.path.as_deref(),
+                        kind,
+                        "received",
+                        Some(item.size as i64),
+                        "delivered",
+                    );
+                }
+                self.localsend_status_note = if item.path.is_some() {
+                    format!(
+                        "Web drop received {} from {} ({})",
+                        item.title,
+                        item.sender,
+                        format_bytes(item.size)
+                    )
+                } else {
+                    format!("Web note from {}: {}", item.sender, item.title)
+                };
+            }
+            if let Ok(items) = storage::list_inbox(&self.db) {
+                self.inbox_items = items;
+            }
+            ctx.request_repaint();
+        }
+
+        pending_count
+    }
+
+    pub(super) fn render_lan_share_modals(&mut self, ctx: &egui::Context) {
+        let p = self.palette;
+        let pending_count = self.poll_lan_approvals(ctx);
+        if let Some(mut draft) = self.lan_share_draft.take() {
+            let mut keep_open = true;
+            egui::Modal::new(egui::Id::new("lan_share_setup")).show(ctx, |ui| {
+                ui.heading("Share link on Wi-Fi");
+                ui.label(
+                    RichText::new(format!("Sharing: {}", draft.summary_name))
+                        .role(Type::BodyMd)
+                        .color(p.on_surface),
+                );
+                ui.label(
+                    RichText::new(
+                        "Any device on the same Wi-Fi can open this link in a browser — no MeldHop app needed.",
+                    )
+                    .role(Type::BodySm)
+                    .color(p.on_surface_variant),
+                );
+                ui.add_space(SM);
+                if self.local_ifaces.is_empty() {
+                    ui.label(
+                        RichText::new("No local Wi-Fi or Ethernet IPv4 network found.")
+                            .role(Type::BodySm)
+                            .color(p.error),
+                    );
+                } else {
+                    draft.bind_ip_idx = draft.bind_ip_idx.min(self.local_ifaces.len() - 1);
+                    ui.label(RichText::new("Network interface").role(Type::LabelMd));
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, iface) in self.local_ifaces.iter().enumerate() {
+                            let label = format!("{} ({})", iface.name, iface.ip);
+                            if components::filter_pill(ui, &p, draft.bind_ip_idx == i, &label)
+                                .clicked()
+                            {
+                                draft.bind_ip_idx = i;
+                            }
+                        }
+                    });
+                }
+                ui.add_space(SM);
+                ui.label(RichText::new("Approval mode").role(Type::LabelMd));
+                ui.horizontal_wrapped(|ui| {
+                    if components::filter_pill(
+                        ui,
+                        &p,
+                        draft.approval_mode == crate::lan_share::ApprovalMode::ManualApprove,
+                        "Ask me first",
+                    )
+                    .clicked()
+                    {
+                        draft.approval_mode = crate::lan_share::ApprovalMode::ManualApprove;
+                    }
+                    if components::filter_pill(
+                        ui,
+                        &p,
+                        draft.approval_mode == crate::lan_share::ApprovalMode::AllowEveryone,
+                        "Allow everyone with link",
+                    )
+                    .clicked()
+                    {
+                        draft.approval_mode = crate::lan_share::ApprovalMode::AllowEveryone;
+                    }
+                });
+                ui.add_space(SM);
+                ui.label(RichText::new("Optional password / PIN").role(Type::LabelMd));
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft.password)
+                        .password(true)
+                        .hint_text("Leave empty for no password")
+                        .desired_width(PREVIEW_WIDTH),
+                );
+                ui.add_space(SM);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Expires").role(Type::LabelMd));
+                    for (idx, lbl) in ["15 min", "1 hour", "Until stopped"].iter().enumerate() {
+                        if components::filter_pill(ui, &p, draft.ttl_idx == idx, lbl).clicked() {
+                            draft.ttl_idx = idx;
+                        }
+                    }
+                });
+                ui.checkbox(
+                    &mut draft.allow_upload,
+                    "Allow browser uploads & messages (two-way, no APK needed)",
+                );
+                ui.checkbox(
+                    &mut draft.one_time,
+                    "One-time download (auto-stop after 1 download)",
+                );
+                ui.add_space(XS);
+                ui.label(
+                    RichText::new(
+                        "Note: Browser Wi-Fi links use plain HTTP (not encrypted). Use MeldHop pairing for encrypted QUIC + mTLS transfers.",
+                    )
+                    .role(Type::BodySm)
+                    .color(p.on_surface_variant),
+                );
+                if !self.lan_share_error.is_empty() {
+                    ui.label(
+                        RichText::new(&self.lan_share_error)
+                            .role(Type::BodySm)
+                            .color(p.error),
+                    );
+                }
+                ui.add_space(MD);
+                ui.horizontal(|ui| {
+                    if components::secondary_button(ui, &p, "Cancel").clicked() {
+                        keep_open = false;
+                        self.lan_share_error.clear();
+                    }
+                    let can_start = !self.local_ifaces.is_empty();
+                    if components::primary_button(ui, &p, can_start, "Start sharing").clicked() {
+                        let ip = self.local_ifaces[draft.bind_ip_idx].ip;
+                        let ttl = match draft.ttl_idx {
+                            0 => Some(Duration::from_secs(15 * 60)),
+                            1 => Some(Duration::from_secs(60 * 60)),
+                            _ => None,
+                        };
+                        let pw = (!draft.password.trim().is_empty())
+                            .then_some(draft.password.as_str());
+                        let opts = crate::lan_share::ShareOptions {
+                            allow_upload: draft.allow_upload,
+                            receive_dir: Some(
+                                self.localsend_prefs.effective_receive_dir(&self.root),
+                            ),
+                        };
+                        match crate::lan_share::LanShareSession::start_with_options(
+                            &self.runtime,
+                            ip,
+                            draft.file_paths.clone(),
+                            pw,
+                            draft.approval_mode,
+                            draft.one_time,
+                            ttl,
+                            opts,
+                        ) {
+                            Ok(session) => {
+                                self.lan_share_qr = session.qr.as_ref().map(|qr| {
+                                    let side = qr.width();
+                                    let quiet = 2usize;
+                                    let total = side + quiet * 2;
+                                    let mut pixels = vec![Color32::WHITE; total * total];
+                                    for y in 0..side {
+                                        for x in 0..side {
+                                            if qr[(x, y)] == qrcode::Color::Dark {
+                                                pixels[(y + quiet) * total + (x + quiet)] =
+                                                    Color32::BLACK;
+                                            }
+                                        }
+                                    }
+                                    ctx.load_texture(
+                                        "lan_share_qr",
+                                        egui::ColorImage {
+                                            size: [total, total],
+                                            source_size: egui::vec2(total as f32, total as f32),
+                                            pixels,
+                                        },
+                                        egui::TextureOptions::NEAREST,
+                                    )
+                                });
+                                self.active_lan_share = Some(session);
+                                self.lan_share_modal_open = true;
+                                self.lan_share_error.clear();
+                                keep_open = false;
+                            }
+                            Err(e) => self.lan_share_error = e.to_string(),
+                        }
+                    }
+                });
+            });
+            if keep_open {
+                self.lan_share_draft = Some(draft);
+            }
+        }
+
+        if self.lan_share_modal_open
+            && let Some(session) = &self.active_lan_share
+        {
+            let snap = session.snapshot();
+            let mut stop_now = false;
+            let mut hide_now = false;
+            let mut decisions = Vec::new();
+            let mut new_mode = None;
+            egui::Modal::new(egui::Id::new("lan_share_active")).show(ctx, |ui| {
+                ui.heading(if snap.active {
+                    "Wi-Fi share active"
+                } else {
+                    "Wi-Fi share ended"
+                });
+                let files_note = if snap.file_count > 1 {
+                    format!("{} (individual or .zip)", snap.file_name)
+                } else {
+                    snap.file_name.clone()
+                };
+                ui.label(
+                    RichText::new(format!("{files_note}  ·  {}", format_bytes(snap.file_size)))
+                        .role(Type::BodyMd)
+                        .color(p.on_surface),
+                );
+                if snap.active {
+                    ui.add_space(XS);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Access").role(Type::LabelMd));
+                        if components::filter_pill(
+                            ui,
+                            &p,
+                            snap.approval_mode == crate::lan_share::ApprovalMode::ManualApprove,
+                            "Ask me first",
+                        )
+                        .clicked()
+                        {
+                            new_mode = Some(crate::lan_share::ApprovalMode::ManualApprove);
+                        }
+                        if components::filter_pill(
+                            ui,
+                            &p,
+                            snap.approval_mode == crate::lan_share::ApprovalMode::AllowEveryone,
+                            "Allow everyone",
+                        )
+                        .clicked()
+                        {
+                            new_mode = Some(crate::lan_share::ApprovalMode::AllowEveryone);
+                        }
+                    });
+                }
+                let mode_txt = match snap.approval_mode {
+                    crate::lan_share::ApprovalMode::ManualApprove => "Ask before download",
+                    crate::lan_share::ApprovalMode::AllowEveryone => "Allow everyone",
+                };
+                let pw_txt = if snap.password_enabled {
+                    "Password on"
+                } else {
+                    "No password"
+                };
+                let once_txt = if snap.one_time { " · One-time" } else { "" };
+                let up_txt = if snap.allow_upload {
+                    " · Two-way upload on"
+                } else {
+                    ""
+                };
+                let exp_txt = snap
+                    .expires_in_secs
+                    .map(|s| format!(" · expires in {}m {}s", s / 60, s % 60))
+                    .unwrap_or_default();
+                ui.label(
+                    RichText::new(format!(
+                        "{mode_txt} · {pw_txt}{once_txt}{up_txt} · {} down · {} up{exp_txt}",
+                        snap.downloads_completed, snap.uploads_completed
+                    ))
+                    .role(Type::BodySm)
+                    .color(p.on_surface_variant),
+                );
+                if snap.active {
+                    ui.add_space(SM);
+                    if let Some(tex) = &self.lan_share_qr {
+                        ui.horizontal(|ui| {
+                            ui.image((tex.id(), egui::vec2(140.0, 140.0)));
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new("Scan with any phone camera")
+                                        .role(Type::LabelMd)
+                                        .color(p.on_surface),
+                                );
+                                ui.add_space(XS);
+                                ui.label(
+                                    RichText::new(&snap.url).role(Type::MonoSm).color(p.primary),
+                                );
+                                ui.add_space(XS);
+                                if components::soft_button(ui, &p, true, "Copy link").clicked() {
+                                    ctx.copy_text(snap.url.clone());
+                                }
+                            });
+                        });
+                    }
+                } else {
+                    ui.label(
+                        RichText::new(&snap.status_note)
+                            .role(Type::BodySm)
+                            .color(p.on_surface_variant),
+                    );
+                }
+
+                if !snap.requests.is_empty() {
+                    ui.add_space(SM);
+                    ui.separator();
+                    ui.label(
+                        RichText::new(format!("Incoming requests ({pending_count} pending)"))
+                            .role(Type::LabelMd),
+                    );
+                    for req in &snap.requests {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("{} · {}", req.client_hint, req.peer_ip))
+                                    .role(Type::BodySm)
+                                    .color(p.on_surface),
+                            );
+                            match req.decision {
+                                crate::lan_share::RequestDecision::Pending => {
+                                    if components::primary_button(ui, &p, true, "Approve").clicked()
+                                    {
+                                        decisions.push((
+                                            req.id.clone(),
+                                            crate::lan_share::RequestDecision::Approved,
+                                        ));
+                                    }
+                                    if components::danger_button(ui, &p, "Deny").clicked() {
+                                        decisions.push((
+                                            req.id.clone(),
+                                            crate::lan_share::RequestDecision::Denied,
+                                        ));
+                                    }
+                                }
+                                crate::lan_share::RequestDecision::Approved => {
+                                    ui.label(RichText::new("Approved").color(p.success));
+                                }
+                                crate::lan_share::RequestDecision::Denied => {
+                                    ui.label(RichText::new("Denied").color(p.error));
+                                }
+                            }
+                        });
+                    }
+                }
+
+                ui.add_space(MD);
+                ui.horizontal(|ui| {
+                    if snap.active {
+                        if components::danger_button(ui, &p, "Stop sharing").clicked() {
+                            stop_now = true;
+                        }
+                        if components::secondary_button(ui, &p, "Hide").clicked() {
+                            hide_now = true;
+                        }
+                    } else if components::primary_button(ui, &p, true, "Close").clicked() {
+                        stop_now = true;
+                    }
+                });
+            });
+            if let Some(m) = new_mode {
+                session.set_approval_mode(m);
+            }
+            for (rid, dec) in decisions {
+                session.set_decision(&rid, dec);
+            }
+            if hide_now {
+                self.lan_share_modal_open = false;
+            }
+            if stop_now {
+                session.stop();
+                self.active_lan_share = None;
+                self.lan_share_qr = None;
+                self.lan_share_modal_open = false;
+            }
+        }
     }
 
     fn render_modals(&mut self, ctx: &egui::Context) {
@@ -1727,6 +2573,9 @@ impl MeldHopApp {
 
         self.render_preview_modal(ctx);
         self.render_clipboard_modal(ctx);
+        self.render_request_folder_modal(ctx);
+        self.render_lan_share_modals(ctx);
+        self.render_localsend_approval_modal(ctx);
 
         if self.control.as_ref().is_some_and(|(_, tx)| tx.is_closed()) {
             self.control = None;

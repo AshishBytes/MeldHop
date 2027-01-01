@@ -1,9 +1,389 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use eframe::egui::{self, Color32, CornerRadius, Rect, Stroke, Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::storage;
+
+static TEXT_SCALE_PCT: AtomicU32 = AtomicU32::new(100);
+static HIGH_CONTRAST: AtomicBool = AtomicBool::new(false);
+static GLASS_EFFECTS: AtomicBool = AtomicBool::new(true);
+static ACTIVE_LOOK: std::sync::RwLock<Option<ThemeLook>> = std::sync::RwLock::new(None);
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BgMode {
+    #[default]
+    Ambient,
+    Static,
+    Solid,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VisualStyle {
+    /// Obsidian translucent aesthetic with softly drifting ambient wash and pill chrome.
+    #[default]
+    Atmosphere,
+    /// Calm stationary accent gradient with crisp rounded surfaces.
+    Classic,
+    /// Higher translucency frosted cards and stronger ambient bloom.
+    Glass,
+    /// Deep OLED-black canvas with restrained subtle glow.
+    Midnight,
+    /// Warm charcoal and sunset amber/plum atmospheric wash.
+    Dusk,
+    /// Flat distraction-free canvas with no ambient wash.
+    Minimal,
+}
+
+impl VisualStyle {
+    pub const ALL: [Self; 6] = [
+        Self::Atmosphere,
+        Self::Classic,
+        Self::Glass,
+        Self::Midnight,
+        Self::Dusk,
+        Self::Minimal,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Atmosphere => "Atmosphere",
+            Self::Classic => "Classic",
+            Self::Glass => "Frosted Glass",
+            Self::Midnight => "Midnight",
+            Self::Dusk => "Warm Dusk",
+            Self::Minimal => "Minimal",
+        }
+    }
+
+    pub fn blurb(self) -> &'static str {
+        match self {
+            Self::Atmosphere => "Drifting ambient wash, glass sidebar, floating bars.",
+            Self::Classic => "Calm static glow over a dark neutral canvas.",
+            Self::Glass => "High translucency, luminous rim borders, deep bloom.",
+            Self::Midnight => "Deep OLED canvas with restrained low-glare wash.",
+            Self::Dusk => "Warm amber and plum glow with softer corners.",
+            Self::Minimal => "Flat solid surface with zero background wash.",
+        }
+    }
+
+    pub fn look(self) -> ThemeLook {
+        match self {
+            Self::Atmosphere => ThemeLook::atmosphere(),
+            Self::Classic => ThemeLook {
+                bg_mode: BgMode::Static,
+                wash_dark: 0.56,
+                wash_light: 0.36,
+                sidebar_alpha_dark: 0.62,
+                card_alpha_dark: 0.88,
+                bar_alpha_dark: 0.72,
+                card_radius: 12,
+                panel_radius: 16,
+                border_alpha: 0.08,
+                shadow_strength: 0.85,
+                ..ThemeLook::atmosphere()
+            },
+            Self::Glass => ThemeLook {
+                bg_mode: BgMode::Ambient,
+                wash_dark: 0.82,
+                wash_light: 0.55,
+                sidebar_alpha_dark: 0.44,
+                sidebar_alpha_light: 0.56,
+                card_alpha_dark: 0.68,
+                card_alpha_light: 0.76,
+                bar_alpha_dark: 0.54,
+                bar_alpha_light: 0.66,
+                menu_alpha_dark: 0.82,
+                menu_alpha_light: 0.88,
+                card_radius: 16,
+                panel_radius: 20,
+                border_alpha: 0.14,
+                shadow_strength: 1.15,
+                motion_fade: 1.0,
+                ..ThemeLook::atmosphere()
+            },
+            Self::Midnight => ThemeLook {
+                bg_mode: BgMode::Static,
+                canvas_dark: rgb(0x050508),
+                canvas_light: rgb(0xffffff),
+                cool_dark: rgb(0x162230),
+                warm_dark: rgb(0x221728),
+                wash_dark: 0.36,
+                wash_light: 0.14,
+                sidebar_alpha_dark: 0.78,
+                card_alpha_dark: 0.92,
+                bar_alpha_dark: 0.84,
+                card_radius: 12,
+                panel_radius: 16,
+                border_alpha: 0.09,
+                shadow_strength: 0.95,
+                ..ThemeLook::atmosphere()
+            },
+            Self::Dusk => ThemeLook {
+                bg_mode: BgMode::Ambient,
+                canvas_dark: rgb(0x120d11),
+                canvas_light: rgb(0xfdf7f4),
+                cool_dark: rgb(0x3a2442),
+                warm_dark: rgb(0x6e3b2e),
+                cool_light: rgb(0xf0dce8),
+                warm_light: rgb(0xffddca),
+                wash_dark: 0.76,
+                wash_light: 0.48,
+                sidebar_alpha_dark: 0.50,
+                card_alpha_dark: 0.78,
+                bar_alpha_dark: 0.62,
+                card_radius: 16,
+                panel_radius: 20,
+                border_alpha: 0.11,
+                shadow_strength: 1.05,
+                motion_fade: 0.92,
+                ..ThemeLook::atmosphere()
+            },
+            Self::Minimal => ThemeLook {
+                bg_mode: BgMode::Solid,
+                wash_dark: 0.0,
+                wash_light: 0.0,
+                sidebar_alpha_dark: 1.0,
+                sidebar_alpha_light: 1.0,
+                card_alpha_dark: 1.0,
+                card_alpha_light: 1.0,
+                bar_alpha_dark: 1.0,
+                bar_alpha_light: 1.0,
+                menu_alpha_dark: 0.98,
+                menu_alpha_light: 0.98,
+                card_radius: 10,
+                panel_radius: 14,
+                border_alpha: 0.06,
+                shadow_strength: 0.45,
+                dither: false,
+                ..ThemeLook::atmosphere()
+            },
+        }
+    }
+}
+
+/// Complete resolved visual style tokens driving backdrop, translucency, corners, and shadows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThemeLook {
+    pub bg_mode: BgMode,
+    pub canvas_dark: Color32,
+    pub canvas_light: Color32,
+    pub cool_dark: Color32,
+    pub warm_dark: Color32,
+    pub cool_light: Color32,
+    pub warm_light: Color32,
+    pub wash_dark: f32,
+    pub wash_light: f32,
+    pub sidebar_alpha_dark: f32,
+    pub sidebar_alpha_light: f32,
+    pub card_alpha_dark: f32,
+    pub card_alpha_light: f32,
+    pub bar_alpha_dark: f32,
+    pub bar_alpha_light: f32,
+    pub menu_alpha_dark: f32,
+    pub menu_alpha_light: f32,
+    pub card_radius: u8,
+    pub panel_radius: u8,
+    pub border_alpha: f32,
+    pub shadow_strength: f32,
+    pub motion_fade: f32,
+    pub dither: bool,
+}
+
+impl ThemeLook {
+    pub const fn atmosphere() -> Self {
+        Self {
+            bg_mode: BgMode::Ambient,
+            canvas_dark: Color32::from_rgb(0x0c, 0x0a, 0x0e),
+            canvas_light: Color32::from_rgb(0xf6, 0xf4, 0xf8),
+            cool_dark: Color32::from_rgb(0x1f, 0x3b, 0x4b),
+            warm_dark: Color32::from_rgb(0x52, 0x34, 0x42),
+            cool_light: Color32::from_rgb(0xcb, 0xe2, 0xee),
+            warm_light: Color32::from_rgb(0xff, 0xdb, 0xcf),
+            wash_dark: 0.72,
+            wash_light: 0.46,
+            sidebar_alpha_dark: 0.50,
+            sidebar_alpha_light: 0.62,
+            card_alpha_dark: 0.80,
+            card_alpha_light: 0.86,
+            bar_alpha_dark: 0.62,
+            bar_alpha_light: 0.76,
+            menu_alpha_dark: 0.88,
+            menu_alpha_light: 0.94,
+            card_radius: 14,
+            panel_radius: 18,
+            border_alpha: 0.10,
+            shadow_strength: 1.0,
+            motion_fade: 1.0,
+            dither: true,
+        }
+    }
+
+    pub fn canvas(&self, p: &Palette) -> Color32 {
+        if p.is_dark {
+            self.canvas_dark
+        } else {
+            self.canvas_light
+        }
+    }
+
+    pub fn sidebar_alpha(&self, dark: bool) -> f32 {
+        if dark {
+            self.sidebar_alpha_dark
+        } else {
+            self.sidebar_alpha_light
+        }
+    }
+
+    pub fn card_alpha(&self, dark: bool) -> f32 {
+        if dark {
+            self.card_alpha_dark
+        } else {
+            self.card_alpha_light
+        }
+    }
+
+    pub fn bar_alpha(&self, dark: bool) -> f32 {
+        if dark {
+            self.bar_alpha_dark
+        } else {
+            self.bar_alpha_light
+        }
+    }
+
+    pub fn menu_alpha(&self, dark: bool) -> f32 {
+        if dark {
+            self.menu_alpha_dark
+        } else {
+            self.menu_alpha_light
+        }
+    }
+}
+
+pub fn set_active_look(look: ThemeLook) {
+    if let Ok(mut guard) = ACTIVE_LOOK.write() {
+        *guard = Some(look);
+    }
+    super::visual::set_motion_fade(look.motion_fade);
+}
+
+pub fn active_look() -> ThemeLook {
+    ACTIVE_LOOK
+        .read()
+        .ok()
+        .and_then(|g| *g)
+        .unwrap_or_else(ThemeLook::atmosphere)
+}
+
+pub fn glass_effects_enabled() -> bool {
+    GLASS_EFFECTS.load(Ordering::Relaxed)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextScale {
+    Compact,
+    #[default]
+    Default,
+    Large,
+    Xl,
+}
+
+impl TextScale {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Compact => "Compact",
+            Self::Default => "Default",
+            Self::Large => "Large",
+            Self::Xl => "XL",
+        }
+    }
+
+    pub fn percent(self) -> u32 {
+        match self {
+            Self::Compact => 90,
+            Self::Default => 100,
+            Self::Large => 115,
+            Self::Xl => 130,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn factor(self) -> f32 {
+        self.percent() as f32 / 100.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AccessibilityPrefs {
+    pub text_scale: TextScale,
+    pub high_contrast: bool,
+    pub reduce_motion: bool,
+    pub smooth_scrolling: bool,
+    pub center_search: bool,
+    pub pin_mini: bool,
+    pub mini_pill: bool,
+    pub mini_swipe: bool,
+    pub tint_background: bool,
+    pub spacious_controls: bool,
+    pub always_show_actions: bool,
+    pub status_labels_and_shapes: bool,
+    /// Enable animated gradient backgrounds (disable for performance).
+    pub animated_backgrounds: bool,
+    /// Enable glass/frosted effects on menus, sidebar, and floating bars.
+    pub glass_effects: bool,
+    /// Gently snap a dragged mini pill to the nearest corner or edge middle.
+    pub mini_pill_snap: bool,
+}
+
+impl Default for AccessibilityPrefs {
+    fn default() -> Self {
+        Self {
+            text_scale: TextScale::Default,
+            high_contrast: false,
+            reduce_motion: false,
+            smooth_scrolling: true,
+            center_search: false,
+            pin_mini: true,
+            mini_pill: false,
+            mini_swipe: true,
+            tint_background: true,
+            spacious_controls: false,
+            always_show_actions: false,
+            status_labels_and_shapes: true,
+            animated_backgrounds: true,
+            glass_effects: true,
+            mini_pill_snap: true,
+        }
+    }
+}
+
+const A11Y_KEY: &str = "accessibility";
+
+impl AccessibilityPrefs {
+    pub fn load(db: &rusqlite::Connection) -> anyhow::Result<Self> {
+        let Some(raw) = storage::get_setting(db, A11Y_KEY)? else {
+            return Ok(Self::default());
+        };
+        Ok(serde_json::from_str::<Self>(&raw).unwrap_or_default())
+    }
+
+    pub fn save(&self, db: &rusqlite::Connection) -> anyhow::Result<()> {
+        storage::set_setting(db, A11Y_KEY, &serde_json::to_string(self)?)
+    }
+}
+
+pub fn text_scale_factor() -> f32 {
+    TEXT_SCALE_PCT.load(Ordering::Relaxed).clamp(85, 140) as f32 / 100.0
+}
+
+pub fn high_contrast_enabled() -> bool {
+    HIGH_CONTRAST.load(Ordering::Relaxed)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -58,12 +438,17 @@ pub struct SavedTheme {
     pub name: String,
     pub mode: ThemeMode,
     pub accent: Accent,
+    #[serde(default)]
+    pub style: VisualStyle,
 }
 
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Appearance {
     pub mode: ThemeMode,
     pub accent: Accent,
+    pub style: VisualStyle,
+    pub use_file_theme: bool,
     pub saved: Vec<SavedTheme>,
 }
 
@@ -92,6 +477,7 @@ impl Appearance {
                 name: name.to_owned(),
                 mode: self.mode,
                 accent: self.accent,
+                style: self.style,
             });
         } else {
             return Err("Delete a theme before saving another.");
@@ -118,11 +504,38 @@ impl Appearance {
             if t.accent.valid() {
                 checked.mode = t.mode;
                 checked.accent = t.accent;
+                checked.style = t.style;
                 let _ = checked.set_name(&t.name, None);
             }
         }
         prefs.saved = checked.saved;
         Ok(prefs)
+    }
+
+    pub fn resolve_look(&self, file_theme: Option<&super::theme_file::FileTheme>) -> ThemeLook {
+        let base = self.style.look();
+        if self.use_file_theme
+            && let Some(ft) = file_theme
+        {
+            ft.apply_to_look(base)
+        } else {
+            base
+        }
+    }
+
+    pub fn resolve_palette(
+        &self,
+        dark: bool,
+        file_theme: Option<&super::theme_file::FileTheme>,
+    ) -> Palette {
+        let base = self.accent.palette(dark);
+        if self.use_file_theme
+            && let Some(ft) = file_theme
+        {
+            ft.apply_to_palette(base)
+        } else {
+            base
+        }
     }
 
     pub fn save(&self, db: &rusqlite::Connection) -> anyhow::Result<()> {
@@ -278,14 +691,14 @@ impl Accent {
         let soft = if dark { soft_night } else { soft_day };
         Palette {
             is_dark: dark,
-            surface_container_lowest: pick(0xffffff, 0x0c0e16),
-            surface: pick(0xfaf8ff, 0x11131b),
-            surface_container_low: pick(0xf3f3fe, 0x191b23),
-            surface_container: pick(0xededf9, 0x1d1f27),
-            surface_container_high: pick(0xe7e7f3, 0x282a32),
-            surface_container_highest: pick(0xe1e2ed, 0x32343d),
-            on_surface: pick(0x191b23, 0xe1e2ed),
-            on_surface_variant: pick(0x434655, 0xc3c6d7),
+            surface_container_lowest: pick(0xffffff, 0x08090d),
+            surface: pick(0xfaf8ff, 0x0d0e12),
+            surface_container_low: pick(0xf3f3fe, 0x191a20),
+            surface_container: pick(0xededf9, 0x1d1e24),
+            surface_container_high: pick(0xe7e7f3, 0x2b2c32),
+            surface_container_highest: pick(0xe1e2ed, 0x34353c),
+            on_surface: pick(0x191b23, 0xf4f4f7),
+            on_surface_variant: pick(0x434655, 0xbab9c6),
             outline: pick(0x737686, 0x8d90a0),
             primary,
             on_primary,
@@ -318,11 +731,12 @@ pub const XL: f32 = 24.;
 pub const SECTION: f32 = 32.;
 pub const WINDOW_SIZE: [f32; 2] = [1280., 800.];
 pub const MIN_WINDOW_SIZE: [f32; 2] = [740., 500.];
-pub const TOP_BAR: f32 = 48.;
-pub const SIDEBAR: f32 = 220.;
-pub const RAIL: f32 = 64.;
+pub const TOP_BAR: f32 = 40.;
+pub const SIDEBAR: f32 = 236.;
+pub const RAIL: f32 = 76.;
 pub const COLLAPSE_AT: f32 = 900.;
 pub const STREAM: f32 = 760.;
+pub const STREAM_MAX: f32 = 896.;
 pub const R_SM: u8 = 6;
 pub const R_CHIP: u8 = 8;
 pub const R_CARD: u8 = 12;
@@ -333,9 +747,29 @@ pub const CLEAR: Color32 = Color32::TRANSPARENT;
 pub const SCRIM: Color32 = Color32::from_black_alpha(120);
 pub const QR_PAPER: Color32 = Color32::WHITE;
 pub const QR_INK: Color32 = Color32::BLACK;
-pub const CHANGE: f32 = 0.1;
+pub const CHANGE: f32 = 0.15;
 pub const ENTER: f32 = 0.2;
-pub const EXIT: f32 = 0.15;
+// Use the same easing for each interactive layer, including when reversing mid-hover.
+pub fn transition(ctx: &egui::Context, id: egui::Id, to: bool) -> f32 {
+    ctx.animate_bool_with_easing(id, to, egui::emath::easing::quadratic_out)
+}
+
+pub fn backdrop_animated(
+    painter: &egui::Painter,
+    rect: Rect,
+    p: &Palette,
+    time_secs: f64,
+    animate: bool,
+) {
+    let look = active_look();
+    super::visual::paint_backdrop(
+        painter,
+        rect,
+        p,
+        &look,
+        super::visual::BackdropState { time_secs, animate },
+    );
+}
 
 pub fn semibold() -> egui::FontFamily {
     egui::FontFamily::Name("Geist_600SemiBold".into())
@@ -356,12 +790,13 @@ pub enum Type {
 }
 impl Type {
     fn spec(self) -> (f32, egui::FontFamily, f32, f32) {
-        use egui::FontFamily::*;
-        let heading = Name("SpaceGrotesk_600SemiBold".into());
-        let label = Name("Geist_500Medium".into());
-        match self {
-            Self::HeadlineLg => (24., heading, 32., -0.25),
-            Self::HeadlineMd => (20., heading, 28., -0.15),
+        use egui::FontFamily::{Monospace, Proportional};
+        let heading = semibold();
+        let label = egui::FontFamily::Name("Geist_500Medium".into());
+        let scale = text_scale_factor();
+        let (size, family, height, spacing) = match self {
+            Self::HeadlineLg => (24., heading, 32., -0.55),
+            Self::HeadlineMd => (21., heading, 28., -0.4),
             Self::TitleMd => (16., heading, 24., 0.),
             Self::TitleSm => (14., semibold(), 20., 0.),
             Self::BodyMd => (14., Proportional, 22., 0.),
@@ -370,7 +805,13 @@ impl Type {
             Self::LabelMd => (12., label, 16., 0.2),
             Self::LabelSm => (12., label, 16., 0.3),
             Self::MonoSm => (12., Monospace, 16., 0.),
-        }
+        };
+        (
+            (size * scale).round(),
+            family,
+            (height * scale).round(),
+            spacing,
+        )
     }
     pub fn font(self) -> egui::FontId {
         let (size, family, ..) = self.spec();
@@ -408,7 +849,6 @@ pub fn configure_ui(ctx: &egui::Context) {
     face!("Geist_400Regular", egui::FontFamily::Proportional);
     face!("Geist_500Medium", Type::LabelLg.font().family);
     face!("Geist_600SemiBold", semibold());
-    face!("SpaceGrotesk_600SemiBold", Type::HeadlineLg.font().family);
     face!("SpaceMono_400Regular", egui::FontFamily::Monospace);
     ctx.set_fonts(fonts);
 }
@@ -438,8 +878,9 @@ pub fn apply_visuals(ctx: &egui::Context, p: &Palette) {
     v.warn_fg_color = if p.is_dark { p.warning } else { p.on_warning };
     v.window_stroke = Stroke::NONE;
     v.window_shadow = egui::epaint::Shadow::NONE;
-    v.popup_shadow = egui::epaint::Shadow::NONE;
-    v.window_corner_radius = CornerRadius::same(R_LG);
+    let look = active_look();
+    v.popup_shadow = super::visual::soft_shadow(p, look.shadow_strength);
+    v.window_corner_radius = CornerRadius::same(look.panel_radius);
     v.window_highlight_topmost = false;
     v.disabled_alpha = 1.; // Disabled controls already have explicit neutral roles.
     v.striped = false;
@@ -476,28 +917,63 @@ pub fn apply_visuals(ctx: &egui::Context, p: &Palette) {
     });
     ctx.request_repaint();
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum IconKind {
-    Workspace,
-    Files,
-    Remote,
-    Devices,
-    Settings,
-    Search,
-    Filter,
-    Plus,
-    Clipboard,
-    Pin,
-    Bookmark,
-    Grid,
-    List,
-    Refresh,
-    Folder,
-    File,
-    Check,
-    ChevronLeft,
-    ChevronRight,
+
+pub fn apply_accessibility(ctx: &egui::Context, p: &Palette, a: &AccessibilityPrefs) {
+    TEXT_SCALE_PCT.store(a.text_scale.percent(), Ordering::Relaxed);
+    HIGH_CONTRAST.store(a.high_contrast, Ordering::Relaxed);
+    GLASS_EFFECTS.store(a.glass_effects, Ordering::Relaxed);
+
+    let motion_speed = if a.reduce_motion { 0.0 } else { 1.0 };
+    super::visual::set_motion_speed(motion_speed);
+
+    let outline_stroke = if a.high_contrast {
+        Stroke::new(1.5_f32, p.outline)
+    } else {
+        Stroke::NONE
+    };
+    ctx.style_mut(|style| {
+        style.animation_time = if a.reduce_motion { 0.0 } else { CHANGE };
+        style.scroll_animation = if a.reduce_motion || !a.smooth_scrolling {
+            egui::style::ScrollAnimation::none()
+        } else {
+            egui::style::ScrollAnimation::default()
+        };
+        style.text_styles = [
+            (egui::TextStyle::Body, Type::BodyMd.font()),
+            (egui::TextStyle::Button, Type::LabelLg.font()),
+            (egui::TextStyle::Small, Type::BodySm.font()),
+            (egui::TextStyle::Heading, Type::HeadlineLg.font()),
+            (egui::TextStyle::Monospace, Type::MonoSm.font()),
+        ]
+        .into();
+        if a.spacious_controls {
+            style.spacing.item_spacing = vec2(MD, MD);
+            style.spacing.button_padding = vec2(LG, SM);
+            style.spacing.interact_size.y = SECTION + SM;
+        } else {
+            style.spacing.item_spacing = vec2(SM, SM);
+            style.spacing.button_padding = vec2(MD, XS);
+            style.spacing.interact_size.y = SECTION;
+        }
+        style.visuals.window_stroke = outline_stroke;
+        style.visuals.override_text_color = Some(if a.high_contrast {
+            if p.is_dark {
+                Color32::WHITE
+            } else {
+                Color32::BLACK
+            }
+        } else {
+            p.on_surface
+        });
+        let w = &mut style.visuals.widgets;
+        w.inactive.bg_stroke = outline_stroke;
+        w.hovered.bg_stroke = outline_stroke;
+        w.active.bg_stroke = outline_stroke;
+        w.open.bg_stroke = outline_stroke;
+    });
+    ctx.request_repaint();
 }
+pub use super::icons::{IconKind, paint_icon};
 
 /// Paints MeldHop's connected-M emblem at crisp vector quality inside `rect`.
 pub fn paint_brand_mark(painter: &egui::Painter, rect: Rect) {
@@ -532,216 +1008,6 @@ pub fn paint_brand_mark(painter: &egui::Painter, rect: Rect) {
     painter.circle_filled(pos2(cx, mid), (w * 0.65).max(1.6), Color32::WHITE);
 }
 
-pub fn paint_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Color32) {
-    let c = rect.center();
-    let s = rect.width().min(rect.height()) * 0.5;
-    let st = Stroke::new((rect.width() * 0.095).clamp(1.4, 2.0), color);
-
-    match kind {
-        IconKind::Workspace => {
-            let box_rect =
-                Rect::from_center_size(c + vec2(0.0, -s * 0.05), vec2(s * 1.45, s * 1.15));
-            painter.rect_stroke(
-                box_rect,
-                CornerRadius::same(3),
-                st,
-                egui::StrokeKind::Inside,
-            );
-            painter.line_segment(
-                [
-                    pos2(c.x - s * 0.38, c.y - s * 0.14),
-                    pos2(c.x + s * 0.38, c.y - s * 0.14),
-                ],
-                st,
-            );
-            painter.line_segment(
-                [
-                    pos2(c.x - s * 0.38, c.y + s * 0.16),
-                    pos2(c.x + s * 0.18, c.y + s * 0.16),
-                ],
-                st,
-            );
-        }
-        IconKind::Files | IconKind::Folder => {
-            let body = Rect::from_min_max(
-                pos2(c.x - s * 0.72, c.y - s * 0.42),
-                pos2(c.x + s * 0.72, c.y + s * 0.58),
-            );
-            painter.rect_stroke(body, CornerRadius::same(2), st, egui::StrokeKind::Inside);
-            painter.line_segment(
-                [
-                    pos2(c.x - s * 0.70, c.y - s * 0.42),
-                    pos2(c.x - s * 0.46, c.y - s * 0.62),
-                ],
-                st,
-            );
-            painter.line_segment(
-                [
-                    pos2(c.x - s * 0.46, c.y - s * 0.62),
-                    pos2(c.x - s * 0.04, c.y - s * 0.62),
-                ],
-                st,
-            );
-            painter.line_segment(
-                [
-                    pos2(c.x - s * 0.04, c.y - s * 0.62),
-                    pos2(c.x + s * 0.12, c.y - s * 0.42),
-                ],
-                st,
-            );
-        }
-        IconKind::Remote => {
-            let pad = Rect::from_center_size(c, vec2(s * 1.5, s * 1.15));
-            painter.rect_stroke(pad, CornerRadius::same(3), st, egui::StrokeKind::Inside);
-            painter.circle_stroke(pos2(c.x - s * 0.3, c.y - s * 0.05), s * 0.2, st);
-            painter.circle_filled(pos2(c.x + s * 0.34, c.y - s * 0.18), 1.6, color);
-            painter.circle_filled(pos2(c.x + s * 0.34, c.y + s * 0.16), 1.6, color);
-        }
-        IconKind::Devices => {
-            let phone = Rect::from_center_size(c, vec2(s * 0.95, s * 1.52));
-            painter.rect_stroke(phone, CornerRadius::same(3), st, egui::StrokeKind::Inside);
-            painter.line_segment(
-                [
-                    pos2(c.x - s * 0.18, c.y + s * 0.48),
-                    pos2(c.x + s * 0.18, c.y + s * 0.48),
-                ],
-                st,
-            );
-        }
-        IconKind::Settings => {
-            painter.circle_stroke(c, s * 0.36, st);
-            for i in 0..6 {
-                let a = (i as f32) * std::f32::consts::TAU / 6.0;
-                let dir = Vec2::angled(a);
-                painter.line_segment([c + dir * (s * 0.52), c + dir * (s * 0.74)], st);
-            }
-        }
-        IconKind::Search => {
-            let o = c - vec2(s * 0.12, s * 0.12);
-            painter.circle_stroke(o, s * 0.45, st);
-            painter.line_segment(
-                [o + vec2(s * 0.33, s * 0.33), c + vec2(s * 0.66, s * 0.66)],
-                st,
-            );
-        }
-        IconKind::Filter => {
-            for (y_off, w) in [(-0.42, 0.72), (0.0, 0.48), (0.42, 0.24)] {
-                painter.line_segment(
-                    [
-                        pos2(c.x - s * w, c.y + s * y_off),
-                        pos2(c.x + s * w, c.y + s * y_off),
-                    ],
-                    st,
-                );
-            }
-        }
-        IconKind::Plus => {
-            painter.line_segment([pos2(c.x - s * 0.58, c.y), pos2(c.x + s * 0.58, c.y)], st);
-            painter.line_segment([pos2(c.x, c.y - s * 0.58), pos2(c.x, c.y + s * 0.58)], st);
-        }
-        IconKind::Clipboard => {
-            let board = Rect::from_center_size(c + vec2(0.0, s * 0.08), vec2(s * 1.1, s * 1.32));
-            painter.rect_stroke(board, CornerRadius::same(2), st, egui::StrokeKind::Inside);
-            let clip = Rect::from_center_size(c - vec2(0.0, s * 0.55), vec2(s * 0.56, s * 0.24));
-            painter.rect_stroke(clip, CornerRadius::same(1), st, egui::StrokeKind::Inside);
-        }
-        IconKind::Pin => {
-            painter.circle_stroke(pos2(c.x, c.y - s * 0.28), s * 0.3, st);
-            painter.line_segment([pos2(c.x, c.y + s * 0.04), pos2(c.x, c.y + s * 0.68)], st);
-        }
-        IconKind::Bookmark => {
-            let pts = vec![
-                pos2(c.x - s * 0.44, c.y - s * 0.6),
-                pos2(c.x + s * 0.44, c.y - s * 0.6),
-                pos2(c.x + s * 0.44, c.y + s * 0.64),
-                pos2(c.x, c.y + s * 0.24),
-                pos2(c.x - s * 0.44, c.y + s * 0.64),
-                pos2(c.x - s * 0.44, c.y - s * 0.6),
-            ];
-            painter.line(pts, st);
-        }
-        IconKind::Grid => {
-            for (dx, dy) in [(-0.34, -0.34), (0.34, -0.34), (-0.34, 0.34), (0.34, 0.34)] {
-                let r = Rect::from_center_size(c + vec2(s * dx, s * dy), vec2(s * 0.48, s * 0.48));
-                painter.rect_stroke(r, CornerRadius::same(1), st, egui::StrokeKind::Inside);
-            }
-        }
-        IconKind::List => {
-            for y_off in [-0.42, 0.0, 0.42] {
-                painter.line_segment(
-                    [
-                        pos2(c.x - s * 0.62, c.y + s * y_off),
-                        pos2(c.x + s * 0.62, c.y + s * y_off),
-                    ],
-                    st,
-                );
-            }
-        }
-        IconKind::Refresh => {
-            painter.circle_stroke(c, s * 0.52, st);
-            painter.line_segment(
-                [
-                    pos2(c.x + s * 0.24, c.y - s * 0.56),
-                    pos2(c.x + s * 0.58, c.y - s * 0.28),
-                ],
-                st,
-            );
-        }
-        IconKind::File => {
-            let sheet = Rect::from_center_size(c, vec2(s * 1.04, s * 1.38));
-            painter.rect_stroke(sheet, CornerRadius::same(2), st, egui::StrokeKind::Inside);
-        }
-        IconKind::Check => {
-            painter.line_segment(
-                [
-                    pos2(c.x - s * 0.5, c.y + s * 0.05),
-                    pos2(c.x - s * 0.14, c.y + s * 0.42),
-                ],
-                st,
-            );
-            painter.line_segment(
-                [
-                    pos2(c.x - s * 0.14, c.y + s * 0.42),
-                    pos2(c.x + s * 0.54, c.y - s * 0.38),
-                ],
-                st,
-            );
-        }
-        IconKind::ChevronLeft => {
-            painter.line_segment(
-                [
-                    pos2(c.x + s * 0.22, c.y - s * 0.48),
-                    pos2(c.x - s * 0.28, c.y),
-                ],
-                st,
-            );
-            painter.line_segment(
-                [
-                    pos2(c.x - s * 0.28, c.y),
-                    pos2(c.x + s * 0.22, c.y + s * 0.48),
-                ],
-                st,
-            );
-        }
-        IconKind::ChevronRight => {
-            painter.line_segment(
-                [
-                    pos2(c.x - s * 0.22, c.y - s * 0.48),
-                    pos2(c.x + s * 0.28, c.y),
-                ],
-                st,
-            );
-            painter.line_segment(
-                [
-                    pos2(c.x + s * 0.28, c.y),
-                    pos2(c.x - s * 0.22, c.y + s * 0.48),
-                ],
-                st,
-            );
-        }
-    }
-}
-
 impl Palette {
     pub fn warning_text(&self) -> Color32 {
         if self.is_dark {
@@ -753,8 +1019,9 @@ impl Palette {
 }
 
 pub const TOOLBAR: f32 = 360.;
-pub const BUBBLE_MIN: f32 = 176.;
-pub const BUBBLE_WIDTH: f32 = 560.;
+pub const BUBBLE_MIN: f32 = 140.;
+pub const BUBBLE_PROSE_MAX: f32 = 560.;
+pub const BUBBLE_WIDE_MAX: f32 = 896.;
 pub const QR_SIDE: f32 = 320.;
 pub const QR_MAX: f32 = 420.;
 
@@ -873,6 +1140,47 @@ mod tests {
                 Appearance::default()
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn accessibility_prefs_roundtrip_and_defaults() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let db = storage::open_db(temp.path())?;
+        let def = AccessibilityPrefs::load(&db)?;
+        assert_eq!(def, AccessibilityPrefs::default());
+        assert!(def.status_labels_and_shapes);
+        assert!(!def.high_contrast);
+        assert_eq!(TextScale::Compact.factor(), 0.9);
+        assert_eq!(TextScale::Default.factor(), 1.0);
+        assert_eq!(TextScale::Large.factor(), 1.15);
+        assert_eq!(TextScale::Xl.factor(), 1.3);
+
+        let custom = AccessibilityPrefs {
+            text_scale: TextScale::Large,
+            high_contrast: true,
+            reduce_motion: true,
+            smooth_scrolling: false,
+            center_search: true,
+            pin_mini: false,
+            mini_pill: true,
+            mini_swipe: true,
+            tint_background: false,
+            spacious_controls: true,
+            always_show_actions: true,
+            status_labels_and_shapes: false,
+            animated_backgrounds: false,
+            glass_effects: false,
+            mini_pill_snap: false,
+        };
+        custom.save(&db)?;
+        assert_eq!(AccessibilityPrefs::load(&db)?, custom);
+
+        storage::set_setting(&db, A11Y_KEY, "{not valid json")?;
+        assert_eq!(
+            AccessibilityPrefs::load(&db)?,
+            AccessibilityPrefs::default()
+        );
         Ok(())
     }
 }

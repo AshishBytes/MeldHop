@@ -71,6 +71,362 @@ struct Point {
 }
 
 #[repr(C)]
+#[derive(Default)]
+struct WinRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct MonitorInfo {
+    size: Dword,
+    monitor: WinRect,
+    work: WinRect,
+    flags: Dword,
+}
+
+/// Win32 returns virtual-desktop pixels, including negative monitor origins.
+/// The work rect excludes taskbars and other reserved desktop areas.
+pub(crate) fn monitor_work_area(window: egui::Rect, scale: f32) -> Option<egui::Rect> {
+    const NEAREST: Dword = 2;
+    let px = |v: f32| (v * scale).round() as i32;
+    let bounds = WinRect {
+        left: px(window.left()),
+        top: px(window.top()),
+        right: px(window.right()),
+        bottom: px(window.bottom()),
+    };
+    let mut info = MonitorInfo {
+        size: std::mem::size_of::<MonitorInfo>() as Dword,
+        ..Default::default()
+    };
+    // SAFETY: Both repr(C) structs stay valid for the calls. HMONITOR is borrowed.
+    unsafe {
+        let monitor = MonitorFromRect(&bounds, NEAREST);
+        if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
+    }
+    let r = info.work;
+    let pt = |x: i32, y: i32| egui::pos2(x as f32 / scale, y as f32 / scale);
+    let area = egui::Rect::from_min_max(pt(r.left, r.top), pt(r.right, r.bottom));
+    area.is_positive().then_some(area)
+}
+
+/// Native rounded-rectangle clipping region in physical pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RoundRegion {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    /// Corner diameter in physical pixels (matches Win32 `CreateRoundRectRgn`).
+    pub diameter: i32,
+}
+
+/// Clips the native Win32 window so transparent corners outside a pill, card,
+/// or rounded strip let clicks pass cleanly to windows underneath.
+/// Passing `None` restores the full rectangular frame.
+pub(crate) fn set_round_region(frame: &eframe::Frame, region_spec: Option<RoundRegion>) -> bool {
+    use wgpu::rwh::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = frame.window_handle() else {
+        return false;
+    };
+    let RawWindowHandle::Win32(window) = handle.as_raw() else {
+        return false;
+    };
+    // SAFETY: The HWND comes from our live eframe window on the UI thread.
+    // SetWindowRgn takes ownership of the HRGN only on success.
+    unsafe {
+        let region = match region_spec {
+            Some(r) => {
+                let region = CreateRoundRectRgn(
+                    r.left,
+                    r.top,
+                    r.right + 1,
+                    r.bottom + 1,
+                    r.diameter,
+                    r.diameter,
+                );
+                if region.is_null() {
+                    return false;
+                }
+                region
+            }
+            None => ptr::null_mut(),
+        };
+        if SetWindowRgn(window.hwnd.get() as Hwnd, region, 1) != 0 {
+            return true;
+        }
+        if !region.is_null() {
+            DeleteObject(region as isize);
+        }
+        false
+    }
+}
+
+/// Returns true when the native HWND currently has a non-empty window clipping region.
+pub(crate) fn has_window_region(frame: &eframe::Frame) -> bool {
+    use wgpu::rwh::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = frame.window_handle() else {
+        return false;
+    };
+    let RawWindowHandle::Win32(window) = handle.as_raw() else {
+        return false;
+    };
+    let mut bounds = WinRect::default();
+    // SAFETY: Our live HWND and a valid repr(C) RECT.
+    unsafe { GetWindowRgnBox(window.hwnd.get() as Hwnd, &raw mut bounds) > 1 }
+}
+
+/// Applies Windows 11 native window styling via runtime `dwmapi.dll` lookup.
+/// In full-window mode, enables native rounded corners and default border.
+/// In mini-window mode, disables DWM rounding and border (`DWMWCP_DONOTROUND` +
+/// `DWMWA_COLOR_NONE`) so Win32 `SetWindowRgn` clips the DX12 surface cleanly
+/// with zero stray rectangular frame or padding box.
+pub(crate) fn sync_window_chrome(frame: &eframe::Frame, dark: bool, mini_active: bool) {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use wgpu::rwh::{HasWindowHandle, RawWindowHandle};
+    type DwmSetFn = unsafe extern "system" fn(Hwnd, Dword, *const c_void, Dword) -> i32;
+    static LAST_STATE: AtomicU8 = AtomicU8::new(u8::MAX);
+    static DWM_FN: std::sync::OnceLock<Option<DwmSetFn>> = std::sync::OnceLock::new();
+    let state = u8::from(dark) | (u8::from(mini_active) << 1);
+    if LAST_STATE.swap(state, Ordering::Relaxed) == state {
+        return;
+    }
+    let Some(dwm_set) = *DWM_FN.get_or_init(|| unsafe {
+        let lib = LoadLibraryW(to_wide("dwmapi.dll").as_ptr());
+        if lib.is_null() {
+            return None;
+        }
+        let sym = GetProcAddress(lib, c"DwmSetWindowAttribute".as_ptr().cast());
+        if sym.is_null() {
+            None
+        } else {
+            Some(std::mem::transmute::<*mut c_void, DwmSetFn>(sym))
+        }
+    }) else {
+        return;
+    };
+    let Ok(handle) = frame.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(window) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = window.hwnd.get() as Hwnd;
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: Dword = 20;
+    const DWMWA_WINDOW_CORNER_PREFERENCE: Dword = 33;
+    const DWMWA_BORDER_COLOR: Dword = 34;
+    const DWMWCP_DONOTROUND: Dword = 1;
+    const DWMWCP_ROUND: Dword = 2;
+    const DWMWA_COLOR_NONE: Dword = 0xFFFF_FFFE;
+    const DWMWA_COLOR_DEFAULT: Dword = 0xFFFF_FFFF;
+    let dark_val: Bool = if dark { 1 } else { 0 };
+    let corner_val: Dword = if mini_active {
+        DWMWCP_DONOTROUND
+    } else {
+        DWMWCP_ROUND
+    };
+    let border_val: Dword = if mini_active {
+        DWMWA_COLOR_NONE
+    } else {
+        DWMWA_COLOR_DEFAULT
+    };
+    // SAFETY: Our live HWND; attributes are scalar values matching the byte sizes passed.
+    unsafe {
+        let _ = dwm_set(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const dark_val).cast(),
+            std::mem::size_of::<Bool>() as Dword,
+        );
+        let _ = dwm_set(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const corner_val).cast(),
+            std::mem::size_of::<Dword>() as Dword,
+        );
+        let _ = dwm_set(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&raw const border_val).cast(),
+            std::mem::size_of::<Dword>() as Dword,
+        );
+    }
+}
+
+/// Installs a lightweight Win32 subclass once (loaded dynamically from `comctl32.dll`)
+/// so a pinned mini window bounces back onto the screen after Show Desktop (Win+D)
+/// without stealing focus, while still honoring explicit Minimize clicks.
+pub(crate) fn set_mini_topmost_guard(frame: &eframe::Frame, on_top: bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use wgpu::rwh::{HasWindowHandle, RawWindowHandle};
+    MINI_GUARD_TOP.store(on_top, Ordering::Relaxed);
+    static SUBCLASSED: AtomicBool = AtomicBool::new(false);
+    if SUBCLASSED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let Some((set_subclass, def_subclass)) = comctl_fns() else {
+        return;
+    };
+    let _ = def_subclass;
+    let Ok(handle) = frame.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(window) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = window.hwnd.get() as Hwnd;
+    // SAFETY: Installed once on the live eframe window from the UI thread.
+    unsafe {
+        let _ = set_subclass(hwnd, Some(mini_guard_proc), 7, 0);
+    }
+}
+
+type SubclassProc =
+    Option<unsafe extern "system" fn(Hwnd, Uint, usize, isize, usize, usize) -> Lresult>;
+type SetSubclassFn = unsafe extern "system" fn(Hwnd, SubclassProc, usize, usize) -> Bool;
+type DefSubclassFn = unsafe extern "system" fn(Hwnd, Uint, usize, isize) -> Lresult;
+
+fn comctl_fns() -> Option<(SetSubclassFn, DefSubclassFn)> {
+    static FNS: std::sync::OnceLock<Option<(SetSubclassFn, DefSubclassFn)>> =
+        std::sync::OnceLock::new();
+    *FNS.get_or_init(|| unsafe {
+        let lib = LoadLibraryW(to_wide("comctl32.dll").as_ptr());
+        if lib.is_null() {
+            return None;
+        }
+        let set_ptr = GetProcAddress(lib, c"SetWindowSubclass".as_ptr().cast());
+        let def_ptr = GetProcAddress(lib, c"DefSubclassProc".as_ptr().cast());
+        if set_ptr.is_null() || def_ptr.is_null() {
+            return None;
+        }
+        Some((
+            std::mem::transmute::<*mut c_void, SetSubclassFn>(set_ptr),
+            std::mem::transmute::<*mut c_void, DefSubclassFn>(def_ptr),
+        ))
+    })
+}
+
+static MINI_GUARD_TOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+unsafe extern "system" fn mini_guard_proc(
+    hwnd: Hwnd,
+    msg: Uint,
+    w_param: usize,
+    l_param: isize,
+    _id: usize,
+    _data: usize,
+) -> Lresult {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const WM_SYSCOMMAND: Uint = 0x0112;
+    const SC_MINIMIZE: usize = 0xF020;
+    const WM_SIZE: Uint = 0x0005;
+    const SIZE_MINIMIZED: usize = 1;
+    const WM_WINDOWPOSCHANGED: Uint = 0x0047;
+    const WM_RESTORE_MINI: Uint = WM_APP + 17;
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_EX_TOPMOST: isize = 0x0000_0008;
+    const SW_SHOWNOACTIVATE: i32 = 4;
+    const SWP_NOSIZE: Uint = 0x0001;
+    const SWP_NOMOVE: Uint = 0x0002;
+    const SWP_NOACTIVATE: Uint = 0x0010;
+    const HWND_TOPMOST: Hwnd = (-1isize) as Hwnd;
+    static USER_MINIMIZED: AtomicBool = AtomicBool::new(false);
+    static SAW_TOPMOST: AtomicBool = AtomicBool::new(false);
+
+    let on_top = MINI_GUARD_TOP.load(Ordering::Relaxed);
+    if !on_top {
+        SAW_TOPMOST.store(false, Ordering::Relaxed);
+    }
+    if msg == WM_SYSCOMMAND && (w_param & 0xFFF0) == SC_MINIMIZE {
+        USER_MINIMIZED.store(true, Ordering::Relaxed);
+    } else if msg == WM_SIZE && w_param == SIZE_MINIMIZED {
+        if !USER_MINIMIZED.swap(false, Ordering::Relaxed) && on_top {
+            unsafe {
+                let _ = PostMessageW(hwnd, WM_RESTORE_MINI, 0, 0);
+            }
+        }
+    } else if msg == WM_SIZE {
+        USER_MINIMIZED.store(false, Ordering::Relaxed);
+    } else if msg == WM_WINDOWPOSCHANGED && on_top {
+        let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+        if (ex & WS_EX_TOPMOST) != 0 {
+            SAW_TOPMOST.store(true, Ordering::Relaxed);
+        } else if SAW_TOPMOST.load(Ordering::Relaxed) {
+            unsafe {
+                let _ = PostMessageW(hwnd, WM_RESTORE_MINI, 0, 0);
+            }
+        }
+    } else if msg == WM_RESTORE_MINI {
+        if on_top {
+            unsafe {
+                if IsIconic(hwnd) != 0 {
+                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                }
+                let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                if (ex & WS_EX_TOPMOST) == 0 {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+            }
+        }
+        return 0;
+    }
+    if let Some((_, def_subclass)) = comctl_fns() {
+        unsafe { def_subclass(hwnd, msg, w_param, l_param) }
+    } else {
+        unsafe { DefWindowProcW(hwnd, msg, w_param, l_param) }
+    }
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn LoadLibraryW(lp_lib_file_name: *const u16) -> Handle;
+    fn GetProcAddress(h_module: Handle, lp_proc_name: *const u8) -> *mut c_void;
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn GetWindowLongPtrW(h_wnd: Hwnd, n_index: i32) -> isize;
+    fn IsIconic(h_wnd: Hwnd) -> Bool;
+    fn ShowWindow(h_wnd: Hwnd, n_cmd_show: i32) -> Bool;
+    fn SetWindowPos(
+        h_wnd: Hwnd,
+        h_wnd_insert_after: Hwnd,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        u_flags: Uint,
+    ) -> Bool;
+}
+
+#[link(name = "gdi32")]
+unsafe extern "system" {
+    fn CreateRoundRectRgn(
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        width: i32,
+        height: i32,
+    ) -> Handle;
+    fn DeleteObject(object: isize) -> Bool;
+}
+
+#[repr(C)]
 struct Msg {
     hwnd: Hwnd,
     message: Uint,
@@ -168,6 +524,10 @@ unsafe extern "system" {
 
 #[link(name = "user32")]
 unsafe extern "system" {
+    fn MonitorFromRect(rect: *const WinRect, flags: Dword) -> Handle;
+    fn GetMonitorInfoW(monitor: Handle, info: *mut MonitorInfo) -> Bool;
+    fn SetWindowRgn(hwnd: Hwnd, region: Handle, redraw: Bool) -> i32;
+    fn GetWindowRgnBox(hwnd: Hwnd, rect: *mut WinRect) -> i32;
     fn RegisterClassW(lp_wnd_class: *const WndClassW) -> u16;
     fn UnregisterClassW(lp_class_name: *const u16, h_instance: Handle) -> Bool;
     fn CreateWindowExW(

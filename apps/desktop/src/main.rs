@@ -9,6 +9,12 @@ mod device;
 #[cfg(windows)]
 mod download_manager;
 #[cfg(windows)]
+mod lan_share;
+#[cfg(windows)]
+mod localsend;
+#[cfg(windows)]
+mod localsend_prefs;
+#[cfg(windows)]
 mod net;
 #[cfg(windows)]
 mod roots;

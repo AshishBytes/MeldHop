@@ -25,19 +25,28 @@ use crate::{
     },
 };
 
+mod chrome;
 pub mod components;
 pub mod composer;
 pub mod conversations;
 pub mod devices;
 pub mod downloads;
 pub mod files;
+mod icons;
+mod localsend_ui;
+mod mini;
+pub mod navigation;
+use navigation::SettingsPage;
 pub mod permissions;
 pub mod remote;
+mod search;
 pub mod settings;
 pub mod state;
 pub mod sync;
 pub mod theme;
+pub mod theme_file;
 pub mod transfers;
+pub mod visual;
 pub mod workspace;
 
 #[allow(unused_imports)]
@@ -223,6 +232,11 @@ mod layout_tests {
             assert_eq!(harness.state().tab, expected, "after clicking {button}");
             assert_eq!(harness.state().compose_text, "Keep this unsent");
             assert!(!harness.state().is_peer_online());
+            if expected == NavTab::Settings {
+                harness.get_by_label("Close settings").click();
+                harness.run_steps(4);
+                assert_eq!(harness.state().tab, NavTab::Remote);
+            }
             if expected == NavTab::Remote {
                 assert!(harness.query_all_by_label("Reconnect").next().is_some());
                 harness.get_by_label("Request phone session").click();
@@ -343,6 +357,7 @@ mod layout_tests {
             likely_hotspot: false,
         })
         .collect();
+        app.settings_page = SettingsPage::Appearance;
         let custom = Accent::parse("#8054DB").unwrap();
         for accent in PRESETS.map(|(a, _)| a).into_iter().chain([custom]) {
             for mode in [ThemeMode::Dark, ThemeMode::Light] {
@@ -411,6 +426,7 @@ mod layout_tests {
         let ctx = egui::Context::default();
         configure_ui(&ctx);
         app.tab = NavTab::Settings;
+        app.settings_page = SettingsPage::Appearance;
         app.apply_theme(&ctx, ThemeMode::Light);
         let mut time = 0.;
         let mut click = |app: &mut MeldHopApp, label: &str| {

@@ -6,7 +6,7 @@ impl MeldHopApp {
         let online = self.is_peer_online();
         let peer_name = self.peer_label().to_string();
 
-        components::header_bar_frame(&p).show(ui, |ui| {
+        components::header_bar_frame().show(ui, |ui| {
             ui.set_min_height(SECTION);
             ui.horizontal(|ui| {
                 ui.label(
@@ -66,7 +66,6 @@ impl MeldHopApp {
         });
 
         egui::Frame::new()
-            .fill(p.surface)
             .inner_margin(Margin::same(XL as i8))
             .show(ui, |ui| {
                 if !self.error_banner.is_empty() {
@@ -198,17 +197,13 @@ impl MeldHopApp {
                                             egui::StrokeKind::Inside,
                                         );
                                         let pad_title = if sid_opt.is_some() {
-                                            "Drag vertically to scroll phone · Click Refresh for window frame"
+                                            "Drag to scroll. Refresh to see the latest screen."
                                         } else {
-                                            "Start a phone session to view window preview and scroll"
+                                            "Start a phone session to preview and scroll."
                                         };
-                                        ui.painter().text(
-                                            pad_rect.center(),
-                                            egui::Align2::CENTER_CENTER,
-                                            pad_title,
-                                            Type::BodySm.font(),
-                                            p.on_surface_variant,
-                                        );
+                                        let hint = ui.painter().layout(pad_title.into(), Type::BodySm.font(),
+                                            p.on_surface_variant, (pad_rect.width() - XL).max(0.));
+                                        ui.painter().galley(pad_rect.center() - hint.size() * 0.5, hint, p.on_surface_variant);
                                         if let Some(sid) = sid_opt.as_deref()
                                             && pad_resp.drag_stopped()
                                         {

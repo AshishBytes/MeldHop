@@ -5,7 +5,7 @@ impl MeldHopApp {
         let p = self.palette;
         let online = self.is_peer_online();
 
-        components::header_bar_frame(&p).show(ui, |ui| {
+        components::header_bar_frame().show(ui, |ui| {
             ui.set_min_height(SECTION);
             ui.horizontal(|ui| {
                 ui.label(
@@ -16,6 +16,9 @@ impl MeldHopApp {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if components::secondary_button(ui, &p, "Remote control").clicked() {
                         self.tab = NavTab::Remote;
+                    }
+                    if self.peer.is_none() {
+                        return;
                     }
                     let label = if self.adding_device {
                         "Back to devices"
@@ -35,7 +38,6 @@ impl MeldHopApp {
         });
 
         egui::Frame::new()
-            .fill(p.surface)
             .inner_margin(Margin::same(XL as i8))
             .show(ui, |ui| {
                 if !self.error_banner.is_empty() {
@@ -50,7 +52,11 @@ impl MeldHopApp {
                         let badge = self.status_badge();
 
                         if self.adding_device || self.peer.is_none() {
-                            components::stream(ui, |ui| self.render_pairing_panel(ui, ctx));
+                            components::stream(ui, |ui| {
+                                self.render_pairing_panel(ui, ctx);
+                                ui.add_space(MD);
+                                self.render_nearby_devices_card(ui, ctx);
+                            });
                             return;
                         }
 
@@ -167,6 +173,8 @@ impl MeldHopApp {
                                 self.render_phone_integration_card(ui, ctx, &peer, online);
                                 ui.add_space(MD);
                                 self.render_permissions_card(ui,&peer);
+                                ui.add_space(MD);
+                                self.render_nearby_devices_card(ui, ctx);
                                 return;
                             }
                             ui.columns(2, |cols| {
@@ -179,6 +187,8 @@ impl MeldHopApp {
                                     self.render_permissions_card(ui, &peer);
                                 });
                             });
+                            ui.add_space(MD);
+                            self.render_nearby_devices_card(ui, ctx);
                         }
                     });
             });
@@ -385,7 +395,7 @@ impl MeldHopApp {
                         ui.add(
                             egui::Label::new(
                                 RichText::new(
-                                    "Local QUIC / mTLS endpoints, RTT, and manual IPv4 fallback.",
+                                    "View network details or enter an IP address manually.",
                                 )
                                 .role(Type::BodySm)
                                 .color(p.on_surface_variant),

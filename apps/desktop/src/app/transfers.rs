@@ -697,33 +697,63 @@ impl MeldHopApp {
             .is_some_and(|(t, at)| t == target && at.elapsed() < Duration::from_secs(2))
     }
 
+    // Receivers live on the active profile, so switching peers or closing a
+    // preview automatically discards the result of an outstanding decode.
+    fn decode_image(
+        &self,
+        ctx: &egui::Context,
+        path: &Path,
+        size: (u32, u32),
+    ) -> oneshot::Receiver<Option<egui::ColorImage>> {
+        let path = path.to_owned();
+        let ctx = ctx.clone();
+        let (tx, rx) = oneshot::channel();
+        self.runtime.spawn_blocking(move || {
+            if tx.is_closed() {
+                return;
+            }
+            let image = image::open(path).ok().map(|img| {
+                let rgba = img.thumbnail(size.0, size.1).to_rgba8();
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [rgba.width() as usize, rgba.height() as usize],
+                    rgba.as_raw(),
+                )
+            });
+            if tx.send(image).is_ok() {
+                ctx.request_repaint();
+            }
+        });
+        rx
+    }
+
+    pub(super) fn poll_thumbnails(&mut self, ctx: &egui::Context) {
+        self.loading_thumbnails
+            .retain(|id, rx| match rx.try_recv() {
+                Err(oneshot::error::TryRecvError::Empty) => true,
+                result => {
+                    let texture = result.ok().flatten().map(|image| {
+                        ctx.load_texture(format!("thumb-{id}"), image, egui::TextureOptions::LINEAR)
+                    });
+                    self.thumbnails.insert(*id, texture);
+                    false
+                }
+            });
+    }
+
     pub(super) fn thumbnail_for(
         &mut self,
         ctx: &egui::Context,
         id: i64,
         path: &Path,
-        cat: ItemCategory,
     ) -> Option<egui::TextureHandle> {
-        if !matches!(cat, ItemCategory::Screenshot | ItemCategory::Photo) && !path.exists() {
-            return None;
-        }
-        if !matches!(cat, ItemCategory::Screenshot | ItemCategory::Photo) {
-            return None;
-        }
         if let Some(cached) = self.thumbnails.get(&id) {
             return cached.clone();
         }
-        let loaded = image::open(path).ok().map(|img| {
-            let resized = img.thumbnail(360, 220).to_rgba8();
-            let size = [resized.width() as usize, resized.height() as usize];
-            ctx.load_texture(
-                format!("thumb-{id}"),
-                egui::ColorImage::from_rgba_unmultiplied(size, resized.as_raw()),
-                egui::TextureOptions::LINEAR,
-            )
-        });
-        self.thumbnails.insert(id, loaded.clone());
-        loaded
+        if self.loading_thumbnails.len() < 2 && !self.loading_thumbnails.contains_key(&id) {
+            let rx = self.decode_image(ctx, path, (360, 220));
+            self.loading_thumbnails.insert(id, rx);
+        }
+        None
     }
 
     pub(super) fn open_preview_modal(
@@ -732,21 +762,13 @@ impl MeldHopApp {
         item: &InboxItem,
         path: &Path,
     ) {
-        let texture = image::open(path).ok().map(|img| {
-            let resized = img.thumbnail(1100, 760).to_rgba8();
-            let size = [resized.width() as usize, resized.height() as usize];
-            ctx.load_texture(
-                format!("preview-{}", item.id),
-                egui::ColorImage::from_rgba_unmultiplied(size, resized.as_raw()),
-                egui::TextureOptions::LINEAR,
-            )
-        });
         self.preview_modal = Some(PreviewModal {
             title: item.title.clone(),
             path: path.to_path_buf(),
             size_bytes: item.size_bytes,
             arrived: item.arrived.clone(),
-            texture,
+            texture: self.thumbnails.get(&item.id).cloned().flatten(),
+            loading: Some(self.decode_image(ctx, path, (1100, 760))),
         });
     }
 
@@ -886,9 +908,20 @@ impl MeldHopApp {
     }
 
     pub(super) fn render_preview_modal(&mut self, ctx: &egui::Context) {
-        let Some(modal) = &self.preview_modal else {
+        let Some(modal) = &mut self.preview_modal else {
             return;
         };
+        if let Some(rx) = &mut modal.loading {
+            match rx.try_recv() {
+                Err(oneshot::error::TryRecvError::Empty) => {}
+                result => {
+                    modal.loading = None;
+                    modal.texture = result.ok().flatten().map(|image| {
+                        ctx.load_texture("preview", image, egui::TextureOptions::LINEAR)
+                    });
+                }
+            }
+        }
         let p = self.palette;
         let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let screen = ctx.viewport_rect();
@@ -966,9 +999,13 @@ impl MeldHopApp {
                     });
                 } else {
                     ui.label(
-                        RichText::new("Preview unavailable for this file.")
-                            .role(Type::BodyMd)
-                            .color(p.on_surface_variant),
+                        RichText::new(if modal.loading.is_some() {
+                            "Loading preview…"
+                        } else {
+                            "Preview unavailable for this file."
+                        })
+                        .role(Type::BodyMd)
+                        .color(p.on_surface_variant),
                     );
                 }
 
@@ -1044,6 +1081,35 @@ mod outbox_tests {
         assert_eq!(item.receipt, "queued");
         std::fs::write(&source, b"replaced")?;
         assert_eq!(std::fs::read(item.file.as_ref().unwrap())?, b"selected");
+        Ok(())
+    }
+
+    #[test]
+    fn image_work_is_bounded_and_invalid_files_finish_without_a_texture() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("photo.png");
+        image::RgbaImage::new(720, 440).save(&path)?;
+        let runtime = Arc::new(Runtime::new()?);
+        let mut app =
+            MeldHopApp::from_profile(runtime, temp.path().to_owned(), None, vec![], None)?;
+        let ctx = egui::Context::default();
+        assert!(app.thumbnail_for(&ctx, 1, &path).is_none());
+        assert!(
+            app.thumbnail_for(&ctx, 2, &temp.path().join("missing.png"))
+                .is_none()
+        );
+        assert!(app.thumbnail_for(&ctx, 3, &path).is_none());
+        assert_eq!(app.loading_thumbnails.len(), 2);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !app.loading_thumbnails.is_empty() && Instant::now() < deadline {
+            app.poll_thumbnails(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.loading_thumbnails.is_empty());
+        assert_eq!(app.thumbnails[&1].as_ref().unwrap().size(), [360, 220]);
+        assert!(app.thumbnails[&2].is_none());
+        assert!(app.thumbnail_for(&ctx, 1, &path).is_some());
+        assert!(app.loading_thumbnails.is_empty());
         Ok(())
     }
 }
