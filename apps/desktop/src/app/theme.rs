@@ -736,6 +736,7 @@ pub const SIDEBAR: f32 = 236.;
 pub const RAIL: f32 = 76.;
 pub const COLLAPSE_AT: f32 = 900.;
 pub const STREAM: f32 = 760.;
+pub const STREAM_MAX: f32 = 896.;
 pub const R_SM: u8 = 6;
 pub const R_CHIP: u8 = 8;
 pub const R_CARD: u8 = 12;
@@ -1018,8 +1019,9 @@ impl Palette {
 }
 
 pub const TOOLBAR: f32 = 360.;
-pub const BUBBLE_MIN: f32 = 176.;
-pub const BUBBLE_WIDTH: f32 = 560.;
+pub const BUBBLE_MIN: f32 = 140.;
+pub const BUBBLE_PROSE_MAX: f32 = 560.;
+pub const BUBBLE_WIDE_MAX: f32 = 896.;
 pub const QR_SIDE: f32 = 320.;
 pub const QR_MAX: f32 = 420.;
 

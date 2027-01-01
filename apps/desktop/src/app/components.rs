@@ -395,9 +395,10 @@ pub fn format_time_short(arrived: &str) -> String {
     arrived.to_string()
 }
 
-/// Center the stream without squeezing it when the sidebar is collapsed.
+/// Flex the chat stream smoothly with wide windows while preserving comfortable margins.
 pub fn stream(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
-    let width = ui.available_width().min(STREAM);
+    let avail = ui.available_width();
+    let width = (avail - XL * 2.).clamp(STREAM.min(avail), STREAM_MAX).min(avail);
     ui.vertical_centered(|ui| {
         ui.allocate_ui_with_layout(
             egui::vec2(width, ui.available_height()),
