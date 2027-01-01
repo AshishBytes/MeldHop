@@ -3,13 +3,39 @@ use super::*;
 impl MeldHopApp {
     pub(super) fn render_workspace_composer(&mut self, ctx: &egui::Context) {
         let p = self.palette;
+        let look = active_look();
+        let bar_fill = visual::frosted_fill(
+            if p.is_dark {
+                p.surface_container_low
+            } else {
+                p.surface_container_lowest
+            },
+            look.bar_alpha(p.is_dark),
+            p.is_dark,
+        );
+        let bar_border = if high_contrast_enabled() {
+            Stroke::new(1.5_f32, p.outline)
+        } else {
+            Stroke::new(
+                1.0_f32,
+                if p.is_dark {
+                    Color32::from_white_alpha((look.border_alpha * 220.0).clamp(0.0, 255.0) as u8)
+                } else {
+                    Color32::from_black_alpha((look.border_alpha * 130.0).clamp(0.0, 255.0) as u8)
+                },
+            )
+        };
 
         let bar = egui::TopBottomPanel::bottom("workspace_composer")
             .show_separator_line(false)
             .frame(
                 egui::Frame::new()
-                    .fill(p.surface_container_lowest)
-                    .inner_margin(Margin::symmetric(LG as i8, LG as i8)),
+                    .outer_margin(Margin::from(egui::vec2(MD, SM)))
+                    .inner_margin(Margin::symmetric(LG as i8, MD as i8))
+                    .corner_radius(CornerRadius::same(look.panel_radius))
+                    .stroke(bar_border)
+                    .shadow(visual::soft_shadow(&p, look.shadow_strength * 0.85))
+                    .fill(bar_fill),
             )
             .show(ctx, |ui| {
                 let width = if ui.available_width() >= 855. {
@@ -84,13 +110,13 @@ impl MeldHopApp {
             });
         let rect = bar.response.rect;
         let painter = ctx.layer_painter(bar.response.layer_id);
-        painter.hline(
-            rect.x_range(),
-            rect.top(),
-            Stroke::new(1_f32, p.outline.gamma_multiply(0.20)),
-        );
         if let Some(active) = &self.active_transfer {
-            active.paint_progress(&painter, rect.with_max_y(rect.top() + 3.), &p);
+            active.paint_progress(
+                &painter,
+                rect.shrink2(egui::vec2(MD, 0.))
+                    .with_max_y(rect.top() + 3.),
+                &p,
+            );
         }
     }
 

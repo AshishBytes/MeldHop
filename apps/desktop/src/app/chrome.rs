@@ -86,6 +86,7 @@ pub(super) fn drag_region(ui: &mut egui::Ui, rect: Rect, maximized: bool) {
 }
 
 fn controls(ui: &mut egui::Ui, p: Palette, bounds: Rect, maximized: bool, with_mini: bool) -> bool {
+    let look = active_look();
     let tray = Rect::from_min_size(
         bounds.right_top() - vec2(if with_mini { CLUSTER } else { BUTTON * 3. }, 0.),
         vec2(if with_mini { CLUSTER } else { BUTTON * 3. }, HEIGHT),
@@ -96,11 +97,15 @@ fn controls(ui: &mut egui::Ui, p: Palette, bounds: Rect, maximized: bool, with_m
             sw: 12,
             ..Default::default()
         },
-        if p.is_dark {
-            Color32::from_black_alpha(105)
-        } else {
-            Color32::from_white_alpha(166)
-        },
+        visual::frosted_fill(
+            if p.is_dark {
+                Color32::from_rgb(14, 12, 18)
+            } else {
+                Color32::WHITE
+            },
+            look.sidebar_alpha(p.is_dark).clamp(0.45, 0.82),
+            p.is_dark,
+        ),
     );
     if with_mini {
         ui.painter().vline(
@@ -407,11 +412,16 @@ pub(super) fn title_bar(
                     });
                     let hover = transition(ctx, resp.id.with("search"), resp.hovered());
                     let painter = ui.painter();
-                    let fill = if p.is_dark {
-                        Color32::from_white_alpha(24)
-                    } else {
-                        Color32::from_white_alpha(190)
-                    };
+                    let look = active_look();
+                    let fill = visual::frosted_fill(
+                        if p.is_dark {
+                            Color32::from_rgb(36, 33, 44)
+                        } else {
+                            Color32::WHITE
+                        },
+                        (look.bar_alpha(p.is_dark) * 0.85).clamp(0.45, 0.88),
+                        p.is_dark,
+                    );
                     painter.rect_filled(rect, R_FULL, fill);
                     painter.rect_stroke(
                         rect,
@@ -420,8 +430,13 @@ pub(super) fn title_bar(
                             if resp.has_focus() { 2_f32 } else { 1_f32 },
                             if resp.has_focus() || high_contrast_enabled() {
                                 p.primary
+                            } else if p.is_dark {
+                                Color32::from_white_alpha(
+                                    ((look.border_alpha + hover * 0.14) * 255.0).clamp(0.0, 255.0)
+                                        as u8,
+                                )
                             } else {
-                                p.outline.gamma_multiply(hover * 0.46)
+                                p.outline.gamma_multiply(0.18 + hover * 0.34)
                             },
                         ),
                         egui::StrokeKind::Inside,

@@ -331,6 +331,8 @@ impl MeldHopApp {
                     {
                         self.appearance.mode = ThemeMode::System;
                         self.appearance.accent = Accent::Cobalt;
+                        self.appearance.style = VisualStyle::Atmosphere;
+                        self.appearance.use_file_theme = false;
                         self.show_custom = false;
                     }
                     for (i, t) in before.saved.iter().enumerate() {
@@ -339,13 +341,17 @@ impl MeldHopApp {
                                 ui,
                                 &p,
                                 t.mode == self.appearance.mode
-                                    && t.accent == self.appearance.accent,
+                                    && t.accent == self.appearance.accent
+                                    && t.style == self.appearance.style
+                                    && !self.appearance.use_file_theme,
                                 &t.name,
                             )
                             .clicked()
                             {
                                 self.appearance.mode = t.mode;
                                 self.appearance.accent = t.accent;
+                                self.appearance.style = t.style;
+                                self.appearance.use_file_theme = false;
                                 self.show_custom = false;
                             }
                             if components::secondary_button(ui, &p, "Rename").clicked() {
@@ -403,6 +409,86 @@ impl MeldHopApp {
                         .role(Type::BodySm),
                 );
             }
+        });
+        ui.add_space(LG);
+        let style_heading = ui.label(RichText::new("Visual style").role(Type::TitleMd));
+        search::mark(ui, "Visual style", &style_heading);
+        ui.label(
+            RichText::new("Applies ambient lighting, frosted translucency, corners, and shadows across the app.")
+                .role(Type::BodySm)
+                .color(p.on_surface_variant),
+        );
+        ui.add_space(XS);
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(LG, MD);
+            let columns = if ui.available_width() >= 600. { 3 } else { 2 };
+            for row in VisualStyle::ALL.chunks(columns) {
+                ui.columns(columns, |cols| {
+                    for (col, &style) in cols.iter_mut().zip(row) {
+                        let selected = self.appearance.style == style && !self.appearance.use_file_theme;
+                        if visual_style_preview(col, &self.palette, self.appearance.accent, style, selected).clicked() {
+                            self.appearance.style = style;
+                            self.appearance.use_file_theme = false;
+                            self.theme_error.clear();
+                            self.apply_theme(ctx, self.appearance.mode);
+                        }
+                    }
+                });
+            }
+        });
+        ui.add_space(LG);
+        let file_heading = ui.label(RichText::new("Theme file (theme.conf)").role(Type::TitleMd));
+        search::mark(ui, "Theme file", &file_heading);
+        components::surface_card(&p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let mut use_file = self.appearance.use_file_theme;
+            if components::toggle_switch(
+                ui,
+                &p,
+                &mut use_file,
+                "Use theme.conf (live reload)",
+                Some("Automatically reloads colors, glass alpha, radius, and background mode when saved."),
+            ) {
+                self.appearance.use_file_theme = use_file;
+                if use_file {
+                    let path = self.theme_file_path();
+                    if let Err(e) = theme_file::ensure_theme_template(&path, p.primary_container) {
+                        self.theme_error = format!("Could not create theme.conf: {e}");
+                    }
+                }
+                self.apply_theme(ctx, self.appearance.mode);
+            }
+            setting_divider(ui);
+            ui.horizontal_wrapped(|ui| {
+                if components::secondary_button(ui, &p, "Open theme.conf").clicked() {
+                    let path = self.theme_file_path();
+                    if let Err(e) = theme_file::ensure_theme_template(&path, p.primary_container) {
+                        self.theme_error = format!("Could not create theme.conf: {e}");
+                    } else if let Err(e) = theme_file::open_in_editor(&path) {
+                        self.theme_error = format!("Could not open editor: {e}");
+                    }
+                }
+                if components::secondary_button(ui, &p, "Import theme file…").clicked()
+                    && let Some(src) = rfd::FileDialog::new()
+                        .add_filter("Theme files", &["conf", "json"])
+                        .pick_file()
+                {
+                    let dest = self.theme_file_path();
+                    match theme_file::import_theme_file(&src, &dest) {
+                        Ok(_) => {
+                            self.appearance.use_file_theme = true;
+                            self.theme_error.clear();
+                            self.apply_theme(ctx, self.appearance.mode);
+                        }
+                        Err(e) => self.theme_error = format!("Could not import theme: {e}"),
+                    }
+                }
+            });
+            ui.label(
+                RichText::new(self.theme_file_path().display().to_string())
+                    .role(Type::MonoSm)
+                    .color(p.on_surface_variant),
+            );
         });
         ui.add_space(LG);
         let heading = ui.label(RichText::new("Accent color").role(Type::TitleMd));
@@ -905,8 +991,9 @@ impl MeldHopApp {
             (size.x * 0.21).clamp(192. + (text_scale_factor() - 1.).max(0.) * 95., 240.);
         let id = navigation::settings_id();
         let mut close = false;
+        let look = active_look();
         let modal = egui::Modal::new(id)
-            .backdrop_color(Color32::from_black_alpha(144))
+            .backdrop_color(Color32::from_black_alpha(if p.is_dark { 156 } else { 104 }))
             .area(
                 egui::Modal::default_area(id)
                     .fade_in(!self.accessibility.reduce_motion)
@@ -915,9 +1002,27 @@ impl MeldHopApp {
             .frame(
                 egui::Frame::popup(&ctx.style())
                     .inner_margin(0)
-                    .corner_radius(R_LG)
-                    .stroke(Stroke::new(1_f32, p.outline.gamma_multiply(0.35)))
-                    .fill(p.surface),
+                    .corner_radius(look.panel_radius)
+                    .shadow(visual::soft_shadow(&p, look.shadow_strength * 1.15))
+                    .stroke(if high_contrast_enabled() {
+                        Stroke::new(1.5_f32, p.outline)
+                    } else {
+                        Stroke::new(
+                            1_f32,
+                            if p.is_dark {
+                                Color32::from_white_alpha(
+                                    (look.border_alpha * 180.0).clamp(0.0, 255.0) as u8,
+                                )
+                            } else {
+                                p.outline.gamma_multiply(0.28)
+                            },
+                        )
+                    })
+                    .fill(visual::frosted_fill(
+                        look.canvas(&p),
+                        look.menu_alpha(p.is_dark).max(0.92),
+                        p.is_dark,
+                    )),
             )
             .show(ctx, |ui| {
                 let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
@@ -927,11 +1032,15 @@ impl MeldHopApp {
                 ui.painter().rect_filled(
                     rail,
                     CornerRadius {
-                        nw: R_LG,
-                        sw: R_LG,
+                        nw: look.panel_radius,
+                        sw: look.panel_radius,
                         ..Default::default()
                     },
-                    p.surface_container_low,
+                    visual::frosted_fill(
+                        p.surface_container_low,
+                        look.sidebar_alpha(p.is_dark).max(0.68),
+                        p.is_dark,
+                    ),
                 );
                 ui.painter().vline(rail.right(), rail.y_range(), rule);
                 let pane = |id, rect| {
@@ -1409,7 +1518,23 @@ impl MeldHopApp {
                 &p,
                 &mut self.accessibility.tint_background,
                 "Tint background",
-                Some("Blend the theme color into the top of the window."),
+                Some("Blend ambient colors across the window backdrop."),
+            );
+            setting_divider(ui);
+            components::toggle_switch(
+                ui,
+                &p,
+                &mut self.accessibility.animated_backgrounds,
+                "Animated backdrop",
+                Some("Slowly drift the ambient wash when the active style supports it."),
+            );
+            setting_divider(ui);
+            components::toggle_switch(
+                ui,
+                &p,
+                &mut self.accessibility.glass_effects,
+                "Frosted glass surfaces",
+                Some("Use translucent glass tinting on the sidebar, cards, menus, and bottom bar."),
             );
         });
         ui.add_space(LG);
@@ -1460,6 +1585,14 @@ impl MeldHopApp {
                 &mut self.accessibility.mini_swipe,
                 "Swipe to a corner",
                 Some("Swipe with two fingers over the mini window. Ctrl+arrow keys also move it."),
+            );
+            setting_divider(ui);
+            components::toggle_switch(
+                ui,
+                &p,
+                &mut self.accessibility.mini_pill_snap,
+                "Snap pill to edges",
+                Some("Gently magnetize a dragged pill to the nearest corner or edge center."),
             );
         });
         if before != self.accessibility {
@@ -1666,6 +1799,136 @@ fn setting_divider(ui: &mut egui::Ui) {
     let color = ui.visuals().text_color().gamma_multiply(0.12);
     ui.painter()
         .hline(line.x_range(), line.center().y, Stroke::new(1_f32, color));
+}
+
+fn visual_style_preview(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    accent: Accent,
+    style: VisualStyle,
+    selected: bool,
+) -> egui::Response {
+    use egui::{Rect, pos2, vec2};
+    let preview_palette = accent.palette(p.is_dark);
+    let look = style.look();
+    let width = ui.available_width();
+    let height = (width * 0.54).clamp(96., 148.);
+    let (tile, response) = ui.allocate_exact_size(vec2(width, height + 40.), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, style.name())
+    });
+    let hover = transition(ui.ctx(), response.id.with("style_preview"), response.hovered());
+    let rect = tile
+        .with_max_y(tile.top() + height)
+        .translate(vec2(0., -2. * hover));
+    let painter = ui.painter();
+    visual::paint_backdrop(
+        painter,
+        rect,
+        &preview_palette,
+        &look,
+        visual::BackdropState {
+            time_secs: 0.4,
+            animate: false,
+        },
+    );
+    let point = |x, y| pos2(rect.left() + width * x, rect.top() + height * y);
+    let panel = |x, y, w, h, r, c| {
+        painter.rect_filled(
+            Rect::from_min_size(point(x, y), vec2(w * width, h * height)),
+            r,
+            c,
+        );
+    };
+    let r_card = (look.card_radius as f32 * 0.45).clamp(3., 9.) as u8;
+    // Translucent glass sidebar strip.
+    panel(
+        0.04,
+        0.08,
+        0.22,
+        0.84,
+        r_card,
+        visual::frosted_fill(
+            preview_palette.surface_container_lowest,
+            look.sidebar_alpha(p.is_dark),
+            p.is_dark,
+        ),
+    );
+    panel(0.075, 0.20, 0.15, 0.09, 3, preview_palette.primary_container);
+    for y in [0.36, 0.47, 0.58] {
+        panel(
+            0.085,
+            y,
+            0.12,
+            0.032,
+            2,
+            preview_palette.on_surface_variant.gamma_multiply(0.5),
+        );
+    }
+    // Floating content cards.
+    let card_fill = visual::frosted_fill(
+        preview_palette.surface_container_low,
+        look.card_alpha(p.is_dark),
+        p.is_dark,
+    );
+    panel(0.32, 0.14, 0.36, 0.22, r_card, card_fill);
+    panel(0.52, 0.41, 0.40, 0.18, r_card, preview_palette.primary_container);
+    // Floating rounded bottom bar pill.
+    panel(
+        0.32,
+        0.72,
+        0.60,
+        0.16,
+        r_card.max(5),
+        visual::frosted_fill(
+            preview_palette.surface_container,
+            look.bar_alpha(p.is_dark),
+            p.is_dark,
+        ),
+    );
+    painter.circle_filled(point(0.86, 0.80), height * 0.045, preview_palette.primary_container);
+    visual::paint_specular_border(painter, rect, look.card_radius as f32 * 0.8, p, look.border_alpha * 1.4);
+
+    if selected || response.has_focus() || hover > 0. || high_contrast_enabled() {
+        let color = if response.has_focus() {
+            p.on_surface
+        } else if selected {
+            preview_palette.primary
+        } else {
+            p.outline
+        };
+        painter.rect_stroke(
+            rect.expand(3.),
+            R_CARD + 2,
+            Stroke::new(
+                if selected || response.has_focus() {
+                    2_f32
+                } else {
+                    1_f32
+                },
+                color,
+            ),
+            egui::StrokeKind::Outside,
+        );
+    }
+    let text_area = ui.painter().with_clip_rect(tile);
+    text_area.text(
+        pos2(tile.left(), tile.bottom() - 28.),
+        egui::Align2::LEFT_CENTER,
+        style.name(),
+        Type::TitleSm.font(),
+        p.on_surface,
+    );
+    text_area.text(
+        pos2(tile.left(), tile.bottom() - 10.),
+        egui::Align2::LEFT_CENTER,
+        style.blurb(),
+        Type::BodySm.font(),
+        p.on_surface_variant,
+    );
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(style.blurb())
 }
 
 fn theme_preview(

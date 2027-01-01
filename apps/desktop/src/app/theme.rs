@@ -8,6 +8,279 @@ use crate::storage;
 
 static TEXT_SCALE_PCT: AtomicU32 = AtomicU32::new(100);
 static HIGH_CONTRAST: AtomicBool = AtomicBool::new(false);
+static GLASS_EFFECTS: AtomicBool = AtomicBool::new(true);
+static ACTIVE_LOOK: std::sync::RwLock<Option<ThemeLook>> = std::sync::RwLock::new(None);
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BgMode {
+    #[default]
+    Ambient,
+    Static,
+    Solid,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VisualStyle {
+    /// Obsidian translucent aesthetic with softly drifting ambient wash and pill chrome.
+    #[default]
+    Atmosphere,
+    /// Calm stationary accent gradient with crisp rounded surfaces.
+    Classic,
+    /// Higher translucency frosted cards and stronger ambient bloom.
+    Glass,
+    /// Deep OLED-black canvas with restrained subtle glow.
+    Midnight,
+    /// Warm charcoal and sunset amber/plum atmospheric wash.
+    Dusk,
+    /// Flat distraction-free canvas with no ambient wash.
+    Minimal,
+}
+
+impl VisualStyle {
+    pub const ALL: [Self; 6] = [
+        Self::Atmosphere,
+        Self::Classic,
+        Self::Glass,
+        Self::Midnight,
+        Self::Dusk,
+        Self::Minimal,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Atmosphere => "Atmosphere",
+            Self::Classic => "Classic",
+            Self::Glass => "Frosted Glass",
+            Self::Midnight => "Midnight",
+            Self::Dusk => "Warm Dusk",
+            Self::Minimal => "Minimal",
+        }
+    }
+
+    pub fn blurb(self) -> &'static str {
+        match self {
+            Self::Atmosphere => "Drifting ambient wash, glass sidebar, floating bars.",
+            Self::Classic => "Calm static glow over a dark neutral canvas.",
+            Self::Glass => "High translucency, luminous rim borders, deep bloom.",
+            Self::Midnight => "Deep OLED canvas with restrained low-glare wash.",
+            Self::Dusk => "Warm amber and plum glow with softer corners.",
+            Self::Minimal => "Flat solid surface with zero background wash.",
+        }
+    }
+
+    pub fn look(self) -> ThemeLook {
+        match self {
+            Self::Atmosphere => ThemeLook::atmosphere(),
+            Self::Classic => ThemeLook {
+                bg_mode: BgMode::Static,
+                wash_dark: 0.56,
+                wash_light: 0.36,
+                sidebar_alpha_dark: 0.62,
+                card_alpha_dark: 0.88,
+                bar_alpha_dark: 0.72,
+                card_radius: 12,
+                panel_radius: 16,
+                border_alpha: 0.08,
+                shadow_strength: 0.85,
+                ..ThemeLook::atmosphere()
+            },
+            Self::Glass => ThemeLook {
+                bg_mode: BgMode::Ambient,
+                wash_dark: 0.82,
+                wash_light: 0.55,
+                sidebar_alpha_dark: 0.44,
+                sidebar_alpha_light: 0.56,
+                card_alpha_dark: 0.68,
+                card_alpha_light: 0.76,
+                bar_alpha_dark: 0.54,
+                bar_alpha_light: 0.66,
+                menu_alpha_dark: 0.82,
+                menu_alpha_light: 0.88,
+                card_radius: 16,
+                panel_radius: 20,
+                border_alpha: 0.14,
+                shadow_strength: 1.15,
+                motion_fade: 1.0,
+                ..ThemeLook::atmosphere()
+            },
+            Self::Midnight => ThemeLook {
+                bg_mode: BgMode::Static,
+                canvas_dark: rgb(0x050508),
+                canvas_light: rgb(0xffffff),
+                cool_dark: rgb(0x162230),
+                warm_dark: rgb(0x221728),
+                wash_dark: 0.36,
+                wash_light: 0.14,
+                sidebar_alpha_dark: 0.78,
+                card_alpha_dark: 0.92,
+                bar_alpha_dark: 0.84,
+                card_radius: 12,
+                panel_radius: 16,
+                border_alpha: 0.09,
+                shadow_strength: 0.95,
+                ..ThemeLook::atmosphere()
+            },
+            Self::Dusk => ThemeLook {
+                bg_mode: BgMode::Ambient,
+                canvas_dark: rgb(0x120d11),
+                canvas_light: rgb(0xfdf7f4),
+                cool_dark: rgb(0x3a2442),
+                warm_dark: rgb(0x6e3b2e),
+                cool_light: rgb(0xf0dce8),
+                warm_light: rgb(0xffddca),
+                wash_dark: 0.76,
+                wash_light: 0.48,
+                sidebar_alpha_dark: 0.50,
+                card_alpha_dark: 0.78,
+                bar_alpha_dark: 0.62,
+                card_radius: 16,
+                panel_radius: 20,
+                border_alpha: 0.11,
+                shadow_strength: 1.05,
+                motion_fade: 0.92,
+                ..ThemeLook::atmosphere()
+            },
+            Self::Minimal => ThemeLook {
+                bg_mode: BgMode::Solid,
+                wash_dark: 0.0,
+                wash_light: 0.0,
+                sidebar_alpha_dark: 1.0,
+                sidebar_alpha_light: 1.0,
+                card_alpha_dark: 1.0,
+                card_alpha_light: 1.0,
+                bar_alpha_dark: 1.0,
+                bar_alpha_light: 1.0,
+                menu_alpha_dark: 0.98,
+                menu_alpha_light: 0.98,
+                card_radius: 10,
+                panel_radius: 14,
+                border_alpha: 0.06,
+                shadow_strength: 0.45,
+                dither: false,
+                ..ThemeLook::atmosphere()
+            },
+        }
+    }
+}
+
+/// Complete resolved visual style tokens driving backdrop, translucency, corners, and shadows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThemeLook {
+    pub bg_mode: BgMode,
+    pub canvas_dark: Color32,
+    pub canvas_light: Color32,
+    pub cool_dark: Color32,
+    pub warm_dark: Color32,
+    pub cool_light: Color32,
+    pub warm_light: Color32,
+    pub wash_dark: f32,
+    pub wash_light: f32,
+    pub sidebar_alpha_dark: f32,
+    pub sidebar_alpha_light: f32,
+    pub card_alpha_dark: f32,
+    pub card_alpha_light: f32,
+    pub bar_alpha_dark: f32,
+    pub bar_alpha_light: f32,
+    pub menu_alpha_dark: f32,
+    pub menu_alpha_light: f32,
+    pub card_radius: u8,
+    pub panel_radius: u8,
+    pub border_alpha: f32,
+    pub shadow_strength: f32,
+    pub motion_fade: f32,
+    pub dither: bool,
+}
+
+impl ThemeLook {
+    pub const fn atmosphere() -> Self {
+        Self {
+            bg_mode: BgMode::Ambient,
+            canvas_dark: Color32::from_rgb(0x0c, 0x0a, 0x0e),
+            canvas_light: Color32::from_rgb(0xf6, 0xf4, 0xf8),
+            cool_dark: Color32::from_rgb(0x1f, 0x3b, 0x4b),
+            warm_dark: Color32::from_rgb(0x52, 0x34, 0x42),
+            cool_light: Color32::from_rgb(0xcb, 0xe2, 0xee),
+            warm_light: Color32::from_rgb(0xff, 0xdb, 0xcf),
+            wash_dark: 0.72,
+            wash_light: 0.46,
+            sidebar_alpha_dark: 0.50,
+            sidebar_alpha_light: 0.62,
+            card_alpha_dark: 0.80,
+            card_alpha_light: 0.86,
+            bar_alpha_dark: 0.62,
+            bar_alpha_light: 0.76,
+            menu_alpha_dark: 0.88,
+            menu_alpha_light: 0.94,
+            card_radius: 14,
+            panel_radius: 18,
+            border_alpha: 0.10,
+            shadow_strength: 1.0,
+            motion_fade: 1.0,
+            dither: true,
+        }
+    }
+
+    pub fn canvas(&self, p: &Palette) -> Color32 {
+        if p.is_dark {
+            self.canvas_dark
+        } else {
+            self.canvas_light
+        }
+    }
+
+    pub fn sidebar_alpha(&self, dark: bool) -> f32 {
+        if dark {
+            self.sidebar_alpha_dark
+        } else {
+            self.sidebar_alpha_light
+        }
+    }
+
+    pub fn card_alpha(&self, dark: bool) -> f32 {
+        if dark {
+            self.card_alpha_dark
+        } else {
+            self.card_alpha_light
+        }
+    }
+
+    pub fn bar_alpha(&self, dark: bool) -> f32 {
+        if dark {
+            self.bar_alpha_dark
+        } else {
+            self.bar_alpha_light
+        }
+    }
+
+    pub fn menu_alpha(&self, dark: bool) -> f32 {
+        if dark {
+            self.menu_alpha_dark
+        } else {
+            self.menu_alpha_light
+        }
+    }
+}
+
+pub fn set_active_look(look: ThemeLook) {
+    if let Ok(mut guard) = ACTIVE_LOOK.write() {
+        *guard = Some(look);
+    }
+    super::visual::set_motion_fade(look.motion_fade);
+}
+
+pub fn active_look() -> ThemeLook {
+    ACTIVE_LOOK
+        .read()
+        .ok()
+        .and_then(|g| *g)
+        .unwrap_or_else(ThemeLook::atmosphere)
+}
+
+pub fn glass_effects_enabled() -> bool {
+    GLASS_EFFECTS.load(Ordering::Relaxed)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -59,6 +332,12 @@ pub struct AccessibilityPrefs {
     pub spacious_controls: bool,
     pub always_show_actions: bool,
     pub status_labels_and_shapes: bool,
+    /// Enable animated gradient backgrounds (disable for performance).
+    pub animated_backgrounds: bool,
+    /// Enable glass/frosted effects on menus, sidebar, and floating bars.
+    pub glass_effects: bool,
+    /// Gently snap a dragged mini pill to the nearest corner or edge middle.
+    pub mini_pill_snap: bool,
 }
 
 impl Default for AccessibilityPrefs {
@@ -71,11 +350,14 @@ impl Default for AccessibilityPrefs {
             center_search: false,
             pin_mini: true,
             mini_pill: false,
-            mini_swipe: false,
+            mini_swipe: true,
             tint_background: true,
             spacious_controls: false,
             always_show_actions: false,
             status_labels_and_shapes: true,
+            animated_backgrounds: true,
+            glass_effects: true,
+            mini_pill_snap: true,
         }
     }
 }
@@ -156,12 +438,17 @@ pub struct SavedTheme {
     pub name: String,
     pub mode: ThemeMode,
     pub accent: Accent,
+    #[serde(default)]
+    pub style: VisualStyle,
 }
 
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Appearance {
     pub mode: ThemeMode,
     pub accent: Accent,
+    pub style: VisualStyle,
+    pub use_file_theme: bool,
     pub saved: Vec<SavedTheme>,
 }
 
@@ -190,6 +477,7 @@ impl Appearance {
                 name: name.to_owned(),
                 mode: self.mode,
                 accent: self.accent,
+                style: self.style,
             });
         } else {
             return Err("Delete a theme before saving another.");
@@ -216,11 +504,38 @@ impl Appearance {
             if t.accent.valid() {
                 checked.mode = t.mode;
                 checked.accent = t.accent;
+                checked.style = t.style;
                 let _ = checked.set_name(&t.name, None);
             }
         }
         prefs.saved = checked.saved;
         Ok(prefs)
+    }
+
+    pub fn resolve_look(&self, file_theme: Option<&super::theme_file::FileTheme>) -> ThemeLook {
+        let base = self.style.look();
+        if self.use_file_theme
+            && let Some(ft) = file_theme
+        {
+            ft.apply_to_look(base)
+        } else {
+            base
+        }
+    }
+
+    pub fn resolve_palette(
+        &self,
+        dark: bool,
+        file_theme: Option<&super::theme_file::FileTheme>,
+    ) -> Palette {
+        let base = self.accent.palette(dark);
+        if self.use_file_theme
+            && let Some(ft) = file_theme
+        {
+            ft.apply_to_palette(base)
+        } else {
+            base
+        }
     }
 
     pub fn save(&self, db: &rusqlite::Connection) -> anyhow::Result<()> {
@@ -438,42 +753,21 @@ pub fn transition(ctx: &egui::Context, id: egui::Id, to: bool) -> f32 {
     ctx.animate_bool_with_easing(id, to, egui::emath::easing::quadratic_out)
 }
 
-/// A single stationary wash across the title bar and content. Resizing only
-/// changes vertex positions, with no texture generation or blur passes.
-pub fn backdrop(painter: &egui::Painter, rect: Rect, p: &Palette) {
-    painter.rect_filled(rect, 0, p.surface);
-    if high_contrast_enabled() {
-        return;
-    }
-    let mut mesh = egui::Mesh::default();
-    let depth = rect.height().min(950.);
-    // Overlapping cool and warm tints keep the top edge continuous across
-    // panels and let the lower edge fade into the neutral surface.
-    let (cool, warm, strength) = if p.is_dark {
-        (rgb(0x273f49), rgb(0x53413f), 0.78)
-    } else {
-        (rgb(0xcde4eb), rgb(0xffddd0), 0.52)
-    };
-    let cool = cool.lerp_to_gamma(p.primary_container, if p.is_dark { 0.18 } else { 0.08 });
-    let warm = warm.lerp_to_gamma(p.secondary_container, 0.3);
-    for y in 0..=8 {
-        for x in 0..=12 {
-            let u = x as f32 / 12.;
-            let v = y as f32 / 8.;
-            let falloff = (1. - v).powf(1.25);
-            let blend = (1. - (u - 0.31 + 0.42 * v).powi(2) * 8. - (v - 0.32).powi(2) * 2.).max(0.);
-            let color = p
-                .surface
-                .lerp_to_gamma(cool.lerp_to_gamma(warm, blend * 0.88), strength * falloff);
-            mesh.colored_vertex(rect.min + vec2(rect.width() * u, depth * v), color);
-            if x > 0 && y > 0 {
-                let i = y * 13 + x;
-                mesh.add_triangle(i - 14, i - 13, i);
-                mesh.add_triangle(i - 14, i, i - 1);
-            }
-        }
-    }
-    painter.add(mesh);
+pub fn backdrop_animated(
+    painter: &egui::Painter,
+    rect: Rect,
+    p: &Palette,
+    time_secs: f64,
+    animate: bool,
+) {
+    let look = active_look();
+    super::visual::paint_backdrop(
+        painter,
+        rect,
+        p,
+        &look,
+        super::visual::BackdropState { time_secs, animate },
+    );
 }
 
 pub fn semibold() -> egui::FontFamily {
@@ -583,13 +877,9 @@ pub fn apply_visuals(ctx: &egui::Context, p: &Palette) {
     v.warn_fg_color = if p.is_dark { p.warning } else { p.on_warning };
     v.window_stroke = Stroke::NONE;
     v.window_shadow = egui::epaint::Shadow::NONE;
-    v.popup_shadow = egui::epaint::Shadow {
-        offset: [0, 6],
-        blur: 24,
-        spread: 1,
-        color: Color32::from_black_alpha(if p.is_dark { 95 } else { 36 }),
-    };
-    v.window_corner_radius = CornerRadius::same(R_LG);
+    let look = active_look();
+    v.popup_shadow = super::visual::soft_shadow(p, look.shadow_strength);
+    v.window_corner_radius = CornerRadius::same(look.panel_radius);
     v.window_highlight_topmost = false;
     v.disabled_alpha = 1.; // Disabled controls already have explicit neutral roles.
     v.striped = false;
@@ -630,6 +920,11 @@ pub fn apply_visuals(ctx: &egui::Context, p: &Palette) {
 pub fn apply_accessibility(ctx: &egui::Context, p: &Palette, a: &AccessibilityPrefs) {
     TEXT_SCALE_PCT.store(a.text_scale.percent(), Ordering::Relaxed);
     HIGH_CONTRAST.store(a.high_contrast, Ordering::Relaxed);
+    GLASS_EFFECTS.store(a.glass_effects, Ordering::Relaxed);
+
+    let motion_speed = if a.reduce_motion { 0.0 } else { 1.0 };
+    super::visual::set_motion_speed(motion_speed);
+
     let outline_stroke = if a.high_contrast {
         Stroke::new(1.5_f32, p.outline)
     } else {
@@ -872,6 +1167,9 @@ mod tests {
             spacious_controls: true,
             always_show_actions: true,
             status_labels_and_shapes: false,
+            animated_backgrounds: false,
+            glass_effects: false,
+            mini_pill_snap: false,
         };
         custom.save(&db)?;
         assert_eq!(AccessibilityPrefs::load(&db)?, custom);
