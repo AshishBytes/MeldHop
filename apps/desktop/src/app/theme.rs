@@ -50,6 +50,12 @@ pub struct AccessibilityPrefs {
     pub text_scale: TextScale,
     pub high_contrast: bool,
     pub reduce_motion: bool,
+    pub smooth_scrolling: bool,
+    pub center_search: bool,
+    pub pin_mini: bool,
+    pub mini_pill: bool,
+    pub mini_swipe: bool,
+    pub tint_background: bool,
     pub spacious_controls: bool,
     pub always_show_actions: bool,
     pub status_labels_and_shapes: bool,
@@ -61,6 +67,12 @@ impl Default for AccessibilityPrefs {
             text_scale: TextScale::Default,
             high_contrast: false,
             reduce_motion: false,
+            smooth_scrolling: true,
+            center_search: false,
+            pin_mini: true,
+            mini_pill: false,
+            mini_swipe: false,
+            tint_background: true,
             spacious_controls: false,
             always_show_actions: false,
             status_labels_and_shapes: true,
@@ -364,14 +376,14 @@ impl Accent {
         let soft = if dark { soft_night } else { soft_day };
         Palette {
             is_dark: dark,
-            surface_container_lowest: pick(0xffffff, 0x0c0e16),
-            surface: pick(0xfaf8ff, 0x11131b),
-            surface_container_low: pick(0xf3f3fe, 0x191b23),
-            surface_container: pick(0xededf9, 0x1d1f27),
-            surface_container_high: pick(0xe7e7f3, 0x282a32),
-            surface_container_highest: pick(0xe1e2ed, 0x32343d),
-            on_surface: pick(0x191b23, 0xe1e2ed),
-            on_surface_variant: pick(0x434655, 0xc3c6d7),
+            surface_container_lowest: pick(0xffffff, 0x08090d),
+            surface: pick(0xfaf8ff, 0x0d0e12),
+            surface_container_low: pick(0xf3f3fe, 0x191a20),
+            surface_container: pick(0xededf9, 0x1d1e24),
+            surface_container_high: pick(0xe7e7f3, 0x2b2c32),
+            surface_container_highest: pick(0xe1e2ed, 0x34353c),
+            on_surface: pick(0x191b23, 0xf4f4f7),
+            on_surface_variant: pick(0x434655, 0xbab9c6),
             outline: pick(0x737686, 0x8d90a0),
             primary,
             on_primary,
@@ -404,9 +416,9 @@ pub const XL: f32 = 24.;
 pub const SECTION: f32 = 32.;
 pub const WINDOW_SIZE: [f32; 2] = [1280., 800.];
 pub const MIN_WINDOW_SIZE: [f32; 2] = [740., 500.];
-pub const TOP_BAR: f32 = 48.;
-pub const SIDEBAR: f32 = 220.;
-pub const RAIL: f32 = 64.;
+pub const TOP_BAR: f32 = 56.;
+pub const SIDEBAR: f32 = 236.;
+pub const RAIL: f32 = 76.;
 pub const COLLAPSE_AT: f32 = 900.;
 pub const STREAM: f32 = 760.;
 pub const R_SM: u8 = 6;
@@ -419,9 +431,50 @@ pub const CLEAR: Color32 = Color32::TRANSPARENT;
 pub const SCRIM: Color32 = Color32::from_black_alpha(120);
 pub const QR_PAPER: Color32 = Color32::WHITE;
 pub const QR_INK: Color32 = Color32::BLACK;
-pub const CHANGE: f32 = 0.1;
+pub const CHANGE: f32 = 0.15;
 pub const ENTER: f32 = 0.2;
-pub const EXIT: f32 = 0.15;
+// Use the same easing for each interactive layer, including when reversing mid-hover.
+pub fn transition(ctx: &egui::Context, id: egui::Id, to: bool) -> f32 {
+    ctx.animate_bool_with_easing(id, to, egui::emath::easing::quadratic_out)
+}
+
+/// A single stationary wash across the title bar and content. Resizing only
+/// changes vertex positions, with no texture generation or blur passes.
+pub fn backdrop(painter: &egui::Painter, rect: Rect, p: &Palette) {
+    painter.rect_filled(rect, 0, p.surface);
+    if high_contrast_enabled() {
+        return;
+    }
+    let mut mesh = egui::Mesh::default();
+    let depth = rect.height().min(950.);
+    // Overlapping cool and warm tints keep the top edge continuous across
+    // panels and let the lower edge fade into the neutral surface.
+    let (cool, warm, strength) = if p.is_dark {
+        (rgb(0x273f49), rgb(0x53413f), 0.78)
+    } else {
+        (rgb(0xcde4eb), rgb(0xffddd0), 0.52)
+    };
+    let cool = cool.lerp_to_gamma(p.primary_container, if p.is_dark { 0.18 } else { 0.08 });
+    let warm = warm.lerp_to_gamma(p.secondary_container, 0.3);
+    for y in 0..=8 {
+        for x in 0..=12 {
+            let u = x as f32 / 12.;
+            let v = y as f32 / 8.;
+            let falloff = (1. - v).powf(1.25);
+            let blend = (1. - (u - 0.31 + 0.42 * v).powi(2) * 8. - (v - 0.32).powi(2) * 2.).max(0.);
+            let color = p
+                .surface
+                .lerp_to_gamma(cool.lerp_to_gamma(warm, blend * 0.88), strength * falloff);
+            mesh.colored_vertex(rect.min + vec2(rect.width() * u, depth * v), color);
+            if x > 0 && y > 0 {
+                let i = y * 13 + x;
+                mesh.add_triangle(i - 14, i - 13, i);
+                mesh.add_triangle(i - 14, i, i - 1);
+            }
+        }
+    }
+    painter.add(mesh);
+}
 
 pub fn semibold() -> egui::FontFamily {
     egui::FontFamily::Name("Geist_600SemiBold".into())
@@ -442,13 +495,13 @@ pub enum Type {
 }
 impl Type {
     fn spec(self) -> (f32, egui::FontFamily, f32, f32) {
-        use egui::FontFamily::*;
-        let heading = Name("SpaceGrotesk_600SemiBold".into());
-        let label = Name("Geist_500Medium".into());
+        use egui::FontFamily::{Monospace, Proportional};
+        let heading = semibold();
+        let label = egui::FontFamily::Name("Geist_500Medium".into());
         let scale = text_scale_factor();
         let (size, family, height, spacing) = match self {
-            Self::HeadlineLg => (24., heading, 32., -0.25),
-            Self::HeadlineMd => (20., heading, 28., -0.15),
+            Self::HeadlineLg => (24., heading, 32., -0.55),
+            Self::HeadlineMd => (21., heading, 28., -0.4),
             Self::TitleMd => (16., heading, 24., 0.),
             Self::TitleSm => (14., semibold(), 20., 0.),
             Self::BodyMd => (14., Proportional, 22., 0.),
@@ -501,7 +554,6 @@ pub fn configure_ui(ctx: &egui::Context) {
     face!("Geist_400Regular", egui::FontFamily::Proportional);
     face!("Geist_500Medium", Type::LabelLg.font().family);
     face!("Geist_600SemiBold", semibold());
-    face!("SpaceGrotesk_600SemiBold", Type::HeadlineLg.font().family);
     face!("SpaceMono_400Regular", egui::FontFamily::Monospace);
     ctx.set_fonts(fonts);
 }
@@ -531,7 +583,12 @@ pub fn apply_visuals(ctx: &egui::Context, p: &Palette) {
     v.warn_fg_color = if p.is_dark { p.warning } else { p.on_warning };
     v.window_stroke = Stroke::NONE;
     v.window_shadow = egui::epaint::Shadow::NONE;
-    v.popup_shadow = egui::epaint::Shadow::NONE;
+    v.popup_shadow = egui::epaint::Shadow {
+        offset: [0, 6],
+        blur: 24,
+        spread: 1,
+        color: Color32::from_black_alpha(if p.is_dark { 95 } else { 36 }),
+    };
     v.window_corner_radius = CornerRadius::same(R_LG);
     v.window_highlight_topmost = false;
     v.disabled_alpha = 1.; // Disabled controls already have explicit neutral roles.
@@ -580,6 +637,11 @@ pub fn apply_accessibility(ctx: &egui::Context, p: &Palette, a: &AccessibilityPr
     };
     ctx.style_mut(|style| {
         style.animation_time = if a.reduce_motion { 0.0 } else { CHANGE };
+        style.scroll_animation = if a.reduce_motion || !a.smooth_scrolling {
+            egui::style::ScrollAnimation::none()
+        } else {
+            egui::style::ScrollAnimation::default()
+        };
         style.text_styles = [
             (egui::TextStyle::Body, Type::BodyMd.font()),
             (egui::TextStyle::Button, Type::LabelLg.font()),
@@ -615,28 +677,7 @@ pub fn apply_accessibility(ctx: &egui::Context, p: &Palette, a: &AccessibilityPr
     });
     ctx.request_repaint();
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum IconKind {
-    Workspace,
-    Files,
-    Remote,
-    Devices,
-    Settings,
-    Search,
-    Filter,
-    Plus,
-    Clipboard,
-    Pin,
-    Bookmark,
-    Grid,
-    List,
-    Refresh,
-    Folder,
-    File,
-    Check,
-    ChevronLeft,
-    ChevronRight,
-}
+pub use super::icons::{IconKind, paint_icon};
 
 /// Paints MeldHop's connected-M emblem at crisp vector quality inside `rect`.
 pub fn paint_brand_mark(painter: &egui::Painter, rect: Rect) {
@@ -669,216 +710,6 @@ pub fn paint_brand_mark(painter: &egui::Painter, rect: Rect) {
         Stroke::new(w, Color32::WHITE),
     );
     painter.circle_filled(pos2(cx, mid), (w * 0.65).max(1.6), Color32::WHITE);
-}
-
-pub fn paint_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Color32) {
-    let c = rect.center();
-    let s = rect.width().min(rect.height()) * 0.5;
-    let st = Stroke::new((rect.width() * 0.095).clamp(1.4, 2.0), color);
-
-    match kind {
-        IconKind::Workspace => {
-            let box_rect =
-                Rect::from_center_size(c + vec2(0.0, -s * 0.05), vec2(s * 1.45, s * 1.15));
-            painter.rect_stroke(
-                box_rect,
-                CornerRadius::same(3),
-                st,
-                egui::StrokeKind::Inside,
-            );
-            painter.line_segment(
-                [
-                    pos2(c.x - s * 0.38, c.y - s * 0.14),
-                    pos2(c.x + s * 0.38, c.y - s * 0.14),
-                ],
-                st,
-            );
-            painter.line_segment(
-                [
-                    pos2(c.x - s * 0.38, c.y + s * 0.16),
-                    pos2(c.x + s * 0.18, c.y + s * 0.16),
-                ],
-                st,
-            );
-        }
-        IconKind::Files | IconKind::Folder => {
-            let body = Rect::from_min_max(
-                pos2(c.x - s * 0.72, c.y - s * 0.42),
-                pos2(c.x + s * 0.72, c.y + s * 0.58),
-            );
-            painter.rect_stroke(body, CornerRadius::same(2), st, egui::StrokeKind::Inside);
-            painter.line_segment(
-                [
-                    pos2(c.x - s * 0.70, c.y - s * 0.42),
-                    pos2(c.x - s * 0.46, c.y - s * 0.62),
-                ],
-                st,
-            );
-            painter.line_segment(
-                [
-                    pos2(c.x - s * 0.46, c.y - s * 0.62),
-                    pos2(c.x - s * 0.04, c.y - s * 0.62),
-                ],
-                st,
-            );
-            painter.line_segment(
-                [
-                    pos2(c.x - s * 0.04, c.y - s * 0.62),
-                    pos2(c.x + s * 0.12, c.y - s * 0.42),
-                ],
-                st,
-            );
-        }
-        IconKind::Remote => {
-            let pad = Rect::from_center_size(c, vec2(s * 1.5, s * 1.15));
-            painter.rect_stroke(pad, CornerRadius::same(3), st, egui::StrokeKind::Inside);
-            painter.circle_stroke(pos2(c.x - s * 0.3, c.y - s * 0.05), s * 0.2, st);
-            painter.circle_filled(pos2(c.x + s * 0.34, c.y - s * 0.18), 1.6, color);
-            painter.circle_filled(pos2(c.x + s * 0.34, c.y + s * 0.16), 1.6, color);
-        }
-        IconKind::Devices => {
-            let phone = Rect::from_center_size(c, vec2(s * 0.95, s * 1.52));
-            painter.rect_stroke(phone, CornerRadius::same(3), st, egui::StrokeKind::Inside);
-            painter.line_segment(
-                [
-                    pos2(c.x - s * 0.18, c.y + s * 0.48),
-                    pos2(c.x + s * 0.18, c.y + s * 0.48),
-                ],
-                st,
-            );
-        }
-        IconKind::Settings => {
-            painter.circle_stroke(c, s * 0.36, st);
-            for i in 0..6 {
-                let a = (i as f32) * std::f32::consts::TAU / 6.0;
-                let dir = Vec2::angled(a);
-                painter.line_segment([c + dir * (s * 0.52), c + dir * (s * 0.74)], st);
-            }
-        }
-        IconKind::Search => {
-            let o = c - vec2(s * 0.12, s * 0.12);
-            painter.circle_stroke(o, s * 0.45, st);
-            painter.line_segment(
-                [o + vec2(s * 0.33, s * 0.33), c + vec2(s * 0.66, s * 0.66)],
-                st,
-            );
-        }
-        IconKind::Filter => {
-            for (y_off, w) in [(-0.42, 0.72), (0.0, 0.48), (0.42, 0.24)] {
-                painter.line_segment(
-                    [
-                        pos2(c.x - s * w, c.y + s * y_off),
-                        pos2(c.x + s * w, c.y + s * y_off),
-                    ],
-                    st,
-                );
-            }
-        }
-        IconKind::Plus => {
-            painter.line_segment([pos2(c.x - s * 0.58, c.y), pos2(c.x + s * 0.58, c.y)], st);
-            painter.line_segment([pos2(c.x, c.y - s * 0.58), pos2(c.x, c.y + s * 0.58)], st);
-        }
-        IconKind::Clipboard => {
-            let board = Rect::from_center_size(c + vec2(0.0, s * 0.08), vec2(s * 1.1, s * 1.32));
-            painter.rect_stroke(board, CornerRadius::same(2), st, egui::StrokeKind::Inside);
-            let clip = Rect::from_center_size(c - vec2(0.0, s * 0.55), vec2(s * 0.56, s * 0.24));
-            painter.rect_stroke(clip, CornerRadius::same(1), st, egui::StrokeKind::Inside);
-        }
-        IconKind::Pin => {
-            painter.circle_stroke(pos2(c.x, c.y - s * 0.28), s * 0.3, st);
-            painter.line_segment([pos2(c.x, c.y + s * 0.04), pos2(c.x, c.y + s * 0.68)], st);
-        }
-        IconKind::Bookmark => {
-            let pts = vec![
-                pos2(c.x - s * 0.44, c.y - s * 0.6),
-                pos2(c.x + s * 0.44, c.y - s * 0.6),
-                pos2(c.x + s * 0.44, c.y + s * 0.64),
-                pos2(c.x, c.y + s * 0.24),
-                pos2(c.x - s * 0.44, c.y + s * 0.64),
-                pos2(c.x - s * 0.44, c.y - s * 0.6),
-            ];
-            painter.line(pts, st);
-        }
-        IconKind::Grid => {
-            for (dx, dy) in [(-0.34, -0.34), (0.34, -0.34), (-0.34, 0.34), (0.34, 0.34)] {
-                let r = Rect::from_center_size(c + vec2(s * dx, s * dy), vec2(s * 0.48, s * 0.48));
-                painter.rect_stroke(r, CornerRadius::same(1), st, egui::StrokeKind::Inside);
-            }
-        }
-        IconKind::List => {
-            for y_off in [-0.42, 0.0, 0.42] {
-                painter.line_segment(
-                    [
-                        pos2(c.x - s * 0.62, c.y + s * y_off),
-                        pos2(c.x + s * 0.62, c.y + s * y_off),
-                    ],
-                    st,
-                );
-            }
-        }
-        IconKind::Refresh => {
-            painter.circle_stroke(c, s * 0.52, st);
-            painter.line_segment(
-                [
-                    pos2(c.x + s * 0.24, c.y - s * 0.56),
-                    pos2(c.x + s * 0.58, c.y - s * 0.28),
-                ],
-                st,
-            );
-        }
-        IconKind::File => {
-            let sheet = Rect::from_center_size(c, vec2(s * 1.04, s * 1.38));
-            painter.rect_stroke(sheet, CornerRadius::same(2), st, egui::StrokeKind::Inside);
-        }
-        IconKind::Check => {
-            painter.line_segment(
-                [
-                    pos2(c.x - s * 0.5, c.y + s * 0.05),
-                    pos2(c.x - s * 0.14, c.y + s * 0.42),
-                ],
-                st,
-            );
-            painter.line_segment(
-                [
-                    pos2(c.x - s * 0.14, c.y + s * 0.42),
-                    pos2(c.x + s * 0.54, c.y - s * 0.38),
-                ],
-                st,
-            );
-        }
-        IconKind::ChevronLeft => {
-            painter.line_segment(
-                [
-                    pos2(c.x + s * 0.22, c.y - s * 0.48),
-                    pos2(c.x - s * 0.28, c.y),
-                ],
-                st,
-            );
-            painter.line_segment(
-                [
-                    pos2(c.x - s * 0.28, c.y),
-                    pos2(c.x + s * 0.22, c.y + s * 0.48),
-                ],
-                st,
-            );
-        }
-        IconKind::ChevronRight => {
-            painter.line_segment(
-                [
-                    pos2(c.x - s * 0.22, c.y - s * 0.48),
-                    pos2(c.x + s * 0.28, c.y),
-                ],
-                st,
-            );
-            painter.line_segment(
-                [
-                    pos2(c.x + s * 0.28, c.y),
-                    pos2(c.x - s * 0.22, c.y + s * 0.48),
-                ],
-                st,
-            );
-        }
-    }
 }
 
 impl Palette {
@@ -1032,6 +863,12 @@ mod tests {
             text_scale: TextScale::Large,
             high_contrast: true,
             reduce_motion: true,
+            smooth_scrolling: false,
+            center_search: true,
+            pin_mini: false,
+            mini_pill: true,
+            mini_swipe: true,
+            tint_background: false,
             spacious_controls: true,
             always_show_actions: true,
             status_labels_and_shapes: false,

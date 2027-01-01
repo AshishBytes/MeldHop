@@ -256,6 +256,8 @@ pub struct InboxItem {
     pub size_bytes: Option<i64>,
     pub receipt: String,
     pub receipt_detail: Option<String>,
+    pub pinned: bool,
+    pub saved: bool,
 }
 
 impl InboxItem {
@@ -766,9 +768,9 @@ pub fn fail_stale_sending_items(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub fn list_inbox(db: &Connection) -> Result<Vec<InboxItem>> {
+pub fn list_inbox(db: &Connection) -> Result<std::sync::Arc<[InboxItem]>> {
     let mut stmt = db.prepare(
-        "SELECT id, title, sender, datetime(arrived, 'localtime'), file, kind, direction, size_bytes, receipt, receipt_detail
+        "SELECT id, title, sender, datetime(arrived, 'localtime'), file, kind, direction, size_bytes, receipt, receipt_detail, coalesce(pinned,0), coalesce(saved,0)
          FROM inbox LEFT JOIN flags ON id=item WHERE coalesce(hidden,0)=0 ORDER BY coalesce(pinned,0) DESC,id DESC",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -783,6 +785,8 @@ pub fn list_inbox(db: &Connection) -> Result<Vec<InboxItem>> {
             size_bytes: row.get(7)?,
             receipt: row.get(8)?,
             receipt_detail: row.get(9)?,
+            pinned: row.get(10)?,
+            saved: row.get(11)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1045,6 +1049,8 @@ mod tests {
             size_bytes: None,
             receipt: receipt.to_string(),
             receipt_detail: None,
+            pinned: false,
+            saved: false,
         }
     }
 
@@ -1237,15 +1243,6 @@ mod tests {
     }
 }
 
-pub fn item_flags(db: &Connection, id: i64) -> Result<(bool, bool)> {
-    Ok(db
-        .query_row("SELECT pinned,saved FROM flags WHERE item=?1", [id], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
-        .optional()?
-        .unwrap_or_default())
-}
-
 pub fn mark_item(db: &Connection, id: i64, pin: bool, save: bool, hide: bool) -> Result<()> {
     db.execute(
         "INSERT OR REPLACE INTO flags(item,pinned,saved,hidden) VALUES(?1,?2,?3,?4)",
@@ -1275,8 +1272,12 @@ fn histories_and_flags_are_scoped_by_certificate() -> Result<()> {
     let first = open_db(&profile_dir(tmp.path(), &a)?)?;
     let second = open_db(&profile_dir(tmp.path(), &b)?)?;
     assert!(list_inbox(&second)?.is_empty());
-    assert_eq!(item_flags(&first, id)?, (true, true));
-    assert_eq!(list_inbox(&first)?.len(), 1);
+    let items = list_inbox(&first)?;
+    assert_eq!(items.len(), 1);
+    assert!(items[0].pinned && items[0].saved);
+    mark_item(&first, id, false, true, false)?;
+    let saved = list_inbox(&first)?;
+    assert!(!saved[0].pinned && saved[0].saved);
     mark_item(&first, id, false, false, true)?;
     assert!(list_inbox(&first)?.is_empty());
     Ok(())

@@ -72,6 +72,23 @@ Most cross-device workflows either upload your personal files through someone el
 
 To browse phone folders from Windows, grant a folder first under **Files** on Android.
 
+### Windows navigation and appearance
+
+On a new PC, choose **Add device** to pair a phone, **Share a link** to offer files over local Wi-Fi, or **Received files** to browse files on this PC.
+
+Press **Ctrl+K** to find a page or setting. Try `folder sync`, `reduce motion` or `mini player`. Click a result or use the arrow keys and **Enter**. MeldHop scrolls to the matching control and briefly outlines it. You decide whether to change it. **Esc** closes the finder. **Alt+Left** and **Alt+Right** move between recent pages.
+
+Press **Ctrl+M** or click the mini window button beside Minimize or at the bottom right of the Workspace composer. A small transfer window opens in the bottom-right corner of the current screen, clear of the taskbar. Drag the title to move it, use **Ctrl+arrow keys** to change corners or press **Ctrl+End** to return to the bottom right. Use the pin to keep it on top. Press **Ctrl+M** or **Esc**, double-click the title or click the expand button to restore your full window.
+
+Drop files or a folder onto the mini window, choose **+ Files**, or paste an image with **Ctrl+V**. Use the list button to review or remove attachments. **Esc** returns to the mini window. **Send** shares the staged files with the displayed device. **Queue** saves them locally for delivery when that device reconnects. Your message draft stays unsent. The bottom edge shows transfer progress. Select **Cancel** to request a stop.
+
+Press **Ctrl+,** to open Settings over your current page. Click the search field or press **Ctrl+F** or **/** to search. **Esc** clears your search first, then closes Settings. Your draft stays in place.
+
+- **General** lets you choose a launch page and set Windows startup and tray behavior.
+- **Themes** previews six accents in light, dark or system mode. You can also pick a custom color and save up to five themes.
+- **Layout** controls the sidebar, search position, background tint, smooth scrolling and whether the mini window stays on top. **Shrink to a pill** hides the controls when you move the pointer away. Hover to bring them back. **Swipe to a corner** lets you move the mini window with a two-finger swipe on the touchpad. Both options start off. **Reduce motion** turns off animated transitions and scroll smoothing.
+- **Accessibility** includes text sizing, stronger contrast, larger controls and visible action menus.
+
 ## Architecture
 
 ```mermaid

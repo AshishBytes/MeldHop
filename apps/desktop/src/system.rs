@@ -71,6 +71,98 @@ struct Point {
 }
 
 #[repr(C)]
+#[derive(Default)]
+struct WinRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct MonitorInfo {
+    size: Dword,
+    monitor: WinRect,
+    work: WinRect,
+    flags: Dword,
+}
+
+/// Win32 returns virtual-desktop pixels, including negative monitor origins.
+/// The work rect excludes taskbars and other reserved desktop areas.
+pub(crate) fn monitor_work_area(window: egui::Rect, scale: f32) -> Option<egui::Rect> {
+    const NEAREST: Dword = 2;
+    let px = |v: f32| (v * scale).round() as i32;
+    let bounds = WinRect {
+        left: px(window.left()),
+        top: px(window.top()),
+        right: px(window.right()),
+        bottom: px(window.bottom()),
+    };
+    let mut info = MonitorInfo {
+        size: std::mem::size_of::<MonitorInfo>() as Dword,
+        ..Default::default()
+    };
+    // SAFETY: Both repr(C) structs stay valid for the calls. HMONITOR is borrowed.
+    unsafe {
+        let monitor = MonitorFromRect(&bounds, NEAREST);
+        if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
+    }
+    let r = info.work;
+    let pt = |x: i32, y: i32| egui::pos2(x as f32 / scale, y as f32 / scale);
+    let area = egui::Rect::from_min_max(pt(r.left, r.top), pt(r.right, r.bottom));
+    area.is_positive().then_some(area)
+}
+
+/// Clip the native window too, so the transparent corners of the collapsed
+/// mini window do not intercept clicks. A null region restores the full frame.
+pub(crate) fn set_pill_region(frame: &eframe::Frame, size: Option<[i32; 2]>) -> bool {
+    use wgpu::rwh::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = frame.window_handle() else {
+        return false;
+    };
+    let RawWindowHandle::Win32(window) = handle.as_raw() else {
+        return false;
+    };
+    // SAFETY: The HWND comes from our live eframe window on the UI thread.
+    // SetWindowRgn takes ownership only on success.
+    unsafe {
+        let region = match size {
+            Some([w, h]) => {
+                let region = CreateRoundRectRgn(0, 0, w + 1, h + 1, h, h);
+                if region.is_null() {
+                    return false;
+                }
+                region
+            }
+            None => ptr::null_mut(),
+        };
+        if SetWindowRgn(window.hwnd.get() as Hwnd, region, 1) != 0 {
+            return true;
+        }
+        if !region.is_null() {
+            DeleteObject(region as isize);
+        }
+        false
+    }
+}
+
+#[link(name = "gdi32")]
+unsafe extern "system" {
+    fn CreateRoundRectRgn(
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        width: i32,
+        height: i32,
+    ) -> Handle;
+    fn DeleteObject(object: isize) -> Bool;
+}
+
+#[repr(C)]
 struct Msg {
     hwnd: Hwnd,
     message: Uint,
@@ -168,6 +260,9 @@ unsafe extern "system" {
 
 #[link(name = "user32")]
 unsafe extern "system" {
+    fn MonitorFromRect(rect: *const WinRect, flags: Dword) -> Handle;
+    fn GetMonitorInfoW(monitor: Handle, info: *mut MonitorInfo) -> Bool;
+    fn SetWindowRgn(hwnd: Hwnd, region: Handle, redraw: Bool) -> i32;
     fn RegisterClassW(lp_wnd_class: *const WndClassW) -> u16;
     fn UnregisterClassW(lp_class_name: *const u16, h_instance: Handle) -> Bool;
     fn CreateWindowExW(
