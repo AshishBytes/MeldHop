@@ -3,185 +3,125 @@ use super::*;
 impl MeldHopApp {
     pub(super) fn render_workspace_composer(&mut self, ctx: &egui::Context) {
         let p = self.palette;
-        let look = active_look();
-        let bar_fill = visual::frosted_fill(
-            if p.is_dark {
-                p.surface_container_low
-            } else {
-                p.surface_container_lowest
-            },
-            look.bar_alpha(p.is_dark),
-            p.is_dark,
-        );
-        let bar_border = if high_contrast_enabled() {
-            Stroke::new(1.5_f32, p.outline)
-        } else {
-            Stroke::new(
-                1.0_f32,
-                if p.is_dark {
-                    Color32::from_white_alpha((look.border_alpha * 220.0).clamp(0.0, 255.0) as u8)
-                } else {
-                    Color32::from_black_alpha((look.border_alpha * 130.0).clamp(0.0, 255.0) as u8)
-                },
-            )
-        };
+        let show_latest = self.chat_show_latest && !self.inbox_items.is_empty();
+        let latest_reserve = if show_latest { 92. } else { 0. };
 
-        let bar = egui::TopBottomPanel::bottom("workspace_composer")
+        egui::TopBottomPanel::bottom("workspace_composer")
             .show_separator_line(false)
             .frame(
                 egui::Frame::new()
-                    .outer_margin(Margin::from(egui::vec2(MD, SM)))
-                    .inner_margin(Margin::symmetric(LG as i8, MD as i8))
-                    .corner_radius(CornerRadius::same(look.panel_radius))
-                    .stroke(bar_border)
-                    .shadow(visual::soft_shadow(&p, look.shadow_strength * 0.85))
-                    .fill(bar_fill),
+                    .fill(CLEAR)
+                    .inner_margin(Margin {
+                        left: XL as i8,
+                        right: XL as i8,
+                        top: 4,
+                        bottom: 10,
+                    }),
             )
             .show(ctx, |ui| {
-                let width = if ui.available_width() >= 855. {
-                    226.
-                } else {
-                    60.
-                };
-                let gap = ui.spacing().item_spacing.x;
-                let free = ui.available_width() - width - gap;
-                let show_history = free > 750.;
-                let tools = if show_history { 100. } else { 52. };
-                let compose = (free - tools).min(STREAM_MAX);
-                let inset = ((free - tools - compose) * 0.5).max(0.);
+                let avail = ui.available_width();
+                let capsule_max = (avail - latest_reserve - SM).clamp(280., 760.);
+                let row_w = (capsule_max + latest_reserve).min(avail);
+
                 if self.reply_quote.is_some() || !self.staged_files.is_empty() {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), 36.),
-                        egui::Layout::left_to_right(egui::Align::Min),
-                        |ui| {
-                            ui.add_space(width + gap + inset);
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(compose, 36.),
-                                egui::Layout::top_down(egui::Align::Min),
-                                |ui| {
-                                    ui.set_width(compose);
-                                    self.composer_attachments(ui);
-                                },
-                            );
-                        },
-                    );
-                }
-                ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), 58.),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        self.composer_target(ui, width);
-                        ui.add_space(inset);
+                    ui.vertical_centered(|ui| {
                         ui.allocate_ui_with_layout(
-                            egui::vec2(compose, 58.),
+                            egui::vec2(capsule_max, 34.),
                             egui::Layout::top_down(egui::Align::Min),
                             |ui| {
-                                ui.set_width(compose);
-                                self.compose_draft(ui, ctx);
+                                ui.set_width(capsule_max);
+                                self.composer_attachments(ui);
                             },
                         );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if components::icon_button(
-                                ui,
-                                &p,
-                                IconKind::Mini,
-                                false,
-                                "Mini window (Ctrl+M)",
-                            )
-                            .clicked()
-                            {
-                                self.enter_mini(ctx);
-                            }
-                            if show_history
-                                && components::icon_button(
-                                    ui,
-                                    &p,
-                                    IconKind::History,
-                                    false,
-                                    "Transfer history",
+                    });
+                    ui.add_space(XS);
+                }
+
+                ui.vertical_centered(|ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(row_w, 42.),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = SM;
+                            let capsule_rect_out = ui
+                                .allocate_ui_with_layout(
+                                    egui::vec2(capsule_max, 42.),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        ui.set_width(capsule_max);
+                                        self.compose_floating_capsule(ui, ctx)
+                                    },
                                 )
-                                .clicked()
-                            {
-                                self.workspace_subview = WorkspaceSubView::History;
+                                .inner;
+
+                            if let Some(active) = &self.active_transfer {
+                                active.paint_progress(
+                                    ui.painter(),
+                                    capsule_rect_out
+                                        .shrink2(egui::vec2(LG, 0.))
+                                        .with_max_y(capsule_rect_out.top() + 3.),
+                                    &p,
+                                );
                             }
-                        });
-                    },
-                );
+
+                            if show_latest && latest_dock_button(ui, &p).clicked() {
+                                self.scroll_to_latest_requested = true;
+                                self.chat_show_latest = false;
+                            }
+                        },
+                    );
+                });
             });
-        let rect = bar.response.rect;
-        let painter = ctx.layer_painter(bar.response.layer_id);
-        if let Some(active) = &self.active_transfer {
-            active.paint_progress(
-                &painter,
-                rect.shrink2(egui::vec2(MD, 0.))
-                    .with_max_y(rect.top() + 3.),
-                &p,
-            );
-        }
     }
 
-    fn composer_target(&mut self, ui: &mut egui::Ui, width: f32) {
+    fn composer_target_chip(&mut self, ui: &mut egui::Ui) {
         let p = self.palette;
         let badge = self.status_badge();
-        let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 58.), egui::Sense::click());
         let name = self
             .peer
             .as_ref()
             .map_or("Add device", |peer| peer.name.as_str());
+        let compact = ui.available_width() < 520.;
+        let text = if compact {
+            name.to_string()
+        } else {
+            format!("{name} · {}", badge.text)
+        };
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text.clone(), Type::LabelSm.font(), p.on_surface);
+        let chip_w = (galley.size().x + 28.).min(168.);
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(chip_w, 28.), egui::Sense::click());
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Device details")
         });
-        let hover = transition(ui.ctx(), response.id.with("target"), response.hovered());
-        let tile = egui::Rect::from_center_size(
-            rect.left_center() + egui::vec2(27., 0.),
-            Vec2::splat(50. + hover * 3.),
+        let hover = transition(ui.ctx(), response.id.with("target_chip"), response.hovered());
+        let fill = p
+            .surface_container
+            .lerp_to_gamma(p.surface_container_highest, hover * 0.7);
+        ui.painter().rect_filled(rect, R_FULL, fill);
+        let dot_pos = rect.left_center() + egui::vec2(12., 0.);
+        ui.painter().circle_filled(dot_pos, 3.5, badge.dot);
+        let text_area = rect.with_min_x(dot_pos.x + 8.).with_max_x(rect.right() - 8.);
+        ui.painter().with_clip_rect(text_area).text(
+            text_area.left_center(),
+            egui::Align2::LEFT_CENTER,
+            text,
+            Type::LabelSm.font(),
+            p.on_surface,
         );
-        mini::device_tile(ui.painter(), tile, &p, IconKind::Devices);
-        let dot = tile.right_bottom() - Vec2::splat(3.);
-        let look = active_look();
-        let dot_ring = visual::frosted_fill(
-            if p.is_dark {
-                p.surface_container_low
-            } else {
-                p.surface_container_lowest
-            },
-            look.bar_alpha(p.is_dark),
-            p.is_dark,
-        );
-        ui.painter().circle_filled(dot, 7., dot_ring);
-        ui.painter().circle_filled(dot, 4.5, badge.dot);
-        if width > 100. {
-            let area = rect.with_min_x(tile.right() + MD);
-            let text = ui.painter().with_clip_rect(area);
-            for (label, y, role, fg) in [
-                (name, -10., Type::TitleSm, p.on_surface),
-                (
-                    badge.sidebar_sub.as_str(),
-                    11.,
-                    Type::BodySm,
-                    p.on_surface_variant,
-                ),
-            ] {
-                text.text(
-                    area.left_center() + egui::vec2(0., y),
-                    egui::Align2::LEFT_CENTER,
-                    label,
-                    role.font(),
-                    fg,
-                );
-            }
-        }
         if response.has_focus() {
             ui.painter().rect_stroke(
                 rect,
-                R_CHIP,
+                R_FULL,
                 Stroke::new(FOCUS, p.primary),
                 egui::StrokeKind::Inside,
             );
         }
         if response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(format!("{name} · {}", badge.text))
+            .on_hover_text(format!("{name} · {} (click for device details)", badge.text))
             .clicked()
         {
             self.tab = NavTab::Devices;
@@ -282,35 +222,27 @@ impl MeldHopApp {
             });
     }
 
-    fn compose_draft(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn compose_floating_capsule(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> egui::Rect {
         let p = self.palette;
-        let look = active_look();
-        let pill_fill = if p.is_dark {
-            Color32::from_white_alpha(12)
+        let show_history = ui.available_width() >= 540.;
+        let pill_stroke = if high_contrast_enabled() {
+            Stroke::new(1.5_f32, p.outline)
         } else {
-            p.surface_container
+            Stroke::NONE
         };
-        let pill_stroke = Stroke::new(
-            if high_contrast_enabled() { 1.5_f32 } else { 1.0_f32 },
-            if high_contrast_enabled() {
-                p.outline
-            } else if p.is_dark {
-                Color32::from_white_alpha((look.border_alpha * 190.0).clamp(0.0, 255.0) as u8)
-            } else {
-                Color32::from_black_alpha((look.border_alpha * 120.0).clamp(0.0, 255.0) as u8)
-            },
-        );
-        egui::Frame::new()
-            .fill(pill_fill)
+        let resp = egui::Frame::new()
+            .fill(p.surface_container_high)
             .stroke(pill_stroke)
-            .inner_margin(Margin::symmetric(SM as i8, XS as i8))
-            .corner_radius(CornerRadius::same(26))
+            .inner_margin(Margin::symmetric(SM as i8, 5))
+            .corner_radius(CornerRadius::same(R_FULL))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = SM;
+                    ui.spacing_mut().item_spacing.x = XS;
+                    self.composer_target_chip(ui);
+
                     let attach_id = ui.make_persistent_id("composer_attach_popup");
                     let attach_open = egui::Popup::is_id_open(ctx, attach_id);
-                    let attach_btn = components::icon_button(
+                    let attach_btn = compact_composer_icon(
                         ui,
                         &p,
                         theme::IconKind::Attach,
@@ -342,7 +274,7 @@ impl MeldHopApp {
                             }
                         });
 
-                    if components::icon_button(
+                    if compact_composer_icon(
                         ui,
                         &p,
                         theme::IconKind::Clipboard,
@@ -354,15 +286,16 @@ impl MeldHopApp {
                         self.open_clipboard_modal();
                     }
 
+                    let trailing_w = if show_history { 134. } else { 102. };
                     let input_w =
-                        (ui.available_width() - 110. * text_scale_factor()).max(INPUT_MIN);
+                        (ui.available_width() - trailing_w * text_scale_factor()).max(100.);
                     let input_resp = egui::Frame::new()
-                        .inner_margin(Margin::symmetric(SM as i8, SM as i8))
+                        .inner_margin(Margin::symmetric(SM as i8, 5))
                         .show(ui, |ui| {
                             ui.add_sized(
-                                [input_w - LG, XL],
+                                [input_w - SM, 20.],
                                 egui::TextEdit::multiline(&mut self.compose_text)
-                                    .desired_width(input_w - LG)
+                                    .desired_width(input_w - SM)
                                     .frame(false)
                                     .hint_text(
                                         RichText::new(if self.peer.is_some() {
@@ -377,6 +310,30 @@ impl MeldHopApp {
                         })
                         .inner;
 
+                    if show_history
+                        && compact_composer_icon(
+                            ui,
+                            &p,
+                            IconKind::History,
+                            false,
+                            "Transfer history",
+                        )
+                        .clicked()
+                    {
+                        self.workspace_subview = WorkspaceSubView::History;
+                    }
+                    if compact_composer_icon(
+                        ui,
+                        &p,
+                        IconKind::Mini,
+                        false,
+                        "Mini window (Ctrl+M)",
+                    )
+                    .clicked()
+                    {
+                        self.enter_mini(ctx);
+                    }
+
                     let has_text = !self.compose_text.trim().is_empty();
                     let has_files = !self.staged_files.is_empty();
                     let send_enabled = self.peer.is_some()
@@ -387,14 +344,13 @@ impl MeldHopApp {
                         && input_resp.has_focus()
                         && ctx.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
                     if enter_pressed && !send_enabled {
-                        // Trim trailing accidental newline added by Enter when empty
                         while self.compose_text.ends_with('\n') || self.compose_text.ends_with('\r')
                         {
                             self.compose_text.pop();
                         }
                     }
 
-                    let clicked = components::send_button(ui, &p, send_enabled).clicked();
+                    let clicked = send_capsule_button(ui, &p, send_enabled).clicked();
                     if send_enabled && (clicked || enter_pressed) {
                         if has_files {
                             self.send_staged_files(ctx);
@@ -412,6 +368,7 @@ impl MeldHopApp {
                     }
                 });
             });
+        resp.response.rect
     }
 
     pub(super) fn render_drag_overlay(&self, ctx: &egui::Context) {
@@ -449,4 +406,118 @@ impl MeldHopApp {
                 );
             });
     }
+}
+
+fn compact_composer_icon(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    kind: IconKind,
+    active: bool,
+    tooltip: &str,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(30.), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tooltip)
+    });
+    let hover = transition(ui.ctx(), response.id.with("c_icon"), response.hovered());
+    let color = if active {
+        ui.painter().rect_filled(rect, R_FULL, p.primary_container);
+        p.on_primary_container
+    } else {
+        ui.painter()
+            .rect_filled(rect, R_FULL, p.on_surface.gamma_multiply(0.10 * hover));
+        p.on_surface_variant.lerp_to_gamma(p.on_surface, hover)
+    };
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            R_FULL,
+            Stroke::new(FOCUS, p.primary),
+            egui::StrokeKind::Outside,
+        );
+    }
+    paint_icon(ui.painter(), rect.shrink(6.5), kind, color);
+    response
+        .on_hover_text(tooltip)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn send_capsule_button(ui: &mut egui::Ui, p: &Palette, enabled: bool) -> egui::Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap("Send".to_owned(), Type::LabelMd.font(), p.on_primary_container);
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(galley.size().x + 28., 30.),
+        if enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, "Send"));
+    let hover = transition(ui.ctx(), resp.id.with("send_cap"), enabled && resp.hovered());
+    let (fill, fg) = if enabled {
+        (
+            p.primary_container
+                .lerp_to_gamma(p.on_primary_container, hover * 0.10),
+            p.on_primary_container,
+        )
+    } else {
+        (p.surface_container_highest, p.on_surface_variant)
+    };
+    ui.painter().rect_filled(rect, R_FULL, fill);
+    ui.painter()
+        .galley_with_override_text_color(rect.center() - galley.size() * 0.5, galley, fg);
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(FOCUS),
+            R_FULL,
+            Stroke::new(FOCUS, p.primary),
+            egui::StrokeKind::Outside,
+        );
+    }
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
+fn latest_dock_button(ui: &mut egui::Ui, p: &Palette) -> egui::Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap("Latest".to_owned(), Type::LabelSm.font(), p.on_surface);
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(galley.size().x + 34., 32.),
+        egui::Sense::click(),
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Latest"));
+    let hover = transition(ui.ctx(), resp.id.with("latest_dock"), resp.hovered());
+    let fill = p
+        .surface_container_high
+        .lerp_to_gamma(p.on_surface, hover * 0.08);
+    ui.painter().rect_filled(rect, R_FULL, fill);
+    paint_icon(
+        ui.painter(),
+        egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 14., rect.center().y),
+            Vec2::splat(13.),
+        ),
+        IconKind::ArrowDown,
+        p.on_surface,
+    );
+    ui.painter().galley_with_override_text_color(
+        egui::pos2(rect.left() + 24., rect.center().y - galley.size().y * 0.5),
+        galley,
+        p.on_surface,
+    );
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(FOCUS),
+            R_FULL,
+            Stroke::new(FOCUS, p.primary),
+            egui::StrokeKind::Outside,
+        );
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

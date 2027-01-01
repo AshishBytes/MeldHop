@@ -4,7 +4,7 @@ use super::*;
 use egui::{Rect, ViewportCommand as Cmd, vec2};
 
 const BUTTON: f32 = 32.;
-const HEIGHT: f32 = 31.;
+const HEIGHT: f32 = 28.;
 const CLUSTER: f32 = BUTTON * 3. + 44.;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -356,9 +356,9 @@ pub(super) fn title_bar(
                     if sidebar_width >= SIDEBAR - XS {
                         ui.add_space(5.);
                         let (mark, _) =
-                            ui.allocate_exact_size(Vec2::splat(27.), egui::Sense::hover());
+                            ui.allocate_exact_size(Vec2::splat(20.), egui::Sense::hover());
                         paint_brand_mark(ui.painter(), mark);
-                        ui.label(RichText::new("MeldHop").role(Type::HeadlineMd));
+                        ui.label(RichText::new("MeldHop").role(Type::TitleSm));
                     }
                     let space = (sidebar_width + XL - ui.next_widget_position().x).max(0.);
                     ui.add_space(space);
@@ -396,13 +396,13 @@ pub(super) fn title_bar(
                         app.trigger_probe(ctx);
                     }
                     ui.add_space(SM);
-                    let width = (ui.available_width() - CLUSTER - 96.).clamp(190., 560.);
+                    let width = (ui.available_width() - CLUSTER - 96.).clamp(190., 440.);
                     if app.accessibility.center_search {
                         let start = ctx.viewport_rect().center().x - width * 0.5;
                         ui.add_space((start - ui.next_widget_position().x).max(0.));
                     }
                     let (rect, resp) =
-                        ui.allocate_exact_size(egui::vec2(width, 42.), egui::Sense::click());
+                        ui.allocate_exact_size(egui::vec2(width, 28.), egui::Sense::click());
                     resp.widget_info(|| {
                         egui::WidgetInfo::labeled(
                             egui::WidgetType::Button,
@@ -412,61 +412,51 @@ pub(super) fn title_bar(
                     });
                     let hover = transition(ctx, resp.id.with("search"), resp.hovered());
                     let painter = ui.painter();
-                    let look = active_look();
-                    let fill = visual::frosted_fill(
-                        if p.is_dark {
-                            Color32::from_rgb(36, 33, 44)
-                        } else {
-                            Color32::WHITE
-                        },
-                        (look.bar_alpha(p.is_dark) * 0.85).clamp(0.45, 0.88),
-                        p.is_dark,
-                    );
+                    let fill = p
+                        .surface_container_low
+                        .lerp_to_gamma(p.surface_container, hover);
                     painter.rect_filled(rect, R_FULL, fill);
-                    painter.rect_stroke(
-                        rect,
-                        R_FULL,
-                        Stroke::new(
-                            if resp.has_focus() { 2_f32 } else { 1_f32 },
-                            if resp.has_focus() || high_contrast_enabled() {
-                                p.primary
-                            } else if p.is_dark {
-                                Color32::from_white_alpha(
-                                    ((look.border_alpha + hover * 0.14) * 255.0).clamp(0.0, 255.0)
-                                        as u8,
-                                )
-                            } else {
-                                p.outline.gamma_multiply(0.18 + hover * 0.34)
-                            },
-                        ),
-                        egui::StrokeKind::Inside,
-                    );
+                    if resp.has_focus() || high_contrast_enabled() || hover > 0.01 {
+                        painter.rect_stroke(
+                            rect,
+                            R_FULL,
+                            Stroke::new(
+                                if resp.has_focus() { 2_f32 } else { 1_f32 },
+                                if resp.has_focus() || high_contrast_enabled() {
+                                    p.primary
+                                } else {
+                                    p.outline.gamma_multiply(0.24 * hover)
+                                },
+                            ),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
                     paint_icon(
                         painter,
                         egui::Rect::from_center_size(
-                            rect.left_center() + egui::vec2(ICON, 0.),
-                            Vec2::splat(ICON),
+                            rect.left_center() + egui::vec2(16., 0.),
+                            Vec2::splat(15.),
                         ),
                         IconKind::Search,
                         p.on_surface_variant,
                     );
                     let long = width > 290. * text_scale_factor();
                     painter.text(
-                        rect.left_center() + egui::vec2(ROW - XS, 0.),
+                        rect.left_center() + egui::vec2(30., 0.),
                         egui::Align2::LEFT_CENTER,
                         if long {
                             "Search pages and settings"
                         } else {
                             "Search"
                         },
-                        Type::BodyMd.font(),
+                        Type::BodySm.font(),
                         p.on_surface_variant,
                     );
                     painter.text(
-                        rect.right_center() - egui::vec2(LG, 0.),
+                        rect.right_center() - egui::vec2(12., 0.),
                         egui::Align2::RIGHT_CENTER,
                         "Ctrl+K",
-                        Type::LabelMd.font(),
+                        Type::LabelSm.font(),
                         p.on_surface_variant,
                     );
                     if resp.on_hover_cursor(egui::CursorIcon::Text).clicked() {

@@ -60,7 +60,6 @@ impl MeldHopApp {
         }
 
         // Segmented pill group: Chat | Clipboard | History (hug content, right-aligned).
-        let look = active_look();
         let tabs = [
             (WorkspaceSubView::Chat, "Chat"),
             (WorkspaceSubView::Clipboard, "Clipboard"),
@@ -75,21 +74,12 @@ impl MeldHopApp {
                 + SM
         });
         let pill_w = tab_widths.iter().sum::<f32>() + 2. * 2. + 6.;
-        let (pill_rect, _) = ui.allocate_exact_size(egui::vec2(pill_w, 34.), egui::Sense::hover());
-        let pill_fill = visual::frosted_fill(
-            p.surface_container_low,
-            look.card_alpha(p.is_dark),
-            p.is_dark,
-        );
-        ui.painter().rect_filled(pill_rect, R_FULL, pill_fill);
-        let pill_stroke = option_border(&p, look.border_alpha);
-        if pill_stroke != Stroke::NONE {
-            ui.painter()
-                .rect_stroke(pill_rect, R_FULL, pill_stroke, egui::StrokeKind::Inside);
-        }
+        let (pill_rect, _) = ui.allocate_exact_size(egui::vec2(pill_w, 28.), egui::Sense::hover());
+        ui.painter()
+            .rect_filled(pill_rect, R_FULL, p.surface_container_low);
         let mut inner = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(pill_rect.shrink(3.))
+                .max_rect(pill_rect.shrink(2.))
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         inner.spacing_mut().item_spacing.x = 2.;
@@ -113,88 +103,91 @@ impl MeldHopApp {
         let online = self.is_peer_online();
         let reconnect = self.peer.is_some() && !self.saved_only && !online;
         let look = active_look();
-        let header_resp = components::header_bar_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let title = if self.saved_only {
-                "Saved messages"
-            } else if self.peer.is_some() {
-                self.peer_label()
-            } else {
-                "Workspace"
-            };
-            let title = title.to_owned();
-            let stack = ui.available_width()
-                < if self.accessibility.spacious_controls {
-                    820.
+        let header_resp = egui::Frame::new()
+            .inner_margin(Margin::symmetric(XL as i8, 5))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let title = if self.saved_only {
+                    "Saved messages"
+                } else if self.peer.is_some() {
+                    self.peer_label()
                 } else {
-                    630.
-                } * text_scale_factor();
-            let heading = |ui: &mut egui::Ui, app: &mut Self| {
-                let reserved = if stack { 220. } else { 540. };
-                let max_title_w = (ui.available_width() - reserved * text_scale_factor()).max(76.);
-                let title_w = ui
-                    .painter()
-                    .layout_no_wrap(title.clone(), Type::HeadlineLg.font(), p.on_surface)
-                    .size()
-                    .x
-                    .min(max_title_w);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(title_w, SECTION),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.add(
-                            egui::Label::new(RichText::new(&title).role(Type::HeadlineLg))
-                                .truncate(),
-                        )
-                        .on_hover_text(&title);
-                    },
-                );
-                if !app.saved_only && app.peer.is_some() {
-                    let badge = app.status_badge();
-                    components::pill_badge(
-                        ui,
-                        &badge.text,
-                        p.surface_container_high,
-                        p.on_surface_variant,
-                        Some(if online { p.success } else { p.outline }),
+                    "Workspace"
+                };
+                let title = title.to_owned();
+                let stack = ui.available_width()
+                    < if self.accessibility.spacious_controls {
+                        820.
+                    } else {
+                        630.
+                    } * text_scale_factor();
+                let heading = |ui: &mut egui::Ui, app: &mut Self| {
+                    let reserved = if stack { 220. } else { 540. };
+                    let max_title_w =
+                        (ui.available_width() - reserved * text_scale_factor()).max(76.);
+                    let title_w = ui
+                        .painter()
+                        .layout_no_wrap(title.clone(), Type::TitleMd.font(), p.on_surface)
+                        .size()
+                        .x
+                        .min(max_title_w);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(title_w, 30.),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.add(
+                                egui::Label::new(RichText::new(&title).role(Type::TitleMd))
+                                    .truncate(),
+                            )
+                            .on_hover_text(&title);
+                        },
+                    );
+                    if !app.saved_only && app.peer.is_some() {
+                        let badge = app.status_badge();
+                        components::pill_badge(
+                            ui,
+                            &badge.text,
+                            p.surface_container_high,
+                            p.on_surface_variant,
+                            Some(if online { p.success } else { p.outline }),
+                        );
+                    }
+                    if reconnect && compact_reconnect_pill(ui, &p).clicked() {
+                        app.error_banner.clear();
+                        if app.listener_worker.is_none() {
+                            app.ensure_listener(ctx);
+                        } else {
+                            app.trigger_probe(ctx);
+                        }
+                    }
+                };
+                ui.horizontal(|ui| {
+                    heading(ui, self);
+                    if !stack {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            self.workspace_tools(ui)
+                        });
+                    }
+                });
+                if stack {
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            self.workspace_tools(ui)
+                        });
+                    });
+                }
+                if self.workspace_search_open || !self.inbox_search.is_empty() {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.inbox_search)
+                            .hint_text("Search conversation")
+                            .desired_width(ui.available_width()),
                     );
                 }
-                if reconnect && components::primary_button(ui, &p, true, "Reconnect").clicked() {
-                    app.error_banner.clear();
-                    if app.listener_worker.is_none() {
-                        app.ensure_listener(ctx);
-                    } else {
-                        app.trigger_probe(ctx);
-                    }
-                }
-            };
-            ui.horizontal(|ui| {
-                heading(ui, self);
-                if !stack {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        self.workspace_tools(ui)
-                    });
-                }
             });
-            if stack {
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        self.workspace_tools(ui)
-                    });
-                });
-            }
-            if self.workspace_search_open || !self.inbox_search.is_empty() {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.inbox_search)
-                        .hint_text("Search conversation")
-                        .desired_width(ui.available_width()),
-                );
-            }
-        });
         let divider = if p.is_dark {
-            Color32::from_white_alpha((look.border_alpha * 165.0).clamp(10.0, 255.0) as u8)
+            Color32::from_white_alpha((look.border_alpha * 110.0).clamp(8.0, 255.0) as u8)
         } else {
-            Color32::from_black_alpha((look.border_alpha * 120.0).clamp(10.0, 255.0) as u8)
+            Color32::from_black_alpha((look.border_alpha * 85.0).clamp(8.0, 255.0) as u8)
         };
         ui.painter().hline(
             header_resp.response.rect.x_range(),
@@ -332,17 +325,19 @@ impl MeldHopApp {
         }
 
         let today = self.today_local_date();
-        let look = active_look();
-        let show_latest = self.chat_show_latest && !filtered.is_empty();
-        let strip_h = if show_latest { 40. } else { 0. };
 
+        // Option E: the Latest pill docks side-by-side next to the floating composer
+        // capsule so the timeline claims the full height down to the bottom margin.
         let near_bottom = egui::Frame::new()
-            .inner_margin(Margin::symmetric(XL as i8, MD as i8))
+            .inner_margin(Margin {
+                left: XL as i8,
+                right: XL as i8,
+                top: SM as i8,
+                bottom: 4,
+            })
             .show(ui, |ui| {
-                let scroll_h = (ui.available_height() - strip_h).max(120.);
                 let scroll = egui::ScrollArea::vertical()
                     .id_salt("workspace_chat_scroll")
-                    .max_height(scroll_h)
                     .auto_shrink([false, false])
                     .stick_to_bottom(true);
                 let out = scroll.show(ui, |ui| {
@@ -405,21 +400,8 @@ impl MeldHopApp {
                                 ui.painter().rect_filled(
                                     rect,
                                     R_FULL,
-                                    visual::frosted_fill(
-                                        p.surface_container_low,
-                                        look.card_alpha(p.is_dark),
-                                        p.is_dark,
-                                    ),
+                                    p.surface_container_low,
                                 );
-                                let stroke = option_border(&p, look.border_alpha);
-                                if stroke != Stroke::NONE {
-                                    ui.painter().rect_stroke(
-                                        rect,
-                                        R_FULL,
-                                        stroke,
-                                        egui::StrokeKind::Inside,
-                                    );
-                                }
                                 ui.painter().galley(
                                     rect.center() - galley.size() * 0.5,
                                     galley,
@@ -465,25 +447,7 @@ impl MeldHopApp {
                         self.scroll_to_latest_requested = false;
                     }
                 });
-                let near_bottom =
-                    out.state.offset.y + out.inner_rect.height() + RAIL >= out.content_size.y;
-
-                // Dedicated non-overlapping bottom utility row for the Latest jump pill.
-                if show_latest {
-                    ui.add_space(XS);
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width() - SM, 32.),
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            if latest_pill_button(ui, &p).clicked() {
-                                self.scroll_to_latest_requested = true;
-                                self.chat_show_latest = false;
-                            }
-                        },
-                    );
-                }
-
-                near_bottom
+                out.state.offset.y + out.inner_rect.height() + RAIL >= out.content_size.y
             })
             .inner;
 
@@ -1986,6 +1950,17 @@ fn option_border(p: &Palette, alpha: f32) -> Stroke {
     }
 }
 
+fn compact_reconnect_pill(ui: &mut egui::Ui, p: &Palette) -> egui::Response {
+    compact_icon_pill(
+        ui,
+        IconKind::Refresh,
+        "Reconnect",
+        p.primary_container,
+        p.on_primary_container,
+        Stroke::NONE,
+    )
+}
+
 fn segmented_pill_tab(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -1996,7 +1971,7 @@ fn segmented_pill_tab(
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), Type::LabelMd.font(), p.on_surface);
-    let size = egui::vec2(width, 28.);
+    let size = egui::vec2(width, 24.);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
     resp.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label)
@@ -2093,22 +2068,6 @@ fn retry_pill_button(ui: &mut egui::Ui, p: &Palette) -> egui::Response {
         p.error_container,
         p.on_error_container,
         Stroke::NONE,
-    )
-}
-
-fn latest_pill_button(ui: &mut egui::Ui, p: &Palette) -> egui::Response {
-    let look = active_look();
-    compact_icon_pill(
-        ui,
-        IconKind::ArrowDown,
-        "Latest",
-        visual::frosted_fill(
-            p.surface_container_high,
-            (look.card_alpha(p.is_dark) + 0.08).min(1.0),
-            p.is_dark,
-        ),
-        p.on_surface,
-        option_border(p, look.border_alpha * 1.15),
     )
 }
 

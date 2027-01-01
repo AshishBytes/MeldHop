@@ -1885,10 +1885,12 @@ impl MeldHopApp {
         let chat = content_tab == NavTab::Workspace
             && !self.saved_only
             && self.workspace_subview == WorkspaceSubView::Chat;
+        // Option E: sidebar spans full height down to the bottom edge; the centered
+        // floating composer capsule sits only inside the main chat column.
+        self.render_sidebar(ctx, sidebar_width, chat);
         if chat {
             self.render_workspace_composer(ctx);
         }
-        self.render_sidebar(ctx, sidebar_width, chat);
 
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)

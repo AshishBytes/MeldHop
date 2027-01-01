@@ -411,10 +411,6 @@ pub fn stream(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
-pub fn send_button(ui: &mut egui::Ui, p: &Palette, enabled: bool) -> egui::Response {
-    action_pill(ui, p, IconKind::Send, "Send", enabled)
-}
-
 pub fn action_pill(
     ui: &mut egui::Ui,
     p: &Palette,

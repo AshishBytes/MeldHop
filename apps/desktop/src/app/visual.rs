@@ -124,7 +124,8 @@ pub fn paint_backdrop(
             let cy = (v - 0.42) * 2.0;
             let vignette = (1.0 - (cx * cx + cy * cy) * 0.14).clamp(0.72, 1.0);
 
-            let mut color = base.lerp_to_gamma(mixed, (coverage * strength * vignette).clamp(0.0, 0.92));
+            let mut color =
+                base.lerp_to_gamma(mixed, (coverage * strength * vignette).clamp(0.0, 0.92));
 
             // Tiny deterministic ±1 LSB dither to soften 8-bit banding.
             if look.dither {
