@@ -479,7 +479,7 @@ mod fixture {
                             assert_eq!(has_round_region(frame), self.page == 30);
                         }
                         let expected = if self.page == 30 {
-                            egui::vec2(196., 48.)
+                            egui::vec2(394., 56.)
                         } else {
                             egui::vec2(408., 118.)
                         };

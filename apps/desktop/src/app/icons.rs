@@ -32,6 +32,8 @@ pub enum IconKind {
     Info,
     ChevronLeft,
     ChevronRight,
+    ChevronUp,
+    ChevronDown,
     Mini,
     Expand,
     Send,
@@ -351,6 +353,8 @@ pub fn paint_icon(p: &Painter, r: Rect, kind: IconKind, color: Color32) {
         }
         ChevronLeft => line(&[(15., 5.7), (8.7, 12.), (15., 18.3)]),
         ChevronRight => line(&[(9., 5.7), (15.3, 12.), (9., 18.3)]),
+        ChevronUp => line(&[(5.7, 15.), (12., 8.7), (18.3, 15.)]),
+        ChevronDown => line(&[(5.7, 9.), (12., 15.3), (18.3, 9.)]),
         Mini => {
             line(&[
                 (8., 20.),

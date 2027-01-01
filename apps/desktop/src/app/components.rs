@@ -1,28 +1,57 @@
+use super::visual::frosted_fill;
 use super::*;
 
 pub fn surface_card(p: &Palette) -> egui::Frame {
+    let look = active_look();
     let stroke = if high_contrast_enabled() {
         Stroke::new(1.5_f32, p.outline)
+    } else if look.border_alpha > 0.001 {
+        Stroke::new(
+            1.0_f32,
+            if p.is_dark {
+                Color32::from_white_alpha((look.border_alpha * 180.0).clamp(0.0, 255.0) as u8)
+            } else {
+                Color32::from_black_alpha((look.border_alpha * 110.0).clamp(0.0, 255.0) as u8)
+            },
+        )
     } else {
         Stroke::NONE
     };
     egui::Frame::new()
-        .fill(p.surface_container_low)
+        .fill(frosted_fill(
+            p.surface_container_low,
+            look.card_alpha(p.is_dark),
+            p.is_dark,
+        ))
         .stroke(stroke)
-        .corner_radius(R_CARD)
+        .corner_radius(look.card_radius)
         .inner_margin(LG as i8)
 }
 
 pub fn elevated_card(p: &Palette) -> egui::Frame {
+    let look = active_look();
     let stroke = if high_contrast_enabled() {
         Stroke::new(1.5_f32, p.outline)
+    } else if look.border_alpha > 0.001 {
+        Stroke::new(
+            1.0_f32,
+            if p.is_dark {
+                Color32::from_white_alpha((look.border_alpha * 220.0).clamp(0.0, 255.0) as u8)
+            } else {
+                Color32::from_black_alpha((look.border_alpha * 130.0).clamp(0.0, 255.0) as u8)
+            },
+        )
     } else {
         Stroke::NONE
     };
     egui::Frame::new()
-        .fill(p.surface_container)
+        .fill(frosted_fill(
+            p.surface_container,
+            (look.card_alpha(p.is_dark) + 0.05).min(1.0),
+            p.is_dark,
+        ))
         .stroke(stroke)
-        .corner_radius(R_CARD)
+        .corner_radius(look.card_radius)
         .inner_margin(MD as i8)
 }
 
@@ -442,3 +471,7 @@ pub fn action_pill(
         resp
     }
 }
+
+
+
+

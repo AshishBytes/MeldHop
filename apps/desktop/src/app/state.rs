@@ -181,7 +181,7 @@ pub struct MeldHopApp {
     pub(super) navigation: navigation::Navigation,
     pub(super) mini: mini::MiniWindow,
     // The device catalog is independent of the active conversation.
-    theme_catalog: Option<Connection>,
+    pub(super) theme_catalog: Option<Connection>,
     pub custom_hex: String,
     pub theme_name: String,
     pub renaming: Option<usize>,
@@ -448,9 +448,64 @@ impl eframe::App for Startup {
 }
 
 impl MeldHopApp {
+    pub fn theme_file_path(&self) -> PathBuf {
+        theme_file::default_theme_path(&self.root)
+    }
+
+    pub fn sync_theme_file(&mut self, ctx: &egui::Context, force: bool) {
+        if !self.appearance.use_file_theme {
+            if theme_file::get_file_theme().is_some() {
+                theme_file::set_file_theme(None);
+                self.reapply_palette(ctx);
+            }
+            return;
+        }
+        let path = self.theme_file_path();
+        if force {
+            theme_file::reset_watcher();
+        }
+        if let Some(loaded) = theme_file::check_theme_file_changes(&path) {
+            theme_file::set_file_theme(Some(loaded));
+            self.reapply_palette(ctx);
+        }
+    }
+
+    fn reapply_palette(&mut self, ctx: &egui::Context) {
+        let file = self
+            .appearance
+            .use_file_theme
+            .then(theme_file::get_file_theme)
+            .flatten();
+        let look = self.appearance.resolve_look(file.as_ref());
+        theme::set_active_look(look);
+        let dark = match (self.appearance.use_file_theme, file.as_ref().and_then(|f| f.prefers_light())) {
+            (true, Some(light)) => !light,
+            _ => self.appearance.mode.is_dark(),
+        };
+        let next = self.appearance.resolve_palette(dark, file.as_ref());
+        self.palette = next;
+        apply_visuals(ctx, &self.palette);
+        theme::apply_accessibility(ctx, &self.palette, &self.accessibility);
+        self.theme_applied = true;
+    }
+
     pub fn apply_theme(&mut self, ctx: &egui::Context, mode: ThemeMode) {
         self.appearance.mode = mode;
-        let next = self.appearance.accent.palette(mode.is_dark());
+        let file = if self.appearance.use_file_theme {
+            if theme_file::get_file_theme().is_none() {
+                let path = self.theme_file_path();
+                if let Ok(loaded) = theme_file::load_theme_file(&path) {
+                    theme_file::set_file_theme(Some(loaded));
+                }
+            }
+            theme_file::get_file_theme()
+        } else {
+            theme_file::set_file_theme(None);
+            None
+        };
+        let look = self.appearance.resolve_look(file.as_ref());
+        theme::set_active_look(look);
+        let next = self.appearance.resolve_palette(mode.is_dark(), file.as_ref());
         if !self.theme_applied || self.palette != next {
             self.palette = next;
             apply_visuals(ctx, &self.palette);
@@ -1485,21 +1540,33 @@ impl MeldHopApp {
 impl eframe::App for MeldHopApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if !self.theme_applied {
+            let file = if self.appearance.use_file_theme {
+                theme_file::load_theme_file(&self.theme_file_path())
+                    .ok()
+                    .inspect(|f| theme_file::set_file_theme(Some(*f)))
+            } else {
+                None
+            };
+            theme::set_active_look(self.appearance.resolve_look(file.as_ref()));
+            self.palette = self
+                .appearance
+                .resolve_palette(self.appearance.mode.is_dark(), file.as_ref());
             apply_visuals(ctx, &self.palette);
             theme::apply_accessibility(ctx, &self.palette, &self.accessibility);
             self.theme_applied = true;
             if self.tab == NavTab::Files {
                 self.maybe_fetch_phone_roots(ctx);
             }
-        } else if self.appearance.mode == ThemeMode::System
-            && self.last_theme_check.elapsed() >= Duration::from_secs(2)
-        {
+        } else if self.last_theme_check.elapsed() >= Duration::from_millis(1500) {
             self.last_theme_check = Instant::now();
-            let dark = ThemeMode::System.is_dark();
-            if dark != self.palette.is_dark {
-                self.palette = self.appearance.accent.palette(dark);
-                apply_visuals(ctx, &self.palette);
-                theme::apply_accessibility(ctx, &self.palette, &self.accessibility);
+            if self.appearance.use_file_theme {
+                self.sync_theme_file(ctx, false);
+            }
+            if self.appearance.mode == ThemeMode::System {
+                let dark = ThemeMode::System.is_dark();
+                if dark != self.palette.is_dark && !self.appearance.use_file_theme {
+                    self.reapply_palette(ctx);
+                }
             }
         }
 
@@ -1733,23 +1800,48 @@ impl MeldHopApp {
         );
         let sidebar_width = egui::lerp(RAIL..=SIDEBAR, expanded).round();
         let screen = ctx.viewport_rect();
+        let look = active_look();
         let background = ctx.layer_painter(egui::LayerId::background());
         let tinted = self.accessibility.tint_background && !self.accessibility.high_contrast;
-        if tinted {
-            backdrop(&background, screen, &p);
-        } else {
-            background.rect_filled(screen, 0, p.surface);
-        }
-        background.rect_filled(
-            screen.with_max_x(screen.left() + sidebar_width),
-            0,
-            if tinted {
-                p.surface_container_lowest
-                    .gamma_multiply(if p.is_dark { 0.45 } else { 0.54 })
-            } else {
-                p.surface_container_lowest
-            },
+        let animate_bg = visual::backdrop_should_animate(
+            &look,
+            self.accessibility.reduce_motion || !self.accessibility.animated_backgrounds,
+            tinted,
         );
+        if tinted {
+            let now = ctx.input(|i| i.time);
+            backdrop_animated(&background, screen, &p, now, animate_bg);
+            if animate_bg {
+                ctx.request_repaint_after(Duration::from_millis(33));
+            }
+        } else {
+            background.rect_filled(screen, 0, look.canvas(&p));
+        }
+        let sidebar_fill = if tinted {
+            visual::frosted_fill(
+                p.surface_container_lowest,
+                look.sidebar_alpha(p.is_dark),
+                p.is_dark,
+            )
+        } else {
+            p.surface_container_lowest
+        };
+        let sidebar_rect = screen.with_max_x(screen.left() + sidebar_width);
+        background.rect_filled(sidebar_rect, 0, sidebar_fill);
+        if !self.accessibility.high_contrast && look.border_alpha > 0.001 {
+            background.vline(
+                sidebar_rect.right(),
+                sidebar_rect.y_range(),
+                Stroke::new(
+                    1.0_f32,
+                    if p.is_dark {
+                        Color32::from_white_alpha((look.border_alpha * 130.0).clamp(0.0, 255.0) as u8)
+                    } else {
+                        Color32::from_black_alpha((look.border_alpha * 90.0).clamp(0.0, 255.0) as u8)
+                    },
+                ),
+            );
+        }
         chrome::title_bar(ctx, p, Some(self), sidebar_width);
         let incoming_session = crate::device::active_session_info();
         let remote_active = incoming_session.is_some() || self.remote_client_session_id.is_some();

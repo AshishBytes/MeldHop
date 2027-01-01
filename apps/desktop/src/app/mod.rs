@@ -43,7 +43,9 @@ pub mod settings;
 pub mod state;
 pub mod sync;
 pub mod theme;
+pub mod theme_file;
 pub mod transfers;
+pub mod visual;
 pub mod workspace;
 
 #[allow(unused_imports)]
