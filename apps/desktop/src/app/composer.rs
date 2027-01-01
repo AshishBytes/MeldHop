@@ -8,16 +8,12 @@ impl MeldHopApp {
 
         egui::TopBottomPanel::bottom("workspace_composer")
             .show_separator_line(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(CLEAR)
-                    .inner_margin(Margin {
-                        left: XL as i8,
-                        right: XL as i8,
-                        top: 4,
-                        bottom: 10,
-                    }),
-            )
+            .frame(egui::Frame::new().fill(CLEAR).inner_margin(Margin {
+                left: XL as i8,
+                right: XL as i8,
+                top: 4,
+                bottom: 10,
+            }))
             .show(ctx, |ui| {
                 let avail = ui.available_width();
                 let capsule_max = (avail - latest_reserve - SM).clamp(280., 760.);
@@ -96,14 +92,20 @@ impl MeldHopApp {
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Device details")
         });
-        let hover = transition(ui.ctx(), response.id.with("target_chip"), response.hovered());
+        let hover = transition(
+            ui.ctx(),
+            response.id.with("target_chip"),
+            response.hovered(),
+        );
         let fill = p
             .surface_container
             .lerp_to_gamma(p.surface_container_highest, hover * 0.7);
         ui.painter().rect_filled(rect, R_FULL, fill);
         let dot_pos = rect.left_center() + egui::vec2(12., 0.);
         ui.painter().circle_filled(dot_pos, 3.5, badge.dot);
-        let text_area = rect.with_min_x(dot_pos.x + 8.).with_max_x(rect.right() - 8.);
+        let text_area = rect
+            .with_min_x(dot_pos.x + 8.)
+            .with_max_x(rect.right() - 8.);
         ui.painter().with_clip_rect(text_area).text(
             text_area.left_center(),
             egui::Align2::LEFT_CENTER,
@@ -121,7 +123,10 @@ impl MeldHopApp {
         }
         if response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(format!("{name} · {} (click for device details)", badge.text))
+            .on_hover_text(format!(
+                "{name} · {} (click for device details)",
+                badge.text
+            ))
             .clicked()
         {
             self.tab = NavTab::Devices;
@@ -322,14 +327,8 @@ impl MeldHopApp {
                     {
                         self.workspace_subview = WorkspaceSubView::History;
                     }
-                    if compact_composer_icon(
-                        ui,
-                        &p,
-                        IconKind::Mini,
-                        false,
-                        "Mini window (Ctrl+M)",
-                    )
-                    .clicked()
+                    if compact_composer_icon(ui, &p, IconKind::Mini, false, "Mini window (Ctrl+M)")
+                        .clicked()
                     {
                         self.enter_mini(ctx);
                     }
@@ -443,9 +442,11 @@ fn compact_composer_icon(
 }
 
 fn send_capsule_button(ui: &mut egui::Ui, p: &Palette, enabled: bool) -> egui::Response {
-    let galley = ui
-        .painter()
-        .layout_no_wrap("Send".to_owned(), Type::LabelMd.font(), p.on_primary_container);
+    let galley = ui.painter().layout_no_wrap(
+        "Send".to_owned(),
+        Type::LabelMd.font(),
+        p.on_primary_container,
+    );
     let (rect, resp) = ui.allocate_exact_size(
         egui::vec2(galley.size().x + 28., 30.),
         if enabled {
@@ -455,7 +456,11 @@ fn send_capsule_button(ui: &mut egui::Ui, p: &Palette, enabled: bool) -> egui::R
         },
     );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, "Send"));
-    let hover = transition(ui.ctx(), resp.id.with("send_cap"), enabled && resp.hovered());
+    let hover = transition(
+        ui.ctx(),
+        resp.id.with("send_cap"),
+        enabled && resp.hovered(),
+    );
     let (fill, fg) = if enabled {
         (
             p.primary_container
@@ -484,13 +489,11 @@ fn send_capsule_button(ui: &mut egui::Ui, p: &Palette, enabled: bool) -> egui::R
 }
 
 fn latest_dock_button(ui: &mut egui::Ui, p: &Palette) -> egui::Response {
-    let galley = ui
-        .painter()
-        .layout_no_wrap("Latest".to_owned(), Type::LabelSm.font(), p.on_surface);
-    let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(galley.size().x + 34., 32.),
-        egui::Sense::click(),
-    );
+    let galley =
+        ui.painter()
+            .layout_no_wrap("Latest".to_owned(), Type::LabelSm.font(), p.on_surface);
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(galley.size().x + 34., 32.), egui::Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Latest"));
     let hover = transition(ui.ctx(), resp.id.with("latest_dock"), resp.hovered());
     let fill = p

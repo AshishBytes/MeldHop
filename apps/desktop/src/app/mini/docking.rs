@@ -268,8 +268,7 @@ pub(super) fn pill_rect(viewport: Rect, width: f32, alignment: f32) -> Rect {
 /// Expanded card rect inside the `PILL_WINDOW` viewport, anchored above or below the pill.
 pub(super) fn card_rect(viewport: Rect, up: bool, alignment: f32) -> Rect {
     let left = egui::lerp(
-        (viewport.left() + 1.0)
-            ..=(viewport.right() - 1.0 - CARD_SIZE.x).max(viewport.left() + 1.0),
+        (viewport.left() + 1.0)..=(viewport.right() - 1.0 - CARD_SIZE.x).max(viewport.left() + 1.0),
         alignment,
     );
     let top = viewport.top() + 1.0 + if up { 0.0 } else { PILL_PAD };
@@ -287,7 +286,10 @@ pub(super) fn morph_geometry(
     let width = egui::lerp(PILL_REST.x..=PILL_OPEN.x, open_t);
     let small = pill_rect(viewport, width, alignment);
     let card = card_rect(viewport, up, alignment);
-    let rect = Rect::from_min_max(small.min.lerp(card.min, grow_t), small.max.lerp(card.max, grow_t));
+    let rect = Rect::from_min_max(
+        small.min.lerp(card.min, grow_t),
+        small.max.lerp(card.max, grow_t),
+    );
     let radius = egui::lerp((PILL_REST.y * 0.5)..=CARD_RADIUS, grow_t);
     (rect, radius)
 }
@@ -442,7 +444,12 @@ impl Dock {
         ctx.request_repaint();
     }
 
-    fn direction(&mut self, ctx: &egui::Context, allow_swipe: bool, now: f64) -> Option<(Vec2, Vec2)> {
+    fn direction(
+        &mut self,
+        ctx: &egui::Context,
+        allow_swipe: bool,
+        now: f64,
+    ) -> Option<(Vec2, Vec2)> {
         use egui::{Key, Modifiers};
         ctx.input_mut(|input| {
             for (key, dir) in [
@@ -520,7 +527,9 @@ impl Dock {
         };
         let (hovering, dragging, hovering_files, dropped_files, keys) = ctx.input(|i| {
             (
-                i.pointer.hover_pos().is_some_and(|pos| hit_rect.contains(pos)),
+                i.pointer
+                    .hover_pos()
+                    .is_some_and(|pos| hit_rect.contains(pos)),
                 i.pointer.any_down(),
                 !i.raw.hovered_files.is_empty(),
                 !i.raw.dropped_files.is_empty(),
@@ -567,7 +576,14 @@ impl Dock {
                 slide.to = to;
                 slide.snapping = false;
             } else if win.min != to {
-                self.slide = Some(CornerSlide::new(win.min, to, flick, SPRING_RATE, now, false));
+                self.slide = Some(CornerSlide::new(
+                    win.min,
+                    to,
+                    flick,
+                    SPRING_RATE,
+                    now,
+                    false,
+                ));
             }
         }
 
@@ -609,7 +625,9 @@ impl Dock {
                 {
                     let wait = SNAP_DELAY - (now - since);
                     if wait > 0.0 {
-                        ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait.max(0.05)));
+                        ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                            wait.max(0.05),
+                        ));
                     } else {
                         self.card_up = bottom;
                         self.slide = Some(CornerSlide::new(
@@ -649,7 +667,8 @@ impl Dock {
         }
 
         let focused = ctx.memory(|m| m.focused().is_some());
-        let keep_open = review || hovering || dragging || drop_active || keys || menu_open || focused;
+        let keep_open =
+            review || hovering || dragging || drop_active || keys || menu_open || focused;
 
         if !pill_enabled {
             self.outside_since = None;
@@ -746,7 +765,8 @@ mod tests {
         assert_eq!(lower_right, pos2(-472., 730.));
         assert_eq!(corner(work, win, SIZE, vec2(1., 0.)), pos2(-472., 48.));
         let strip = Rect::from_min_size(lower_right, SIZE);
-        let pill = Rect::from_min_size(resize_origin(work, strip, PILL_OUTER_SIZE), PILL_OUTER_SIZE);
+        let pill =
+            Rect::from_min_size(resize_origin(work, strip, PILL_OUTER_SIZE), PILL_OUTER_SIZE);
         assert_eq!(strip.max, pill.max);
         assert_eq!(resize_origin(work, pill, SIZE), lower_right);
     }
@@ -806,7 +826,10 @@ mod tests {
                 .commands
         };
         assert!(frame(&mut dock, 0., SIZE, vec![], vec![], false).is_empty());
-        assert!(frame(&mut dock, 1., SIZE, vec![], vec![], false).contains(&Cmd::InnerSize(PILL_WINDOW)));
+        assert!(
+            frame(&mut dock, 1., SIZE, vec![], vec![], false)
+                .contains(&Cmd::InnerSize(PILL_WINDOW))
+        );
         assert!(dock.pill);
         // Hovering a dragged file over the pill auto-expands into the drop card with zero resize.
         let dragged = vec![egui::HoveredFile::default()];
@@ -822,7 +845,14 @@ mod tests {
 
     #[test]
     fn spring_flick_brakes_smoothly_and_magnetic_snap_works() {
-        let mut slide = CornerSlide::new(pos2(0., 0.), pos2(10., 0.), vec2(5000., 10.), 40., 0., false);
+        let mut slide = CornerSlide::new(
+            pos2(0., 0.),
+            pos2(10., 0.),
+            vec2(5000., 10.),
+            40.,
+            0.,
+            false,
+        );
         assert_eq!(slide.velocity, vec2(400., 0.));
         for step in 1..=30 {
             slide.advance(step as f64 / 120., 40.);
@@ -832,11 +862,21 @@ mod tests {
         let work = Rect::from_min_max(pos2(-1200., 50.), pos2(-200., 850.));
         let size = PILL_OUTER_SIZE;
         assert_eq!(
-            nearest_anchor(work, Rect::from_min_size(pos2(-1170., 70.), size), size, 24.),
+            nearest_anchor(
+                work,
+                Rect::from_min_size(pos2(-1170., 70.), size),
+                size,
+                24.
+            ),
             Some((pos2(-1184., 66.), false))
         );
         assert_eq!(
-            nearest_anchor(work, Rect::from_min_size(pos2(-900., 400.), size), size, 24.),
+            nearest_anchor(
+                work,
+                Rect::from_min_size(pos2(-900., 400.), size),
+                size,
+                24.
+            ),
             None
         );
     }

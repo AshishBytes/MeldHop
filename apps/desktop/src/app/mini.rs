@@ -238,7 +238,13 @@ impl MeldHopApp {
                 let badge = self.status_badge();
                 if self.mini.reviewing && staged > 0 && !active {
                     self.review_mini_files(ui, rect);
-                    visual::paint_specular_border(&painter, rect, 16.0, &p, look.border_alpha * 1.4);
+                    visual::paint_specular_border(
+                        &painter,
+                        rect,
+                        16.0,
+                        &p,
+                        look.border_alpha * 1.4,
+                    );
                     return;
                 }
                 self.mini.reviewing = false;
@@ -310,7 +316,13 @@ impl MeldHopApp {
                         egui::StrokeKind::Inside,
                     );
                 } else {
-                    visual::paint_specular_border(&painter, rect, 16.0, &p, look.border_alpha * 1.4);
+                    visual::paint_specular_border(
+                        &painter,
+                        rect,
+                        16.0,
+                        &p,
+                        look.border_alpha * 1.4,
+                    );
                 }
                 expand_full = expand;
             });
@@ -377,10 +389,7 @@ impl MeldHopApp {
     pub(crate) fn update_mini_shape(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let mini_active = self.mini.active();
         crate::system::sync_window_chrome(frame, self.palette.is_dark, mini_active);
-        crate::system::set_mini_topmost_guard(
-            frame,
-            mini_active && self.accessibility.pin_mini,
-        );
+        crate::system::set_mini_topmost_guard(frame, mini_active && self.accessibility.pin_mini);
         let desired = if !mini_active {
             None
         } else {
@@ -551,7 +560,10 @@ impl MeldHopApp {
                 .max_rect(title_rect)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         )
-        .add(egui::Label::new(RichText::new(title).role(Type::TitleSm).color(p.on_surface)).truncate());
+        .add(
+            egui::Label::new(RichText::new(title).role(Type::TitleSm).color(p.on_surface))
+                .truncate(),
+        );
         ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(sub_rect)
@@ -628,14 +640,8 @@ impl MeldHopApp {
                 self.queue_paths(&files);
                 self.mini.dock.set_card(ctx, true);
             }
-            if components::icon_button(
-                &mut row,
-                &p,
-                IconKind::Clipboard,
-                false,
-                "Review clipboard",
-            )
-            .clicked()
+            if components::icon_button(&mut row, &p, IconKind::Clipboard, false, "Review clipboard")
+                .clicked()
             {
                 self.show_mini_destination(WorkspaceSubView::Chat);
                 self.open_clipboard_modal();
@@ -660,7 +666,8 @@ impl MeldHopApp {
         ui.painter().rect_filled(
             inner,
             16.0,
-            p.primary_container.gamma_multiply(if hovering { 0.24 } else { 0.14 }),
+            p.primary_container
+                .gamma_multiply(if hovering { 0.24 } else { 0.14 }),
         );
         ui.painter().rect_stroke(
             inner,
@@ -811,8 +818,12 @@ impl MeldHopApp {
             info_ui.spacing_mut().item_spacing.y = 6.;
             let title = if paired { self.peer_label() } else { "MeldHop" };
             info_ui.add(
-                egui::Label::new(RichText::new(title).role(Type::HeadlineMd).color(p.on_surface))
-                    .truncate(),
+                egui::Label::new(
+                    RichText::new(title)
+                        .role(Type::HeadlineMd)
+                        .color(p.on_surface),
+                )
+                .truncate(),
             );
             info_ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.;
@@ -855,7 +866,11 @@ impl MeldHopApp {
         resp.context_menu(|ui| {
             let pinned = self.accessibility.pin_mini;
             if ui
-                .button(if pinned { "✓ Keep on top" } else { "Keep on top" })
+                .button(if pinned {
+                    "✓ Keep on top"
+                } else {
+                    "Keep on top"
+                })
                 .clicked()
             {
                 self.accessibility.pin_mini = !pinned;

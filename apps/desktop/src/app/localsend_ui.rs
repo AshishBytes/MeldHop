@@ -75,10 +75,8 @@ impl MeldHopApp {
                     size,
                 } => {
                     if let Some(p) = path {
-                        self.localsend_status_note = format!(
-                            "Received {title} from {sender} ({})",
-                            format_bytes(size)
-                        );
+                        self.localsend_status_note =
+                            format!("Received {title} from {sender} ({})", format_bytes(size));
                         if self.localsend_prefs.auto_finish {
                             self.localsend_pending_approval = None;
                         }
@@ -462,8 +460,7 @@ impl MeldHopApp {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Device alias").role(Type::TitleSm));
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.localsend_prefs.alias)
-                        .desired_width(180.),
+                    egui::TextEdit::singleline(&mut self.localsend_prefs.alias).desired_width(180.),
                 );
                 if components::secondary_button(ui, &p, "Random").clicked() {
                     self.localsend_prefs.alias = crate::localsend_prefs::random_alias();

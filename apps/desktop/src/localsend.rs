@@ -218,7 +218,10 @@ impl LocalSendService {
         let (http_listening, bound_port, note) = match std_listener {
             Some(listener) => {
                 let _ = listener.set_nonblocking(true);
-                let port = listener.local_addr().map(|a| a.port()).unwrap_or(target_port);
+                let port = listener
+                    .local_addr()
+                    .map(|a| a.port())
+                    .unwrap_or(target_port);
                 let shared_http = shared.clone();
                 let mut rx_http = stop_rx.clone();
                 let tx_ev = event_tx.clone();
@@ -484,7 +487,9 @@ impl LocalSendService {
             let mut files_meta: HashMap<String, FileMetaDto> = HashMap::new();
             let mut sources: HashMap<String, UploadSource> = HashMap::new();
             for (idx, p) in paths.into_iter().enumerate() {
-                let Ok(meta) = std::fs::metadata(&p) else { continue };
+                let Ok(meta) = std::fs::metadata(&p) else {
+                    continue;
+                };
                 if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
                     continue;
                 }
@@ -512,7 +517,10 @@ impl LocalSendService {
                 );
                 sources.insert(id, UploadSource::File(p));
             }
-            if let Some(note) = text_note.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
+            if let Some(note) = text_note
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+            {
                 let id = "note0".to_string();
                 let bytes = note.into_bytes();
                 let preview = String::from_utf8_lossy(&bytes).into_owned();
@@ -617,9 +625,8 @@ async fn probe_info(addr: SocketAddrV4) -> Result<Option<LocalSendDevice>> {
     else {
         return Ok(None);
     };
-    let req = format!(
-        "GET /api/localsend/v2/info HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
-    );
+    let req =
+        format!("GET /api/localsend/v2/info HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
     if timeout(Duration::from_millis(350), stream.write_all(req.as_bytes()))
         .await
         .is_err()
@@ -738,8 +745,12 @@ async fn upload_to_peer(
     let prep: PrepareUploadResponse = serde_json::from_slice(&raw[pos + 4..])?;
     let mut sent = 0usize;
     for (file_id, token) in prep.files {
-        let Some(src) = sources.get(&file_id) else { continue };
-        let Some(meta) = files.get(&file_id) else { continue };
+        let Some(src) = sources.get(&file_id) else {
+            continue;
+        };
+        let Some(meta) = files.get(&file_id) else {
+            continue;
+        };
         let mut up = timeout(Duration::from_secs(5), TcpStream::connect(addr))
             .await
             .context("upload connect timeout")??;
@@ -813,9 +824,13 @@ async fn handle_v2_connection(
             write_json(&mut stream, "200 OK", &body).await
         }
         ("POST", "/api/localsend/v2/register") => {
-            let raw = read_exact_bounded(&mut stream, leftover, content_len, MAX_JSON_BYTES).await?;
+            let raw =
+                read_exact_bounded(&mut stream, leftover, content_len, MAX_JSON_BYTES).await?;
             let mut dto: LocalSendDevice = serde_json::from_slice(&raw)?;
-            let own_fp = shared.lock().map(|s| s.fingerprint.clone()).unwrap_or_default();
+            let own_fp = shared
+                .lock()
+                .map(|s| s.fingerprint.clone())
+                .unwrap_or_default();
             if !dto.fingerprint.eq_ignore_ascii_case(&own_fp) {
                 dto.ip = Some(src_ip);
                 dto.last_seen = Some(Instant::now());
@@ -830,7 +845,8 @@ async fn handle_v2_connection(
             write_json(&mut stream, "200 OK", &body).await
         }
         ("POST", "/api/localsend/v2/prepare-upload") => {
-            let raw = read_exact_bounded(&mut stream, leftover, content_len, MAX_JSON_BYTES).await?;
+            let raw =
+                read_exact_bounded(&mut stream, leftover, content_len, MAX_JSON_BYTES).await?;
             let req: PrepareUploadRequest = serde_json::from_slice(&raw)?;
             if req.files.is_empty() || req.files.len() > 100 {
                 return write_text(&mut stream, "400 Bad Request", "Invalid file list").await;
@@ -952,7 +968,8 @@ async fn handle_v2_connection(
             }
             // Handle plain-text LocalSend messages cleanly.
             if meta.file_type == "text/plain" && content_len <= 128 * 1024 {
-                let bytes = read_exact_bounded(&mut stream, leftover, content_len, 128 * 1024).await?;
+                let bytes =
+                    read_exact_bounded(&mut stream, leftover, content_len, 128 * 1024).await?;
                 let text = String::from_utf8_lossy(&bytes).into_owned();
                 if prefs.save_to_history
                     && let Ok(db) = storage::open_db(&root)

@@ -141,10 +141,8 @@ impl FileTheme {
             palette.surface_container_lowest = to_color32(shift_tone(bg, dark, 0.03));
             palette.surface_container_low =
                 to_color32(self.surface.unwrap_or_else(|| shift_tone(bg, dark, 0.06)));
-            palette.surface_container = to_color32(
-                self.menu
-                    .unwrap_or_else(|| shift_tone(bg, dark, 0.10)),
-            );
+            palette.surface_container =
+                to_color32(self.menu.unwrap_or_else(|| shift_tone(bg, dark, 0.10)));
             palette.surface_container_high = to_color32(shift_tone(bg, dark, 0.15));
             palette.surface_container_highest = to_color32(shift_tone(bg, dark, 0.21));
         } else {
@@ -324,7 +322,15 @@ pub fn import_theme_file(src: &Path, dest: &Path) -> anyhow::Result<FileTheme> {
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(dest, format!("# Imported from {}\n{content}\n", src.file_name().and_then(|n| n.to_str()).unwrap_or("theme.json")))?;
+        std::fs::write(
+            dest,
+            format!(
+                "# Imported from {}\n{content}\n",
+                src.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("theme.json")
+            ),
+        )?;
         parsed
     } else {
         let parsed = FileTheme::parse(&raw);
@@ -383,7 +389,11 @@ fn lerp_color(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
 }
 
 fn shift_tone(color: [u8; 3], is_dark: bool, amount: f32) -> [u8; 3] {
-    lerp_color(color, if is_dark { [255, 255, 255] } else { [0, 0, 0] }, amount)
+    lerp_color(
+        color,
+        if is_dark { [255, 255, 255] } else { [0, 0, 0] },
+        amount,
+    )
 }
 
 fn to_color32(rgb: [u8; 3]) -> Color32 {
@@ -482,7 +492,10 @@ mod tests {
         assert!(theme.text_faint.is_some());
         let base = super::super::theme::Accent::Cobalt.palette(true);
         let applied = theme.apply_to_palette(base);
-        assert_eq!(applied.primary_container, Color32::from_rgb(0xff, 0x66, 0x44));
+        assert_eq!(
+            applied.primary_container,
+            Color32::from_rgb(0xff, 0x66, 0x44)
+        );
         assert_eq!(applied.on_surface, Color32::from_rgb(0xf0, 0xf0, 0xf5));
         assert_ne!(applied.primary, applied.on_surface);
     }
@@ -520,6 +533,9 @@ mod tests {
     fn motion_fade_clamped() {
         assert_eq!(FileTheme::parse("motion-fade = 0.1").motion_fade, Some(0.3));
         assert_eq!(FileTheme::parse("motion-fade = 2.0").motion_fade, Some(1.0));
-        assert_eq!(FileTheme::parse("motion-fade = 0.75").motion_fade, Some(0.75));
+        assert_eq!(
+            FileTheme::parse("motion-fade = 0.75").motion_fade,
+            Some(0.75)
+        );
     }
 }

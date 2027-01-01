@@ -396,12 +396,10 @@ impl MeldHopApp {
                                     p.on_surface_variant,
                                 );
                                 let pill_size = egui::vec2(galley.size().x + LG + SM, 24.);
-                                let (rect, _) = ui.allocate_exact_size(pill_size, egui::Sense::hover());
-                                ui.painter().rect_filled(
-                                    rect,
-                                    R_FULL,
-                                    p.surface_container_low,
-                                );
+                                let (rect, _) =
+                                    ui.allocate_exact_size(pill_size, egui::Sense::hover());
+                                ui.painter()
+                                    .rect_filled(rect, R_FULL, p.surface_container_low);
                                 ui.painter().galley(
                                     rect.center() - galley.size() * 0.5,
                                     galley,
@@ -841,9 +839,7 @@ impl MeldHopApp {
                                                 .color(status_col),
                                         );
                                     }
-                                    if item.is_failed()
-                                        && retry_pill_button(ui, &p).clicked()
-                                    {
+                                    if item.is_failed() && retry_pill_button(ui, &p).clicked() {
                                         self.retry_failed_item(ctx, item);
                                     }
                                 }
@@ -1207,8 +1203,9 @@ impl MeldHopApp {
                                         if failed { p.error } else { p.primary },
                                     );
 
-                                    let info_w = (card_w - 44. - MD - if failed { 82. } else { 0. })
-                                        .max(80.);
+                                    let info_w =
+                                        (card_w - 44. - MD - if failed { 82. } else { 0. })
+                                            .max(80.);
                                     ui.allocate_ui_with_layout(
                                         egui::vec2(info_w, 44.),
                                         egui::Layout::top_down(egui::Align::Min),
@@ -1257,7 +1254,8 @@ impl MeldHopApp {
                                                 );
                                             }
                                             if failed {
-                                                let sub = format!("{} · Failed", meta_parts.join(" "));
+                                                let sub =
+                                                    format!("{} · Failed", meta_parts.join(" "));
                                                 ui.label(
                                                     RichText::new(sub)
                                                         .role(Type::LabelSm)
@@ -1982,7 +1980,9 @@ fn segmented_pill_tab(
         .on_surface
         .gamma_multiply(0.07 * hover)
         .lerp_to_gamma(p.surface_container_highest, active);
-    let fg = p.on_surface_variant.lerp_to_gamma(p.on_surface, active.max(hover * 0.5));
+    let fg = p
+        .on_surface_variant
+        .lerp_to_gamma(p.on_surface, active.max(hover * 0.5));
     ui.painter().rect_filled(rect, R_FULL, bg);
     ui.painter()
         .galley_with_override_text_color(rect.center() - galley.size() * 0.5, galley, fg);
