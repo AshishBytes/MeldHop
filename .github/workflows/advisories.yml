@@ -1,0 +1,35 @@
+name: Advisories
+
+# Checks Cargo.lock against the RustSec advisory database.
+# Runs daily (new advisories can arrive with no repo changes) and on dependency updates.
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  pull_request:
+    branches: [main]
+    paths: [Cargo.toml, Cargo.lock, .github/workflows/advisories.yml]
+  push:
+    branches: [main]
+    paths: [Cargo.toml, Cargo.lock, .github/workflows/advisories.yml]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: advisories-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  advisories:
+    name: RustSec advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check advisories
