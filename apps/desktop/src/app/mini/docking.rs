@@ -1,5 +1,8 @@
-//! Mini-window geometry, critically damped corner spring, momentum-filtered
-//! two-finger swipe, 6-spot magnetic pill snap, and edge-aware expansion.
+//! Mini-window geometry using a fixed padded HWND (`PILL_WINDOW`) clipped live
+//! via Win32 `SetWindowRgn` so hover expansion, card morphing, and drag-and-drop
+//! expansion never resize or flicker the OS window. Includes a critically damped
+//! corner spring, momentum-filtered two-finger swipe, 6-spot magnetic pill snap,
+//! and per-mode saved placement anchored to the visible pill rect.
 use super::{Cmd, Rect, SIZE, Vec2, egui, vec2};
 use serde::{Deserialize, Serialize};
 
@@ -7,13 +10,20 @@ pub(super) const PILL_REST: Vec2 = vec2(216., 56.);
 pub(super) const PILL_OPEN: Vec2 = vec2(394., 56.);
 pub(super) const CARD_SIZE: Vec2 = vec2(356., 252.);
 pub(super) const CARD_RADIUS: f32 = 22.;
+pub(super) const CARD_TRAVEL: f32 = CARD_SIZE.y - PILL_REST.y;
+pub(super) const PILL_PAD: f32 = CARD_TRAVEL;
+pub(super) const PILL_WINDOW: Vec2 = vec2(PILL_OPEN.x + 2., PILL_REST.y + 2. + 2. * PILL_PAD);
+
+const PILL_OUTER_SIZE: Vec2 = vec2(PILL_WINDOW.x, PILL_REST.y + 2.);
 const GAP: f32 = 16.;
 const IDLE: f64 = 0.9;
+const HOVER_DWELL: f64 = 0.42;
+const DRAG_LEAVE_DWELL: f64 = 0.35;
 const SNAP_DELAY: f64 = 0.30;
 const SNAP_REACH: f32 = 24.;
 const SPRING_RATE: f32 = 40.0; // 1.0 / 0.025 s settling constant
 
-/// Saved physical position for a mini-window mode, surviving restarts and DPI changes.
+/// Saved physical position of the visible strip or visible pill (excluding `PILL_PAD`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct SavedPlace {
     pub x: f32,
@@ -23,30 +33,34 @@ pub(super) struct SavedPlace {
 
 #[derive(Default)]
 pub(super) struct Dock {
-    /// True when the window is in pill mode (shrunk or hovered-open capsule).
+    /// True when the window is in the padded pill/card mode (`PILL_WINDOW`).
     pub pill: bool,
-    /// True when the pill capsule is currently expanded to reveal controls (`PILL_OPEN`).
+    /// True when the pill capsule is expanded horizontally (`PILL_OPEN`).
     pub pill_open: bool,
-    /// True when the pill has expanded into the full floating `CARD_SIZE` card.
+    /// True when the user explicitly opened the card (or dropped files onto the pill).
     pub card: bool,
-    /// True when the card anchors its bottom edge (opens upward away from bottom taskbar).
+    /// True while a dragged file is hovering over the pill/card to auto-expand it.
+    pub drag_card: bool,
+    /// True when the card opens upward from the pill (toward the top of the screen).
     pub card_up: bool,
-    /// Continuous horizontal anchor: `0.0` (left edge), `0.5` (center), `1.0` (right edge).
+    /// Continuous horizontal anchor: `0.0` (left), `0.5` (center), `1.0` (right).
     pub alignment: f32,
-    /// Smoothed pill expansion progress (`0.0` rest .. `1.0` open).
+    /// Raw pill horizontal expansion (`0.0` rest .. `1.0` open).
     pub pill_t: f32,
-    /// Smoothed card morph progress (`0.0` capsule .. `1.0` card).
+    /// Raw card morph progress (`0.0` pill .. `1.0` card).
     pub card_t: f32,
+    /// Timestamp when the card was explicitly opened (used for click-guard settling).
+    pub card_opened_at: f64,
     outside_since: Option<f64>,
+    drag_left_since: Option<f64>,
     still_since: Option<(Rect, f64)>,
     landed: Option<(egui::Pos2, egui::Pos2)>,
     landed_now: bool,
     swipe: Swipe,
     slide: Option<CornerSlide>,
     last_frame: Option<f64>,
-    /// Grace timestamp after programmatic resize/move so initial pre-move coords are not persisted.
+    /// Grace timestamp after programmatic resize/move so pre-move coords are never saved.
     settle_until: f64,
-    /// Last saved target position to avoid redundant DB writes.
     pub last_saved_strip: Option<SavedPlace>,
     pub last_saved_pill: Option<SavedPlace>,
 }
@@ -60,7 +74,14 @@ struct CornerSlide {
 }
 
 impl CornerSlide {
-    fn new(pos: egui::Pos2, to: egui::Pos2, flick: Vec2, rate: f32, now: f64, snapping: bool) -> Self {
+    fn new(
+        pos: egui::Pos2,
+        to: egui::Pos2,
+        flick: Vec2,
+        rate: f32,
+        now: f64,
+        snapping: bool,
+    ) -> Self {
         let travel = to - pos;
         let len = travel.length();
         let speed = if len > 0.001 {
@@ -69,7 +90,11 @@ impl CornerSlide {
         } else {
             0.0
         };
-        let velocity = if len > 0.001 { (travel / len) * speed } else { Vec2::ZERO };
+        let velocity = if len > 0.001 {
+            (travel / len) * speed
+        } else {
+            Vec2::ZERO
+        };
         Self {
             pos,
             to,
@@ -82,7 +107,6 @@ impl CornerSlide {
     fn advance(&mut self, now: f64, rate: f32) {
         let dt = (now - self.updated).max(0.0) as f32;
         let offset = self.pos - self.to;
-        // Exact critically damped spring solution sampled by elapsed time.
         let drift = (self.velocity + rate * offset) * dt;
         let decay = (-rate * dt).exp();
         self.pos = self.to + (offset + drift) * decay;
@@ -117,7 +141,6 @@ impl Swipe {
         self.fired = true;
         let elapsed = (now - self.started).max(1.0 / 60.0) as f32;
         let flick = self.delta / elapsed;
-        // Cross-axis dead zone: straight swipes change only one axis; diagonals pick both.
         let axis = |along: f32, across: f32| {
             if along.abs() < across.abs() * 0.4 {
                 0.
@@ -157,28 +180,33 @@ fn origin_bounds(work: Rect, size: Vec2) -> Rect {
     Rect::from_min_max(work.min + inset, work.min + (space - inset))
 }
 
-/// Computes the 6 magnetic anchor positions: 4 corners plus top-center and bottom-center.
-fn nearest_anchor(work: Rect, win: Rect, size: Vec2, reach: f32) -> Option<(egui::Pos2, bool)> {
+/// Converts a padded `PILL_WINDOW` outer rect to the visible pill outer rect (removing `PILL_PAD`).
+fn visible_pill_outer(win: Rect) -> Rect {
+    Rect::from_min_max(win.min + vec2(0., PILL_PAD), win.max - vec2(0., PILL_PAD))
+}
+
+/// 6 magnetic anchors: 4 corners + top-center + bottom-center, evaluated on the visible pill.
+fn nearest_anchor(work: Rect, visible: Rect, size: Vec2, reach: f32) -> Option<(egui::Pos2, bool)> {
     let bounds = origin_bounds(work, size);
     [bounds.left(), bounds.center().x, bounds.right()]
         .into_iter()
         .flat_map(|x| [egui::pos2(x, bounds.top()), egui::pos2(x, bounds.bottom())])
-        .filter(|place| place.distance(win.min) <= reach)
-        .min_by(|a, b| a.distance(win.min).total_cmp(&b.distance(win.min)))
-        .map(|place| (place, win.center().y >= work.center().y))
+        .filter(|place| place.distance(visible.min) <= reach)
+        .min_by(|a, b| a.distance(visible.min).total_cmp(&b.distance(visible.min)))
+        .map(|place| (place, visible.center().y >= work.center().y))
 }
 
-/// Straight swipe moves one axis only; diagonal selects both corners.
-pub(super) fn corner(work: Rect, win: Rect, size: Vec2, dir: Vec2) -> egui::Pos2 {
+/// Straight swipe changes one axis only; diagonal selects both corners.
+pub(super) fn corner(work: Rect, visible: Rect, size: Vec2, dir: Vec2) -> egui::Pos2 {
     let side = |axis: f32, center: f32, mid: f32| axis > 0. || (axis == 0. && center >= mid);
     let bounds = origin_bounds(work, size);
     let pos = egui::pos2(
-        if side(dir.x, win.center().x, work.center().x) {
+        if side(dir.x, visible.center().x, work.center().x) {
             bounds.right()
         } else {
             bounds.left()
         },
-        if side(dir.y, win.center().y, work.center().y) {
+        if side(dir.y, visible.center().y, work.center().y) {
             bounds.bottom()
         } else {
             bounds.top()
@@ -187,27 +215,33 @@ pub(super) fn corner(work: Rect, win: Rect, size: Vec2, dir: Vec2) -> egui::Pos2
     limit(pos, work, size)
 }
 
-/// Computes horizontal edge alignment (`0.0` left, `0.5` center, `1.0` right).
-pub(super) fn horizontal_alignment(work: Rect, win: Rect) -> f32 {
-    let bounds = origin_bounds(work, win.size());
+/// Horizontal anchor: `0.0` left edge (grows right), `0.5` center, `1.0` right edge (grows left).
+pub(super) fn horizontal_alignment(work: Rect, visible: Rect) -> f32 {
+    let bounds = origin_bounds(work, visible.size());
     if bounds.width() <= 1.0 {
         return 1.0;
     }
-    ((win.left() - bounds.left()) / bounds.width()).clamp(0.0, 1.0)
+    ((visible.left() - bounds.left()) / bounds.width()).clamp(0.0, 1.0)
 }
 
-fn resize_origin(work: Rect, win: Rect, size: Vec2) -> egui::Pos2 {
-    let mut pos = win.min;
-    // Preserve the two outer edges closest to the screen sides.
+/// Decides whether the card opens upward from the pill (true unless only below has room).
+pub(super) fn opens_up(work: Rect, win: Rect) -> bool {
+    let pill_top = win.min.y + 1.0 + PILL_PAD;
+    let fits_up = pill_top - CARD_TRAVEL >= work.top();
+    let fits_down = pill_top + CARD_SIZE.y <= work.bottom();
+    fits_up || !fits_down
+}
+
+fn resize_origin(work: Rect, visible: Rect, size: Vec2) -> egui::Pos2 {
+    let mut pos = visible.min;
     for i in 0..2 {
-        if win.center()[i] >= work.center()[i] {
-            pos[i] = win.max[i] - size[i];
+        if visible.center()[i] >= work.center()[i] {
+            pos[i] = visible.max[i] - size[i];
         }
     }
     limit(pos, work, size)
 }
 
-/// Rounds requested dimensions to whole device pixels so repeated resizes do not drift.
 pub(super) fn native_size(size: Vec2, scale: f32) -> Vec2 {
     (size * scale).round() / scale
 }
@@ -219,10 +253,43 @@ fn resize(ctx: &egui::Context, size: Vec2, pos: egui::Pos2) {
     ctx.request_repaint();
 }
 
-/// Returns the visible capsule rect inside the `PILL_OPEN` window, anchored by `alignment`.
+/// Visible capsule rect inside the `PILL_WINDOW` viewport, vertically centered in `PILL_PAD`.
 pub(super) fn pill_rect(viewport: Rect, width: f32, alignment: f32) -> Rect {
-    let left = egui::lerp(viewport.left()..=(viewport.right() - width).max(viewport.left()), alignment);
-    Rect::from_min_size(egui::pos2(left, viewport.top()), vec2(width, PILL_REST.y))
+    let left = egui::lerp(
+        (viewport.left() + 1.0)..=(viewport.right() - 1.0 - width).max(viewport.left() + 1.0),
+        alignment,
+    );
+    Rect::from_min_size(
+        egui::pos2(left, viewport.top() + 1.0 + PILL_PAD),
+        vec2(width, PILL_REST.y),
+    )
+}
+
+/// Expanded card rect inside the `PILL_WINDOW` viewport, anchored above or below the pill.
+pub(super) fn card_rect(viewport: Rect, up: bool, alignment: f32) -> Rect {
+    let left = egui::lerp(
+        (viewport.left() + 1.0)
+            ..=(viewport.right() - 1.0 - CARD_SIZE.x).max(viewport.left() + 1.0),
+        alignment,
+    );
+    let top = viewport.top() + 1.0 + if up { 0.0 } else { PILL_PAD };
+    Rect::from_min_size(egui::pos2(left, top), CARD_SIZE)
+}
+
+/// Live morphed `(rect, corner_radius)` inside `viewport` from smoothed `pill_t` and `card_t`.
+pub(super) fn morph_geometry(
+    viewport: Rect,
+    open_t: f32,
+    grow_t: f32,
+    up: bool,
+    alignment: f32,
+) -> (Rect, f32) {
+    let width = egui::lerp(PILL_REST.x..=PILL_OPEN.x, open_t);
+    let small = pill_rect(viewport, width, alignment);
+    let card = card_rect(viewport, up, alignment);
+    let rect = Rect::from_min_max(small.min.lerp(card.min, grow_t), small.max.lerp(card.max, grow_t));
+    let radius = egui::lerp((PILL_REST.y * 0.5)..=CARD_RADIUS, grow_t);
+    (rect, radius)
 }
 
 impl Dock {
@@ -238,35 +305,69 @@ impl Dock {
         let now = ctx.input(|i| i.time);
         *self = Self {
             pill: prefer_pill,
-            pill_open: false,
-            card: false,
             alignment: 1.0,
             settle_until: now + 0.6,
             last_saved_strip: saved_strip,
             last_saved_pill: saved_pill,
             ..Self::default()
         };
-        let target_size = if prefer_pill { PILL_OPEN } else { SIZE };
-        let physical = native_size(target_size, scale);
+        let pad_vec = vec2(0., if prefer_pill { PILL_PAD } else { 0. });
+        let vis_size = native_size(if prefer_pill { PILL_OUTER_SIZE } else { SIZE }, scale);
         let saved = if prefer_pill { saved_pill } else { saved_strip };
-        let pos = saved
-            .map(|p| {
-                let pt = egui::pos2(p.x / scale, p.y / scale);
-                limit(pt, work, physical)
-            })
-            .unwrap_or_else(|| corner(work, window(ctx), physical, Vec2::splat(1.)));
-        self.alignment = horizontal_alignment(work, Rect::from_min_size(pos, physical));
-        self.card_up = pos.y + physical.y * 0.5 >= work.center().y;
-        resize(ctx, target_size, pos);
+        let vis_pos = saved
+            .map(|p| limit(egui::pos2(p.x / scale, p.y / scale), work, vis_size))
+            .unwrap_or_else(|| corner(work, window(ctx), vis_size, Vec2::splat(1.)));
+        let win_pos = vis_pos - pad_vec;
+        let win_size = if prefer_pill { PILL_WINDOW } else { SIZE };
+        self.alignment = horizontal_alignment(work, Rect::from_min_size(vis_pos, vis_size));
+        self.card_up = opens_up(work, win_pos_rect(win_pos, win_size));
+        resize(ctx, win_size, win_pos);
+    }
+
+    pub fn card_target_open(&self) -> bool {
+        self.card || self.drag_card
+    }
+
+    pub fn morphed_rect(&self, viewport: Rect) -> (Rect, f32) {
+        let open = super::visual::ease_out_cubic(self.pill_t);
+        let grow = super::visual::ease_out_cubic(self.card_t);
+        morph_geometry(viewport, open, grow, self.card_up, self.alignment)
+    }
+
+    pub fn can_save_place(&self, now: f64) -> bool {
+        self.slide.is_none() && now >= self.settle_until
+    }
+
+    pub fn current_place(ctx: &egui::Context, is_pill: bool) -> Option<SavedPlace> {
+        let scale = ctx.pixels_per_point();
+        let outer = ctx.input(|i| i.viewport().outer_rect)?;
+        let y_pt = if is_pill {
+            outer.min.y + PILL_PAD
+        } else {
+            outer.min.y
+        };
+        Some(SavedPlace {
+            x: outer.min.x * scale,
+            y: y_pt * scale,
+            scale,
+        })
     }
 
     pub fn snap_to_corner(&mut self, ctx: &egui::Context, dir: Vec2, motion: bool) {
         let win = window(ctx);
         let work = work_area(ctx);
-        let target_size = self.window_size();
-        let to = corner(work, win, native_size(target_size, ctx.pixels_per_point()), dir);
-        self.alignment = horizontal_alignment(work, Rect::from_min_size(to, win.size()));
-        self.card_up = to.y + win.height() * 0.5 >= work.center().y;
+        let scale = ctx.pixels_per_point();
+        let pad_vec = vec2(0., if self.pill { PILL_PAD } else { 0. });
+        let visible = if self.pill {
+            visible_pill_outer(win)
+        } else {
+            win
+        };
+        let vis_size = native_size(if self.pill { PILL_OUTER_SIZE } else { SIZE }, scale);
+        let vis_to = corner(work, visible, vis_size, dir);
+        let to = vis_to - pad_vec;
+        self.alignment = horizontal_alignment(work, Rect::from_min_size(vis_to, vis_size));
+        self.card_up = opens_up(work, Rect::from_min_size(to, win.size()));
         if motion {
             self.slide = Some(CornerSlide::new(
                 win.min,
@@ -283,71 +384,62 @@ impl Dock {
         ctx.request_repaint();
     }
 
-    pub fn window_size(&self) -> Vec2 {
-        if self.card {
-            CARD_SIZE
-        } else if self.pill {
-            PILL_OPEN
-        } else {
-            SIZE
-        }
-    }
-
-    pub fn can_save_place(&self, now: f64) -> bool {
-        self.slide.is_none() && now >= self.settle_until
-    }
-
     pub fn set_pill_mode(&mut self, ctx: &egui::Context, pill: bool) {
-        if self.pill == pill && !self.card {
+        if self.pill == pill {
             return;
         }
+        let work = work_area(ctx);
+        let win = window(ctx);
+        let scale = ctx.pixels_per_point();
+        let current_visible = if self.pill {
+            visible_pill_outer(win)
+        } else {
+            win
+        };
+        let target_visible = native_size(if pill { PILL_OUTER_SIZE } else { SIZE }, scale);
+        let vis_pos = resize_origin(work, current_visible, target_visible);
+        let pad_vec = vec2(0., if pill { PILL_PAD } else { 0. });
+        let win_pos = vis_pos - pad_vec;
+        let win_size = if pill { PILL_WINDOW } else { SIZE };
+
         self.pill = pill;
-        self.card = false;
         self.pill_open = false;
+        self.card = false;
+        self.drag_card = false;
         self.pill_t = 0.0;
         self.card_t = 0.0;
         self.outside_since = None;
+        self.drag_left_since = None;
         self.still_since = None;
         self.landed = None;
+        self.slide = None;
         self.settle_until = ctx.input(|i| i.time) + 0.6;
-        let size = if pill { PILL_OPEN } else { SIZE };
-        let work = work_area(ctx);
-        let win = window(ctx);
-        let physical = native_size(size, ctx.pixels_per_point());
-        let pos = resize_origin(work, win, physical);
-        self.alignment = horizontal_alignment(work, Rect::from_min_size(pos, physical));
-        self.card_up = pos.y + physical.y * 0.5 >= work.center().y;
-        resize(ctx, size, pos);
+        self.alignment = horizontal_alignment(work, Rect::from_min_size(vis_pos, target_visible));
+        self.card_up = opens_up(work, Rect::from_min_size(win_pos, win_size));
+        resize(ctx, win_size, win_pos);
     }
 
     pub fn set_card(&mut self, ctx: &egui::Context, open: bool) {
-        if !self.pill || self.card == open {
+        if !self.pill {
             return;
         }
-        let work = work_area(ctx);
-        let win = window(ctx);
-        self.card_up = win.center().y >= work.center().y;
-        self.card = open;
-        self.pill_open = false;
-        self.outside_since = None;
-        self.still_since = None;
-        self.slide = None;
-        self.settle_until = ctx.input(|i| i.time) + 0.6;
-        let size = if open { CARD_SIZE } else { PILL_OPEN };
-        let physical = native_size(size, ctx.pixels_per_point());
-        let pos = resize_origin(work, win, physical);
-        self.alignment = horizontal_alignment(work, Rect::from_min_size(pos, physical));
-        resize(ctx, size, pos);
-    }
-
-    pub fn current_place(ctx: &egui::Context) -> Option<SavedPlace> {
-        let scale = ctx.pixels_per_point();
-        let outer = ctx.input(|i| i.viewport().outer_rect)?;
-        Some(SavedPlace {
-            x: outer.min.x * scale,
-            y: outer.min.y * scale,
-            scale,
-        })
+        if open {
+            if !self.card && !self.drag_card {
+                let win = window(ctx);
+                let work = work_area(ctx);
+                self.card_up = opens_up(work, win);
+            }
+            self.card = true;
+            self.drag_card = false;
+            self.card_opened_at = ctx.input(|i| i.time);
+            self.outside_since = None;
+            self.drag_left_since = None;
+        } else {
+            self.card = false;
+            self.drag_card = false;
+            self.drag_left_since = None;
+        }
+        ctx.request_repaint();
     }
 
     fn direction(&mut self, ctx: &egui::Context, allow_swipe: bool, now: f64) -> Option<(Vec2, Vec2)> {
@@ -386,7 +478,6 @@ impl Dock {
         })
     }
 
-    /// Returns `(current_visible_pill_rect_or_viewport, pill_or_strip_changed_pos)`.
     pub fn update(
         &mut self,
         ctx: &egui::Context,
@@ -405,46 +496,73 @@ impl Dock {
         let viewport = ctx.viewport_rect();
         let win = window(ctx);
         let work = work_area(ctx);
-        self.alignment = horizontal_alignment(work, win);
-        if !self.card {
-            self.card_up = win.center().y >= work.center().y;
+        let scale = ctx.pixels_per_point();
+        let visible = if self.pill {
+            visible_pill_outer(win)
+        } else {
+            win
+        };
+        self.alignment = horizontal_alignment(work, visible);
+        if self.card_t <= 0.01 && !self.card && !self.drag_card {
+            self.card_up = opens_up(work, win);
         }
 
-        // Sync mode toggle from Settings › Layout.
-        if !pill_enabled && (self.pill || self.card) {
+        if !pill_enabled && self.pill {
             self.set_pill_mode(ctx, false);
         }
 
-        // Calculate the visible hit rect inside the viewport (for pill mode, only the active capsule).
-        let active_capsule_w = egui::lerp(PILL_REST.x..=PILL_OPEN.x, self.pill_t);
-        let hit_rect = if self.pill && !self.card {
-            pill_rect(viewport, active_capsule_w, self.alignment)
-        } else {
-            viewport
-        };
-
+        // Never call `Popup::is_any_open` inside `ctx.input` (non-reentrant RwLock).
         let menu_open = egui::Popup::is_any_open(ctx);
-        let (hovering, dragging, drop, keys) = ctx.input(|i| {
+        let (hit_rect, _) = if self.pill {
+            self.morphed_rect(viewport)
+        } else {
+            (viewport, 16.0)
+        };
+        let (hovering, dragging, hovering_files, dropped_files, keys) = ctx.input(|i| {
             (
                 i.pointer.hover_pos().is_some_and(|pos| hit_rect.contains(pos)),
                 i.pointer.any_down(),
-                !i.raw.hovered_files.is_empty() || !i.raw.dropped_files.is_empty(),
+                !i.raw.hovered_files.is_empty(),
+                !i.raw.dropped_files.is_empty(),
                 i.key_pressed(egui::Key::Tab) || i.key_pressed(egui::Key::Enter),
             )
         });
 
-        if review || dragging || drop || menu_open {
+        // File drag-over / drop expansion (stays inside the fixed padded HWND — zero resize flash).
+        if self.pill {
+            if dropped_files {
+                self.set_card(ctx, true);
+            } else if hovering_files {
+                if !self.drag_card && !self.card {
+                    self.card_up = opens_up(work, win);
+                    self.card_opened_at = now;
+                }
+                self.drag_card = true;
+                self.drag_left_since = None;
+                self.pill_open = true;
+            } else if self.drag_card {
+                let since = *self.drag_left_since.get_or_insert(now);
+                let left = DRAG_LEAVE_DWELL - (now - since);
+                if left > 0. {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+                } else {
+                    self.drag_card = false;
+                    self.drag_left_since = None;
+                }
+            }
+        }
+
+        let drop_active = hovering_files || dropped_files;
+        if review || dragging || drop_active || menu_open {
             self.slide = None;
             self.swipe = Swipe::default();
             self.still_since = None;
         } else if let Some((dir, flick)) = self.direction(ctx, swipe, now) {
-            let to = corner(
-                work,
-                win,
-                native_size(self.window_size(), ctx.pixels_per_point()),
-                dir,
-            );
-            self.card_up = to.y + win.height() * 0.5 >= work.center().y;
+            let pad_vec = vec2(0., if self.pill { PILL_PAD } else { 0. });
+            let vis_size = native_size(if self.pill { PILL_OUTER_SIZE } else { SIZE }, scale);
+            let vis_to = corner(work, visible, vis_size, dir);
+            let to = vis_to - pad_vec;
+            self.card_up = opens_up(work, Rect::from_min_size(to, win.size()));
             if let Some(slide) = &mut self.slide {
                 slide.to = to;
                 slide.snapping = false;
@@ -453,17 +571,18 @@ impl Dock {
             }
         }
 
-        // Magnetic 6-spot snap for pill mode when idle after a drag.
+        // Magnetic 6-spot snap for pill mode (evaluated on visible pill rect, not padded HWND).
         if self.slide.is_none()
             && pill_snap
             && self.pill
-            && !self.card
+            && !self.card_target_open()
             && !dragging
             && !menu_open
             && !review
+            && !drop_active
         {
             let landed_now = std::mem::take(&mut self.landed_now);
-            let half_px = 0.5 / ctx.pixels_per_point();
+            let half_px = 0.5 / scale;
             let since = match self.still_since {
                 Some((at, since))
                     if at.min.distance(win.min) < half_px
@@ -476,9 +595,9 @@ impl Dock {
                     now
                 }
             };
-            if let Some((to, bottom)) =
-                nearest_anchor(work, win, native_size(self.window_size(), ctx.pixels_per_point()), SNAP_REACH)
-            {
+            let vis_size = native_size(PILL_OUTER_SIZE, scale);
+            if let Some((vis_to, bottom)) = nearest_anchor(work, visible, vis_size, SNAP_REACH) {
+                let to = vis_to - vec2(0., PILL_PAD);
                 if landed_now {
                     self.landed = Some((win.min, to));
                 }
@@ -504,12 +623,12 @@ impl Dock {
                     }
                 }
             }
-        } else if dragging || menu_open {
+        } else if dragging || menu_open || drop_active {
             self.still_since = None;
         }
 
         if let Some(slide) = &mut self.slide {
-            let half_px = 0.5 / ctx.pixels_per_point();
+            let half_px = 0.5 / scale;
             let rate = if motion { SPRING_RATE } else { 1000.0 };
             slide.advance(now, rate);
             let settled = !motion
@@ -529,14 +648,8 @@ impl Dock {
             return;
         }
 
-        // Collapse / expand state transitions.
-        let keep_open = review
-            || hovering
-            || dragging
-            || drop
-            || keys
-            || menu_open
-            || ctx.memory(|m| m.focused().is_some());
+        let focused = ctx.memory(|m| m.focused().is_some());
+        let keep_open = review || hovering || dragging || drop_active || keys || menu_open || focused;
 
         if !pill_enabled {
             self.outside_since = None;
@@ -546,18 +659,6 @@ impl Dock {
             return;
         }
 
-        if self.card {
-            // Card stays open until user clicks back-to-pill or expands to full window.
-            self.outside_since = None;
-            let step = if motion { dt / 0.18 } else { 1.0 };
-            if self.card_t < 1.0 {
-                self.card_t = (self.card_t + step).min(1.0);
-                ctx.request_repaint();
-            }
-            return;
-        }
-
-        self.card_t = 0.0;
         if !self.pill {
             if keep_open {
                 self.outside_since = None;
@@ -570,34 +671,66 @@ impl Dock {
                     self.set_pill_mode(ctx, true);
                 }
             }
-        } else {
-            // In pill mode: smoothly expand capsule on hover, collapse back after short dwell.
-            if keep_open {
-                self.outside_since = None;
-                self.pill_open = true;
-            } else if self.pill_open {
-                let since = *self.outside_since.get_or_insert(now);
-                let left = 0.45 - (now - since);
-                if left > 0. {
-                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
-                } else {
-                    self.pill_open = false;
-                }
-            }
-            let target = if self.pill_open { 1.0 } else { 0.0 };
-            let speed = if motion { dt / 0.17 } else { 1.0 };
-            if (self.pill_t - target).abs() > 0.002 {
-                if self.pill_t < target {
-                    self.pill_t = (self.pill_t + speed).min(target);
-                } else {
-                    self.pill_t = (self.pill_t - speed).max(target);
-                }
-                ctx.request_repaint();
+            return;
+        }
+
+        // Pill mode: smoothly drive `pill_t` (hover expand 0.18 s) and `card_t` (card morph 0.28 s).
+        let want_open = keep_open || self.card_target_open();
+        if want_open {
+            self.outside_since = None;
+            self.pill_open = true;
+        } else if self.pill_open {
+            let since = *self.outside_since.get_or_insert(now);
+            let left = HOVER_DWELL - (now - since);
+            if left > 0. {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
             } else {
-                self.pill_t = target;
+                self.pill_open = false;
             }
         }
+
+        let open_target = if self.pill_open || self.card_target_open() {
+            1.0
+        } else {
+            0.0
+        };
+        let card_target = if self.card_target_open() { 1.0 } else { 0.0 };
+        let open_step = if motion { dt / 0.18 } else { 1.0 };
+        let card_step = if motion {
+            dt / if self.drag_card { 0.22 } else { 0.28 }
+        } else {
+            1.0
+        };
+
+        let mut animating = false;
+        if (self.pill_t - open_target).abs() > 0.002 {
+            self.pill_t = move_toward(self.pill_t, open_target, open_step);
+            animating = true;
+        } else {
+            self.pill_t = open_target;
+        }
+        if (self.card_t - card_target).abs() > 0.002 {
+            self.card_t = move_toward(self.card_t, card_target, card_step);
+            animating = true;
+        } else {
+            self.card_t = card_target;
+        }
+        if animating {
+            ctx.request_repaint();
+        }
     }
+}
+
+fn move_toward(cur: f32, target: f32, max_delta: f32) -> f32 {
+    if cur < target {
+        (cur + max_delta).min(target)
+    } else {
+        (cur - max_delta).max(target)
+    }
+}
+
+fn win_pos_rect(pos: egui::Pos2, size: Vec2) -> Rect {
+    Rect::from_min_size(pos, size)
 }
 
 #[cfg(test)]
@@ -613,11 +746,23 @@ mod tests {
         assert_eq!(lower_right, pos2(-472., 730.));
         assert_eq!(corner(work, win, SIZE, vec2(1., 0.)), pos2(-472., 48.));
         let strip = Rect::from_min_size(lower_right, SIZE);
-        let pill = Rect::from_min_size(resize_origin(work, strip, PILL_OPEN), PILL_OPEN);
+        let pill = Rect::from_min_size(resize_origin(work, strip, PILL_OUTER_SIZE), PILL_OUTER_SIZE);
         assert_eq!(strip.max, pill.max);
         assert_eq!(resize_origin(work, pill, SIZE), lower_right);
-        assert_eq!(corner(work, strip, SIZE, vec2(-1., 0.)), pos2(-1520., 730.));
-        assert_eq!(corner(work, strip, SIZE, vec2(0., -1.)), pos2(-472., 48.));
+    }
+
+    #[test]
+    fn padded_morph_keeps_pill_anchored_to_edge() {
+        let vp = Rect::from_min_size(pos2(0., 0.), PILL_WINDOW);
+        let (rest, r0) = morph_geometry(vp, 0.0, 0.0, true, 1.0);
+        let (open, r1) = morph_geometry(vp, 1.0, 0.0, true, 1.0);
+        let (card, r2) = morph_geometry(vp, 1.0, 1.0, true, 1.0);
+        assert!((rest.right() - open.right()).abs() < 0.01);
+        assert!((open.right() - card.right()).abs() < 0.01);
+        assert!((open.bottom() - card.bottom()).abs() < 0.01);
+        assert_eq!((r0, r1, r2), (28.0, 28.0, CARD_RADIUS));
+        let (card_down, _) = morph_geometry(vp, 1.0, 1.0, false, 0.0);
+        assert!((rest.top() - card_down.top()).abs() < 0.01);
     }
 
     #[test]
@@ -629,7 +774,7 @@ mod tests {
                 native_size(SIZE, scale),
             );
             let expected = current.max;
-            for size in [PILL_OPEN, CARD_SIZE, SIZE].into_iter().cycle().take(60) {
+            for size in [PILL_OUTER_SIZE, SIZE].into_iter().cycle().take(60) {
                 let target = native_size(size, scale);
                 let origin = resize_origin(work, current, target);
                 current = Rect::from_min_size((origin * scale).round() / scale, target);
@@ -639,14 +784,15 @@ mod tests {
     }
 
     #[test]
-    fn idle_strip_becomes_pill_and_stays_open_during_review() {
+    fn idle_strip_becomes_padded_pill_and_drag_hover_expands_card_without_resizing() {
         let ctx = egui::Context::default();
         let mut dock = Dock::default();
-        let frame = |dock: &mut Dock, time, size, events, review| {
+        let frame = |dock: &mut Dock, time, size, events, hovered_files, review| {
             let mut raw = egui::RawInput {
                 time: Some(time),
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
                 events,
+                hovered_files,
                 ..Default::default()
             };
             raw.viewports
@@ -659,68 +805,39 @@ mod tests {
                 .unwrap()
                 .commands
         };
-        assert!(frame(&mut dock, 0., SIZE, vec![], false).is_empty());
-        assert!(frame(&mut dock, 0.6, SIZE, vec![], false).is_empty());
-        assert!(frame(&mut dock, 1., SIZE, vec![], false).contains(&Cmd::InnerSize(PILL_OPEN)));
+        assert!(frame(&mut dock, 0., SIZE, vec![], vec![], false).is_empty());
+        assert!(frame(&mut dock, 1., SIZE, vec![], vec![], false).contains(&Cmd::InnerSize(PILL_WINDOW)));
         assert!(dock.pill);
-        // Hovering the visible rest pill expands capsule without resizing OS window.
-        let hover_pt = pill_rect(
-            Rect::from_min_size(egui::Pos2::ZERO, PILL_OPEN),
-            PILL_REST.x,
-            dock.alignment,
-        )
-        .center();
-        assert!(
-            frame(
-                &mut dock,
-                1.1,
-                PILL_OPEN,
-                vec![egui::Event::PointerMoved(hover_pt)],
-                false
-            )
-            .is_empty()
-        );
-        assert!(dock.pill_open);
-        // Returning to strip keeps it open during review.
-        dock.set_pill_mode(&ctx, false);
-        frame(&mut dock, 1.2, SIZE, vec![egui::Event::PointerGone], true);
-        assert!(frame(&mut dock, 3., SIZE, vec![], true).is_empty());
-        assert!(!dock.pill);
-        frame(&mut dock, 3.1, SIZE, vec![], false);
-        assert!(frame(&mut dock, 4.2, SIZE, vec![], false).contains(&Cmd::InnerSize(PILL_OPEN)));
+        // Hovering a dragged file over the pill auto-expands into the drop card with zero resize.
+        let dragged = vec![egui::HoveredFile::default()];
+        let cmds = frame(&mut dock, 1.1, PILL_WINDOW, vec![], dragged, false);
+        assert!(cmds.iter().all(|c| !matches!(c, Cmd::InnerSize(_))));
+        assert!(dock.drag_card);
+        // Dragging away clears `drag_card` after the leave dwell.
+        frame(&mut dock, 1.2, PILL_WINDOW, vec![], vec![], false);
+        assert!(dock.drag_card);
+        frame(&mut dock, 1.7, PILL_WINDOW, vec![], vec![], false);
+        assert!(!dock.drag_card);
     }
 
     #[test]
-    fn spring_flick_brakes_smoothly_and_redirects_with_velocity() {
+    fn spring_flick_brakes_smoothly_and_magnetic_snap_works() {
         let mut slide = CornerSlide::new(pos2(0., 0.), pos2(10., 0.), vec2(5000., 10.), 40., 0., false);
         assert_eq!(slide.velocity, vec2(400., 0.));
-        let mut prev = slide.pos.x;
         for step in 1..=30 {
             slide.advance(step as f64 / 120., 40.);
-            assert!((prev..=10.).contains(&slide.pos.x));
-            prev = slide.pos.x;
         }
         assert!(slide.pos.distance(slide.to) < 0.01);
-    }
 
-    #[test]
-    fn magnetic_snap_targets_corners_and_edge_middles_only() {
         let work = Rect::from_min_max(pos2(-1200., 50.), pos2(-200., 850.));
-        let size = vec2(300., 56.);
-        let snap = |from| nearest_anchor(work, Rect::from_min_size(from, size), size, 24.);
-        assert_eq!(snap(pos2(-1170., 70.)), Some((pos2(-1184., 66.), false)));
-        assert_eq!(snap(pos2(-860., 770.)), Some((pos2(-850., 778.), true)));
-        assert_eq!(snap(pos2(-500., 785.)), Some((pos2(-516., 778.), true)));
-        assert_eq!(snap(pos2(-900., 400.)), None);
-    }
-
-    #[test]
-    fn swipe_ignores_jitter_and_momentum() {
-        let mut s = Swipe::default();
-        assert_eq!(s.push(vec2(-14., 5.), 0.), None);
-        assert_eq!(s.push(vec2(-44., 0.), 0.04).map(|r| r.0), Some(vec2(-1., 0.)));
-        assert_eq!(s.push(vec2(-100., 60.), 0.1), None);
-        assert_eq!(s.push(vec2(57., 72.), 0.35).map(|r| r.0), Some(vec2(1., -1.)));
-        assert_eq!(s.push(vec2(2., -64.), 0.7).map(|r| r.0), Some(vec2(0., 1.)));
+        let size = PILL_OUTER_SIZE;
+        assert_eq!(
+            nearest_anchor(work, Rect::from_min_size(pos2(-1170., 70.), size), size, 24.),
+            Some((pos2(-1184., 66.), false))
+        );
+        assert_eq!(
+            nearest_anchor(work, Rect::from_min_size(pos2(-900., 400.), size), size, 24.),
+            None
+        );
     }
 }

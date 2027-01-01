@@ -46,18 +46,7 @@ mod fixture {
     use crate::{app::*, storage};
 
     fn has_round_region(frame: &eframe::Frame) -> bool {
-        use wgpu::rwh::{HasWindowHandle, RawWindowHandle};
-        #[link(name = "user32")]
-        unsafe extern "system" {
-            fn GetWindowRgnBox(hwnd: isize, rect: *mut [i32; 4]) -> i32;
-        }
-        let RawWindowHandle::Win32(window) = frame.window_handle().unwrap().as_raw() else {
-            unreachable!()
-        };
-        let mut bounds = [0; 4];
-        // SAFETY: The live HWND is ours. RECT is four consecutive Win32 LONGs.
-        // A rounded region is reported as COMPLEXREGION (3).
-        unsafe { GetWindowRgnBox(window.hwnd.get(), &mut bounds) == 3 }
+        crate::system::has_window_region(frame)
     }
 
     pub struct Capture {
@@ -479,7 +468,7 @@ mod fixture {
                             assert_eq!(has_round_region(frame), self.page == 30);
                         }
                         let expected = if self.page == 30 {
-                            egui::vec2(394., 56.)
+                            egui::vec2(396., 450.)
                         } else {
                             egui::vec2(408., 118.)
                         };
