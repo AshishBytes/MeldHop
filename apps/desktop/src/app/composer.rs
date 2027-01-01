@@ -47,7 +47,7 @@ impl MeldHopApp {
                 let free = ui.available_width() - width - gap;
                 let show_history = free > 750.;
                 let tools = if show_history { 100. } else { 52. };
-                let compose = (free - tools).min(880.);
+                let compose = (free - tools).min(STREAM_MAX);
                 let inset = ((free - tools - compose) * 0.5).max(0.);
                 if self.reply_quote.is_some() || !self.staged_files.is_empty() {
                     ui.allocate_ui_with_layout(
@@ -138,8 +138,17 @@ impl MeldHopApp {
         );
         mini::device_tile(ui.painter(), tile, &p, IconKind::Devices);
         let dot = tile.right_bottom() - Vec2::splat(3.);
-        ui.painter()
-            .circle_filled(dot, 7., p.surface_container_lowest);
+        let look = active_look();
+        let dot_ring = visual::frosted_fill(
+            if p.is_dark {
+                p.surface_container_low
+            } else {
+                p.surface_container_lowest
+            },
+            look.bar_alpha(p.is_dark),
+            p.is_dark,
+        );
+        ui.painter().circle_filled(dot, 7., dot_ring);
         ui.painter().circle_filled(dot, 4.5, badge.dot);
         if width > 100. {
             let area = rect.with_min_x(tile.right() + MD);
@@ -275,18 +284,27 @@ impl MeldHopApp {
 
     fn compose_draft(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let p = self.palette;
+        let look = active_look();
+        let pill_fill = if p.is_dark {
+            Color32::from_white_alpha(12)
+        } else {
+            p.surface_container
+        };
+        let pill_stroke = Stroke::new(
+            if high_contrast_enabled() { 1.5_f32 } else { 1.0_f32 },
+            if high_contrast_enabled() {
+                p.outline
+            } else if p.is_dark {
+                Color32::from_white_alpha((look.border_alpha * 190.0).clamp(0.0, 255.0) as u8)
+            } else {
+                Color32::from_black_alpha((look.border_alpha * 120.0).clamp(0.0, 255.0) as u8)
+            },
+        );
         egui::Frame::new()
-            .fill(p.surface_container)
-            .stroke(Stroke::new(
-                1_f32,
-                if high_contrast_enabled() {
-                    p.outline
-                } else {
-                    p.outline.gamma_multiply(0.22)
-                },
-            ))
-            .inner_margin(SM as i8)
-            .corner_radius(26)
+            .fill(pill_fill)
+            .stroke(pill_stroke)
+            .inner_margin(Margin::symmetric(SM as i8, XS as i8))
+            .corner_radius(CornerRadius::same(26))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = SM;
@@ -339,14 +357,12 @@ impl MeldHopApp {
                     let input_w =
                         (ui.available_width() - 110. * text_scale_factor()).max(INPUT_MIN);
                     let input_resp = egui::Frame::new()
-                        .fill(p.surface_container)
-                        .corner_radius(CornerRadius::same(R_CARD))
-                        .inner_margin(Margin::symmetric(MD as i8, SM as i8))
+                        .inner_margin(Margin::symmetric(SM as i8, SM as i8))
                         .show(ui, |ui| {
                             ui.add_sized(
-                                [input_w - XL, XL],
+                                [input_w - LG, XL],
                                 egui::TextEdit::multiline(&mut self.compose_text)
-                                    .desired_width(input_w - XL)
+                                    .desired_width(input_w - LG)
                                     .frame(false)
                                     .hint_text(
                                         RichText::new(if self.peer.is_some() {

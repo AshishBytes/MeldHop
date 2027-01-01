@@ -40,6 +40,8 @@ pub enum IconKind {
     History,
     Attach,
     Stop,
+    Copy,
+    ArrowDown,
 }
 
 pub fn paint_icon(p: &Painter, r: Rect, kind: IconKind, color: Color32) {
@@ -422,6 +424,26 @@ pub fn paint_icon(p: &Painter, r: Rect, kind: IconKind, color: Color32) {
                 2. * s,
                 color,
             );
+        }
+        Copy => {
+            rect(8.5, 8.5, 11.5, 12.5, 2.2);
+            line(&[
+                (15.5, 8.5),
+                (15.5, 5.2),
+                (14.8, 3.8),
+                (13.3, 3.2),
+                (6.2, 3.2),
+                (4.7, 3.8),
+                (4., 5.2),
+                (4., 14.3),
+                (4.7, 15.8),
+                (6.2, 16.5),
+                (8.5, 16.5),
+            ]);
+        }
+        ArrowDown => {
+            line(&[(12., 4.5), (12., 19.)]);
+            line(&[(6.5, 13.5), (12., 19.), (17.5, 13.5)]);
         }
     }
 }
