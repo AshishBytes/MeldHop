@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2027-01-02
+
+Major workspace, LAN discovery, two-way browser sharing, and accessibility update across Windows and Android.
+
+### Added
+- **LocalSend v2 LAN discovery & transfer engine (Desktop + Android):** UDP multicast discovery (`224.0.0.167:53317`), bounded `/24` HTTP scan fallback on Windows, HTTP v2 `/api/localsend/v2/{info,register,prepare-upload,upload,cancel}` endpoints for files and `text/plain` notes, `Single` / `Multiple (1:N)` / `Via link` send modes, favorites (`Star`/`Unstar`), custom device alias, interface allow/block lists, and collapsible troubleshoot & discovery logs.
+- **Receive controls & safety:** Quick Save modes (`Ask first` / `Favorites only` / `Auto-accept all`), optional Receive PIN, custom Windows save folder, Android `MediaStore` Gallery saving (`Pictures/MeldHop`, `Movies/MeldHop`), auto-finish, save-to-history, and optional SHA-256 checksum create/verify toggles.
+- **Two-way Wi-Fi Web drop portal (no APK required):** opt-in LAN HTTP portal supports 0+ shared files, individual and `.zip` downloads, streamed drag-and-drop browser uploads (`POST /upload?name=...`), text/link note submission (`POST /note`), token URL, optional PIN with lockout, Manual Approve / Allow Everyone toggle, expiry timer, one-time download, and QR code on both Desktop and Android.
+- **Android APK sharing:** installed-app picker (Play-Store-friendly `<queries>` intent for `MAIN`/`LAUNCHER`, no `QUERY_ALL_PACKAGES`) to share APKs over Wi-Fi Web links or LocalSend v2.
+- **Easy Access & Accessibility hub (Option B):** quick actions, text size presets, high contrast borders, reduce motion, spacious controls, always-show menus, and status labels/shapes on Windows and Android.
+- **Desktop themes, navigation & floating mini window:** live theme customization, `Ctrl+K` quick finder, always-on-top and saved main-window placement, and morphed pill-to-card floating mini window with drag-and-drop staging.
+
+### Changed
+- **Workspace Option E layout:** slim matte-dark `40 pt` header, edge-to-edge sidebar, compact workspace toolbar, and centered floating matte composer capsule with `↓ Latest` dock button.
+- **Files explorer redesign:** split view, paired-device folder requests, and direct `Web drop (no app)` entry points alongside `Share Wi-Fi link…`.
+
+### Fixed
+- Kept `dev.nexrelay.sender` Android identity, legacy wire identifiers, and pairing/history migrations intact across upgrades.
+
 ## [0.3.2] - 2026-12-30
 
 Cleaner sideloading on Android with a dedicated Core APK, reliability and integrity fixes across desktop and Android, updated TLS dependencies, and refreshed project documentation.
