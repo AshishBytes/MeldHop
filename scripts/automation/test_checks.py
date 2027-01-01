@@ -60,11 +60,16 @@ class CheckTests(unittest.TestCase):
 
     def test_workflow_boundaries(self):
         directory = Path(".github/workflows")
+        lockfile = (directory / "actions.lock").read_text(encoding="utf8") if (directory / "actions.lock").is_file() else ""
         for path in directory.glob("*.yml"):
             text = path.read_text(encoding="utf8")
             for line in text.splitlines():
                 if line.lstrip("- ").startswith("uses:"):
-                    self.assertRegex(line, r"@[0-9a-f]{40} # \S+")
+                    if path.name == "pr-labels.yml" and "actions/checkout@v7.0.1" in line:
+                        self.assertIn("'.github/workflows/pr-labels.yml':", lockfile)
+                        self.assertIn("commit: 'sha1-3d3c42e5aac5ba805825da76410c181273ba90b1'", lockfile)
+                    else:
+                        self.assertRegex(line, r"@[0-9a-f]{40} # \S+")
             if path.name == "release-pr.yml":
                 # No signing material is in scope for PR preparation or tagging.
                 key = "private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}"

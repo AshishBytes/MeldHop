@@ -29,7 +29,8 @@ def classify(paths):
                           ".github/PULL_REQUEST_TEMPLATE.md", ".github/labeler.yml",
                           ".github/dependabot.yml", ".github/release.yml",
                           ".github/workflows/pages.yml", ".github/workflows/meld.yml",
-                          ".github/workflows/stale.yml", ".github/workflows/pr-labels.yml"}):
+                          ".github/workflows/stale.yml", ".github/workflows/pr-labels.yml",
+                          ".github/workflows/advisories.yml"}):
             continue
         else:
             windows = android = True

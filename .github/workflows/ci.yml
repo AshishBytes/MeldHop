@@ -74,13 +74,10 @@ jobs:
         with:
           toolchain: stable
           components: rustfmt, clippy
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: main-windows-${{ runner.os }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'apps/android/**/*.gradle', '.github/workflows/ci.yml') }}
+          shared-key: ci-windows
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Format, lint, test, build CLI and desktop, compile installer
         shell: pwsh
         run: ./scripts/automation/windows.ps1
@@ -111,14 +108,16 @@ jobs:
         with:
           gradle-version: '8.7'
           cache-disabled: true
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-android
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
             ~/.gradle/caches/modules-2/files-2.1
-          key: main-android-${{ runner.os }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'apps/android/**/*.gradle', '.github/workflows/ci.yml') }}
+          key: main-android-gradle-${{ runner.os }}-${{ hashFiles('apps/android/**/*.gradle', '.github/workflows/ci.yml') }}
       - name: Check Android and shared Rust
         run: |
           set -euo pipefail
