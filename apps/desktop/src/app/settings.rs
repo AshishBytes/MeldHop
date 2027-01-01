@@ -425,8 +425,17 @@ impl MeldHopApp {
             for row in VisualStyle::ALL.chunks(columns) {
                 ui.columns(columns, |cols| {
                     for (col, &style) in cols.iter_mut().zip(row) {
-                        let selected = self.appearance.style == style && !self.appearance.use_file_theme;
-                        if visual_style_preview(col, &self.palette, self.appearance.accent, style, selected).clicked() {
+                        let selected =
+                            self.appearance.style == style && !self.appearance.use_file_theme;
+                        if visual_style_preview(
+                            col,
+                            &self.palette,
+                            self.appearance.accent,
+                            style,
+                            selected,
+                        )
+                        .clicked()
+                        {
                             self.appearance.style = style;
                             self.appearance.use_file_theme = false;
                             self.theme_error.clear();
@@ -1819,7 +1828,11 @@ fn visual_style_preview(
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, style.name())
     });
-    let hover = transition(ui.ctx(), response.id.with("style_preview"), response.hovered());
+    let hover = transition(
+        ui.ctx(),
+        response.id.with("style_preview"),
+        response.hovered(),
+    );
     let rect = tile
         .with_max_y(tile.top() + height)
         .translate(vec2(0., -2. * hover));
@@ -1856,7 +1869,14 @@ fn visual_style_preview(
             p.is_dark,
         ),
     );
-    panel(0.075, 0.20, 0.15, 0.09, 3, preview_palette.primary_container);
+    panel(
+        0.075,
+        0.20,
+        0.15,
+        0.09,
+        3,
+        preview_palette.primary_container,
+    );
     for y in [0.36, 0.47, 0.58] {
         panel(
             0.085,
@@ -1874,7 +1894,14 @@ fn visual_style_preview(
         p.is_dark,
     );
     panel(0.32, 0.14, 0.36, 0.22, r_card, card_fill);
-    panel(0.52, 0.41, 0.40, 0.18, r_card, preview_palette.primary_container);
+    panel(
+        0.52,
+        0.41,
+        0.40,
+        0.18,
+        r_card,
+        preview_palette.primary_container,
+    );
     // Floating rounded bottom bar pill.
     panel(
         0.32,
@@ -1888,8 +1915,18 @@ fn visual_style_preview(
             p.is_dark,
         ),
     );
-    painter.circle_filled(point(0.86, 0.80), height * 0.045, preview_palette.primary_container);
-    visual::paint_specular_border(painter, rect, look.card_radius as f32 * 0.8, p, look.border_alpha * 1.4);
+    painter.circle_filled(
+        point(0.86, 0.80),
+        height * 0.045,
+        preview_palette.primary_container,
+    );
+    visual::paint_specular_border(
+        painter,
+        rect,
+        look.card_radius as f32 * 0.8,
+        p,
+        look.border_alpha * 1.4,
+    );
 
     if selected || response.has_focus() || hover > 0. || high_contrast_enabled() {
         let color = if response.has_focus() {

@@ -502,7 +502,10 @@ impl MeldHopApp {
             .flatten();
         let look = self.appearance.resolve_look(file.as_ref());
         theme::set_active_look(look);
-        let dark = match (self.appearance.use_file_theme, file.as_ref().and_then(|f| f.prefers_light())) {
+        let dark = match (
+            self.appearance.use_file_theme,
+            file.as_ref().and_then(|f| f.prefers_light()),
+        ) {
             (true, Some(light)) => !light,
             _ => self.appearance.mode.is_dark(),
         };
@@ -529,7 +532,9 @@ impl MeldHopApp {
         };
         let look = self.appearance.resolve_look(file.as_ref());
         theme::set_active_look(look);
-        let next = self.appearance.resolve_palette(mode.is_dark(), file.as_ref());
+        let next = self
+            .appearance
+            .resolve_palette(mode.is_dark(), file.as_ref());
         if !self.theme_applied || self.palette != next {
             self.palette = next;
             apply_visuals(ctx, &self.palette);

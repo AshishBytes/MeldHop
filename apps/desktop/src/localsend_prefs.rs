@@ -137,7 +137,9 @@ impl LocalSendPrefs {
 
     pub fn sanitize(&mut self) {
         let trimmed = self.alias.trim();
-        if trimmed.is_empty() || trimmed.chars().count() > 48 || trimmed.chars().any(char::is_control)
+        if trimmed.is_empty()
+            || trimmed.chars().count() > 48
+            || trimmed.chars().any(char::is_control)
         {
             self.alias = default_device_alias();
         } else {
@@ -192,7 +194,11 @@ impl LocalSendPrefs {
         if fp.is_empty() {
             return;
         }
-        if let Some(pos) = self.favorites.iter().position(|f| f.eq_ignore_ascii_case(&fp)) {
+        if let Some(pos) = self
+            .favorites
+            .iter()
+            .position(|f| f.eq_ignore_ascii_case(&fp))
+        {
             self.favorites.remove(pos);
         } else {
             self.favorites.push(fp);
@@ -306,7 +312,7 @@ mod tests {
         let mut prefs = LocalSendPrefs {
             quick_save: QuickSaveMode::PairedOnly,
             receive_pin: Some("1234".into()),
-            port: 80, // sanitized back to default
+            port: 80,                          // sanitized back to default
             multicast_group: "1.2.3.4".into(), // not multicast
             ..Default::default()
         };

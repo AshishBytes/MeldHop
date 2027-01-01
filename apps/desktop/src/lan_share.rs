@@ -308,31 +308,25 @@ impl LanShareSession {
 
     pub fn snapshot(&self) -> ShareSnapshot {
         let guard = self.state.lock().ok();
-        let (
-            active,
-            approval_mode,
-            downloads_completed,
-            uploads_completed,
-            status_note,
-            requests,
-        ) = match guard {
-            Some(s) => (
-                s.active,
-                s.approval_mode,
-                s.downloads_completed,
-                s.uploads_completed,
-                s.status_note.clone(),
-                s.requests.clone(),
-            ),
-            None => (
-                false,
-                ApprovalMode::ManualApprove,
-                0,
-                0,
-                "Share unavailable.".into(),
-                Vec::new(),
-            ),
-        };
+        let (active, approval_mode, downloads_completed, uploads_completed, status_note, requests) =
+            match guard {
+                Some(s) => (
+                    s.active,
+                    s.approval_mode,
+                    s.downloads_completed,
+                    s.uploads_completed,
+                    s.status_note.clone(),
+                    s.requests.clone(),
+                ),
+                None => (
+                    false,
+                    ApprovalMode::ManualApprove,
+                    0,
+                    0,
+                    "Share unavailable.".into(),
+                    Vec::new(),
+                ),
+            };
         let expires_in_secs = self
             .cfg
             .expires_at
@@ -835,7 +829,11 @@ async fn handle_client(
     let body = if is_upload_route {
         Vec::new()
     } else {
-        let limit = if is_note_route { 32 * 1024 } else { MAX_BODY_BYTES };
+        let limit = if is_note_route {
+            32 * 1024
+        } else {
+            MAX_BODY_BYTES
+        };
         match read_bounded_body(&mut stream, leftover.clone(), content_len as usize, limit).await {
             Ok(b) => b,
             Err(_) => {

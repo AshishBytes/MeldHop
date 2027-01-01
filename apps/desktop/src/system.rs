@@ -287,7 +287,8 @@ pub(crate) fn set_mini_topmost_guard(frame: &eframe::Frame, on_top: bool) {
     }
 }
 
-type SubclassProc = Option<unsafe extern "system" fn(Hwnd, Uint, usize, isize, usize, usize) -> Lresult>;
+type SubclassProc =
+    Option<unsafe extern "system" fn(Hwnd, Uint, usize, isize, usize, usize) -> Lresult>;
 type SetSubclassFn = unsafe extern "system" fn(Hwnd, SubclassProc, usize, usize) -> Bool;
 type DefSubclassFn = unsafe extern "system" fn(Hwnd, Uint, usize, isize) -> Lresult;
 

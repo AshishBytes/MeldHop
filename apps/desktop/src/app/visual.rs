@@ -86,9 +86,18 @@ pub fn paint_backdrop(
 
     // Three slowly drifting atmospheric lobes inspired by frosted media windows.
     let drift = |freq: f32, offset: f32| (phase * freq + offset).sin();
-    let cool_center = pos2(0.24 + 0.09 * drift(0.85, 0.0), 0.22 + 0.07 * drift(0.62, 1.4));
-    let warm_center = pos2(0.74 + 0.08 * drift(0.71, 2.2), 0.30 + 0.08 * drift(0.54, 0.7));
-    let bloom_center = pos2(0.48 + 0.12 * drift(0.47, 4.1), 0.76 + 0.07 * drift(0.79, 3.0));
+    let cool_center = pos2(
+        0.24 + 0.09 * drift(0.85, 0.0),
+        0.22 + 0.07 * drift(0.62, 1.4),
+    );
+    let warm_center = pos2(
+        0.74 + 0.08 * drift(0.71, 2.2),
+        0.30 + 0.08 * drift(0.54, 0.7),
+    );
+    let bloom_center = pos2(
+        0.48 + 0.12 * drift(0.47, 4.1),
+        0.76 + 0.07 * drift(0.79, 3.0),
+    );
 
     let cool = cool_base.lerp_to_gamma(p.primary_container, if p.is_dark { 0.28 } else { 0.16 });
     let warm = warm_base.lerp_to_gamma(p.secondary_container, if p.is_dark { 0.36 } else { 0.22 });
@@ -232,7 +241,10 @@ mod tests {
     fn easing_functions_are_bounded() {
         for t in [-0.5, 0.0, 0.5, 1.0, 1.5] {
             let cubic = ease_out_cubic(t);
-            assert!((0.0..=1.0).contains(&cubic), "ease_out_cubic({t}) = {cubic}");
+            assert!(
+                (0.0..=1.0).contains(&cubic),
+                "ease_out_cubic({t}) = {cubic}"
+            );
         }
     }
 
