@@ -52,7 +52,11 @@ impl MeldHopApp {
                         let badge = self.status_badge();
 
                         if self.adding_device || self.peer.is_none() {
-                            components::stream(ui, |ui| self.render_pairing_panel(ui, ctx));
+                            components::stream(ui, |ui| {
+                                self.render_pairing_panel(ui, ctx);
+                                ui.add_space(MD);
+                                self.render_nearby_devices_card(ui, ctx);
+                            });
                             return;
                         }
 
@@ -169,6 +173,8 @@ impl MeldHopApp {
                                 self.render_phone_integration_card(ui, ctx, &peer, online);
                                 ui.add_space(MD);
                                 self.render_permissions_card(ui,&peer);
+                                ui.add_space(MD);
+                                self.render_nearby_devices_card(ui, ctx);
                                 return;
                             }
                             ui.columns(2, |cols| {
@@ -181,6 +187,8 @@ impl MeldHopApp {
                                     self.render_permissions_card(ui, &peer);
                                 });
                             });
+                            ui.add_space(MD);
+                            self.render_nearby_devices_card(ui, ctx);
                         }
                     });
             });

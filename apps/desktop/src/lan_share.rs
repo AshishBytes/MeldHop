@@ -51,6 +51,14 @@ pub struct ShareRequestEntry {
 }
 
 #[derive(Clone, Debug)]
+pub struct WebReceivedItem {
+    pub title: String,
+    pub sender: String,
+    pub path: Option<PathBuf>,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug)]
 pub struct ShareSnapshot {
     pub url: String,
     pub file_name: String,
@@ -59,8 +67,10 @@ pub struct ShareSnapshot {
     pub approval_mode: ApprovalMode,
     pub password_enabled: bool,
     pub one_time: bool,
+    pub allow_upload: bool,
     pub expires_in_secs: Option<u64>,
     pub downloads_completed: u32,
+    pub uploads_completed: u32,
     pub active: bool,
     pub status_note: String,
     pub requests: Vec<ShareRequestEntry>,
@@ -81,6 +91,8 @@ struct ShareConfig {
     token: String,
     password_hash: Option<(String, String)>, // (salt_hex, sha256_hex)
     one_time: bool,
+    allow_upload: bool,
+    receive_dir: Option<PathBuf>,
     expires_at: Option<Instant>,
     url: String,
 }
@@ -89,10 +101,18 @@ struct ShareRuntimeState {
     active: bool,
     approval_mode: ApprovalMode,
     downloads_completed: u32,
+    uploads_completed: u32,
     status_note: String,
     requests: Vec<ShareRequestEntry>,
     auth_sessions: Vec<String>,
     failed_auth: HashMap<IpAddr, (u32, Option<Instant>)>,
+    received_queue: Vec<WebReceivedItem>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ShareOptions {
+    pub allow_upload: bool,
+    pub receive_dir: Option<PathBuf>,
 }
 
 pub struct LanShareSession {
@@ -103,8 +123,10 @@ pub struct LanShareSession {
 }
 
 impl LanShareSession {
+    /// Starts a two-way LocalSend-style browser portal (downloads, uploads, and text notes).
+    /// Allows an empty `file_paths` list when `opts.allow_upload` is enabled (no-APK receive mode).
     #[allow(clippy::too_many_arguments)]
-    pub fn start(
+    pub fn start_with_options(
         runtime: &Runtime,
         bind_ip: Ipv4Addr,
         file_paths: Vec<PathBuf>,
@@ -112,6 +134,7 @@ impl LanShareSession {
         approval_mode: ApprovalMode,
         one_time: bool,
         ttl: Option<Duration>,
+        opts: ShareOptions,
     ) -> Result<Self> {
         ensure!(
             !bind_ip.is_loopback() && !bind_ip.is_unspecified(),
@@ -125,6 +148,7 @@ impl LanShareSession {
             approval_mode,
             one_time,
             ttl,
+            opts,
         )
     }
 
@@ -137,8 +161,12 @@ impl LanShareSession {
         approval_mode: ApprovalMode,
         one_time: bool,
         ttl: Option<Duration>,
+        opts: ShareOptions,
     ) -> Result<Self> {
-        ensure!(!file_paths.is_empty(), "Select at least one file to share.");
+        ensure!(
+            !file_paths.is_empty() || opts.allow_upload,
+            "Select at least one file to share or enable browser uploads."
+        );
         let mut files = Vec::with_capacity(file_paths.len());
         let mut used_names = HashSet::new();
         let mut total_size = 0u64;
@@ -163,7 +191,9 @@ impl LanShareSession {
                 size,
             });
         }
-        let summary_name = if files.len() == 1 {
+        let summary_name = if files.is_empty() {
+            "Web drop (receive files & notes)".to_string()
+        } else if files.len() == 1 {
             files[0].display_name.clone()
         } else {
             format!("{} files", files.len())
@@ -196,6 +226,8 @@ impl LanShareSession {
             token,
             password_hash,
             one_time,
+            allow_upload: opts.allow_upload,
+            receive_dir: opts.receive_dir,
             expires_at: ttl.map(|d| Instant::now() + d),
             url,
         });
@@ -203,10 +235,12 @@ impl LanShareSession {
             active: true,
             approval_mode,
             downloads_completed: 0,
+            uploads_completed: 0,
             status_note: "Waiting for devices on your local network.".into(),
             requests: Vec::new(),
             auth_sessions: Vec::new(),
             failed_auth: HashMap::new(),
+            received_queue: Vec::new(),
         }));
         let (stop_tx, mut stop_rx) = watch::channel(false);
 
@@ -274,17 +308,26 @@ impl LanShareSession {
 
     pub fn snapshot(&self) -> ShareSnapshot {
         let guard = self.state.lock().ok();
-        let (active, approval_mode, downloads_completed, status_note, requests) = match guard {
+        let (
+            active,
+            approval_mode,
+            downloads_completed,
+            uploads_completed,
+            status_note,
+            requests,
+        ) = match guard {
             Some(s) => (
                 s.active,
                 s.approval_mode,
                 s.downloads_completed,
+                s.uploads_completed,
                 s.status_note.clone(),
                 s.requests.clone(),
             ),
             None => (
                 false,
                 ApprovalMode::ManualApprove,
+                0,
                 0,
                 "Share unavailable.".into(),
                 Vec::new(),
@@ -302,12 +345,21 @@ impl LanShareSession {
             approval_mode,
             password_enabled: self.cfg.password_hash.is_some(),
             one_time: self.cfg.one_time,
+            allow_upload: self.cfg.allow_upload,
             expires_in_secs,
             downloads_completed,
+            uploads_completed,
             active,
             status_note,
             requests,
         }
+    }
+
+    pub fn drain_received(&self) -> Vec<WebReceivedItem> {
+        self.state
+            .lock()
+            .map(|mut s| std::mem::take(&mut s.received_queue))
+            .unwrap_or_default()
     }
 
     pub fn set_approval_mode(&self, mode: ApprovalMode) {
@@ -616,23 +668,64 @@ fn render_file_list_html(files: &[SharedFileItem], base: &str, req_suffix: &str)
     html
 }
 
+fn render_upload_panel_html(base: &str, req_suffix: &str) -> String {
+    let q = if req_suffix.is_empty() {
+        String::new()
+    } else {
+        format!("?{req_suffix}")
+    };
+    let sep = if req_suffix.is_empty() { "?" } else { "&" };
+    let note_action = format!("{base}/note{q}");
+    let upload_prefix = format!("{base}/upload{q}{sep}name=");
+    format!(
+        "<div class=\"section\"><div class=\"sec-title\">Send to host (no app needed)</div>\
+<label class=\"drop\" id=\"dz\"><input id=\"fp\" type=\"file\" multiple style=\"display:none\">\
+<div><strong>Tap or drop files here</strong><div class=\"sub\">Streams directly over your local Wi-Fi</div></div></label>\
+<div id=\"upstat\" class=\"sub\" style=\"margin-top:8px\"></div>\
+<div id=\"barwrap\" style=\"display:none;height:6px;background:#0d0e12;border-radius:99px;margin-top:6px;overflow:hidden\">\
+<div id=\"bar\" style=\"height:100%;width:0%;background:#3b82f6\"></div></div>\
+<form method=\"post\" action=\"{note_action}\" style=\"margin-top:12px\">\
+<input type=\"text\" name=\"text\" maxlength=\"8192\" placeholder=\"Send a text message or link…\" required>\
+<button class=\"btn btn-alt\" type=\"submit\">Send message</button></form></div>\
+<script>(function(){{var dz=document.getElementById('dz'),fp=document.getElementById('fp'),\
+st=document.getElementById('upstat'),bw=document.getElementById('barwrap'),bar=document.getElementById('bar');\
+function sendFiles(list){{if(!list||!list.length)return;var i=0;function next(){{if(i>=list.length){{\
+st.textContent='All '+list.length+' file(s) sent.';bw.style.display='none';return;}}\
+var f=list[i++];bw.style.display='block';bar.style.width='0%';st.textContent='Sending '+f.name+'…';\
+var x=new XMLHttpRequest();x.open('POST','{upload_prefix}'+encodeURIComponent(f.name));\
+x.upload.onprogress=function(e){{if(e.lengthComputable){{var p=Math.round(e.loaded*100/e.total);\
+bar.style.width=p+'%';st.textContent='Sending '+f.name+' ('+p+'%)';}}}};\
+x.onload=function(){{if(x.status===200){{next();}}else{{st.textContent='Failed: '+x.responseText;}};\
+}};x.onerror=function(){{st.textContent='Network error while sending '+f.name;}};x.send(f);}}next();}}\
+fp.addEventListener('change',function(){{sendFiles(fp.files);fp.value='';}});\
+dz.addEventListener('dragover',function(e){{e.preventDefault();dz.style.borderColor='#3b82f6';}});\
+dz.addEventListener('dragleave',function(){{dz.style.borderColor='#34353c';}});\
+dz.addEventListener('drop',function(e){{e.preventDefault();dz.style.borderColor='#34353c';sendFiles(e.dataTransfer.files);}});}})();</script>"
+    )
+}
+
 fn page_shell(title: &str, body_html: &str) -> String {
     let safe_title = html_escape(title);
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
 <title>{safe_title}</title>\
-<style>body{{margin:0;background:#0f172a;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;\
+<style>body{{margin:0;background:#0d0e12;color:#f4f4f7;font-family:system-ui,-apple-system,sans-serif;\
 display:flex;align-items:center;justify-content:center;min-height:100vh;padding:16px}}\
-.card{{max-width:460px;width:100%;background:#1e293b;border:1px solid #334155;border-radius:16px;padding:24px;\
-box-sizing:border-box}}h1{{font-size:18px;margin:0 0 8px}}p{{color:#94a3b8;font-size:14px;line-height:1.5}}\
-.file{{background:#0f172a;border-radius:10px;padding:12px;margin:10px 0;word-break:break-word;font-weight:600}}\
+.card{{max-width:480px;width:100%;background:#191a20;border:1px solid #2b2c32;border-radius:16px;padding:22px;\
+box-sizing:border-box}}h1{{font-size:18px;margin:0 0 6px}}p,.sub{{color:#bab9c6;font-size:13px;line-height:1.45}}\
+.file{{background:#0d0e12;border:1px solid #2b2c32;border-radius:10px;padding:11px 12px;margin:8px 0;word-break:break-word;font-weight:600}}\
+.section{{margin-top:16px;padding-top:14px;border-top:1px solid #2b2c32}}\
+.sec-title{{font-size:12px;font-weight:600;color:#bab9c6;text-transform:uppercase;letter-spacing:.04em;margin-bottom:8px}}\
+.drop{{display:flex;align-items:center;justify-content:center;text-align:center;min-height:84px;padding:14px;\
+border:1.5px dashed #34353c;border-radius:12px;background:#1d1e24;cursor:pointer;color:#f4f4f7}}\
 .btn{{display:inline-block;width:100%;text-align:center;box-sizing:border-box;background:#2563eb;color:#fff;\
-border:0;border-radius:10px;padding:12px 16px;font-size:15px;font-weight:600;text-decoration:none;cursor:pointer;margin-top:8px}}\
-.btn-sm{{display:inline-block;background:#2563eb;color:#fff;border-radius:8px;padding:8px 12px;\
-font-size:13px;font-weight:600;text-decoration:none;white-space:nowrap}}\
-input{{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:8px;border:1px solid #475569;\
-background:#0f172a;color:#fff;font-size:15px;margin:10px 0}}.err{{color:#f87171;font-size:13px}}</style>\
+border:0;border-radius:99px;padding:11px 16px;font-size:14px;font-weight:600;text-decoration:none;cursor:pointer;margin-top:8px}}\
+.btn-alt{{background:#2b2c32;color:#f4f4f7}}\
+.btn-sm{{display:inline-block;background:#2563eb;color:#fff;border-radius:99px;padding:7px 14px;\
+font-size:12px;font-weight:600;text-decoration:none;white-space:nowrap}}\
+input{{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid #34353c;\
+background:#0d0e12;color:#fff;font-size:14px;margin:4px 0}}.err{{color:#ffb4ab;font-size:13px}}</style>\
 </head><body><div class=\"card\">{body_html}</div></body></html>"
     )
 }
@@ -661,7 +754,7 @@ Referrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nConnection: close\r\n",
     Ok(())
 }
 
-async fn read_http_request(
+async fn read_http_request_head(
     stream: &mut TcpStream,
 ) -> Result<(String, String, HashMap<String, String>, Vec<u8>)> {
     let mut buf = Vec::with_capacity(2048);
@@ -689,12 +782,18 @@ async fn read_http_request(
             headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
         }
     }
-    let content_len = headers
-        .get("content-length")
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(0);
-    ensure!(content_len <= MAX_BODY_BYTES, "Request body too large");
-    let mut body = buf[header_end + 4..].to_vec();
+    let leftover = buf[header_end + 4..].to_vec();
+    Ok((method, target, headers, leftover))
+}
+
+async fn read_bounded_body(
+    stream: &mut TcpStream,
+    mut body: Vec<u8>,
+    content_len: usize,
+    limit: usize,
+) -> Result<Vec<u8>> {
+    ensure!(content_len <= limit, "Request body too large");
+    let mut chunk = [0u8; 2048];
     while body.len() < content_len {
         let n = timeout(Duration::from_secs(5), stream.read(&mut chunk))
             .await
@@ -704,7 +803,7 @@ async fn read_http_request(
         body.extend_from_slice(&chunk[..need]);
     }
     body.truncate(content_len);
-    Ok((method, target, headers, body))
+    Ok(body)
 }
 
 async fn handle_client(
@@ -714,7 +813,7 @@ async fn handle_client(
     state: Arc<Mutex<ShareRuntimeState>>,
     stop_tx: watch::Sender<bool>,
 ) -> Result<()> {
-    let (method, target, headers, body) = match read_http_request(&mut stream).await {
+    let (method, target, headers, leftover) = match read_http_request_head(&mut stream).await {
         Ok(req) => req,
         Err(_) => {
             return write_http_response(
@@ -725,6 +824,30 @@ async fn handle_client(
                 b"Bad request",
             )
             .await;
+        }
+    };
+    let content_len = headers
+        .get("content-length")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    let is_upload_route = method == "POST" && target.contains("/upload");
+    let is_note_route = method == "POST" && target.contains("/note");
+    let body = if is_upload_route {
+        Vec::new()
+    } else {
+        let limit = if is_note_route { 32 * 1024 } else { MAX_BODY_BYTES };
+        match read_bounded_body(&mut stream, leftover.clone(), content_len as usize, limit).await {
+            Ok(b) => b,
+            Err(_) => {
+                return write_http_response(
+                    &mut stream,
+                    "413 Payload Too Large",
+                    "text/plain; charset=utf-8",
+                    &[],
+                    b"Payload too large",
+                )
+                .await;
+            }
         }
     };
     if !matches!(method.as_str(), "GET" | "POST") {
@@ -919,16 +1042,25 @@ async fn handle_client(
 
     if subpath.is_empty() || subpath == "/" {
         let body_html = match approval_mode {
-            ApprovalMode::AllowEveryone => format!(
-                "<h1>MeldHop local share</h1><p>{safe_summary} · {size_text}</p>{}",
-                render_file_list_html(&cfg.files, &base, "")
-            ),
+            ApprovalMode::AllowEveryone => {
+                let mut h = String::from("<h1>MeldHop local portal</h1>");
+                if !cfg.files.is_empty() {
+                    h.push_str(&format!(
+                        "<p>{safe_summary} · {size_text}</p>{}",
+                        render_file_list_html(&cfg.files, &base, "")
+                    ));
+                }
+                if cfg.allow_upload {
+                    h.push_str(&render_upload_panel_html(&base, ""));
+                }
+                h
+            }
             ApprovalMode::ManualApprove => format!(
-                "<h1>MeldHop local share</h1>\
-<div class=\"file\">{safe_summary}<br><span style=\"color:#94a3b8;font-weight:400\">{size_text}</span></div>\
+                "<h1>MeldHop local portal</h1>\
+<div class=\"file\">{safe_summary}<br><span class=\"sub\">{size_text}</span></div>\
 <form method=\"post\" action=\"{base}/request\">\
-<button class=\"btn\" type=\"submit\">Request download</button></form>\
-<p>The host must approve your request before downloading starts.</p>"
+<button class=\"btn\" type=\"submit\">Request access</button></form>\
+<p>The host must approve your request before downloading or uploading starts.</p>"
             ),
         };
         let html = page_shell(&cfg.summary_name, &body_html);
@@ -1020,16 +1152,14 @@ async fn handle_client(
                 } else {
                     String::new()
                 };
-                (
-                    Vec::new(),
-                    page_shell(
-                        "Approved",
-                        &format!(
-                            "<h1>Approved</h1>{}",
-                            render_file_list_html(&cfg.files, &base, &req_suffix)
-                        ),
-                    ),
-                )
+                let mut h = String::from("<h1>Approved</h1>");
+                if !cfg.files.is_empty() {
+                    h.push_str(&render_file_list_html(&cfg.files, &base, &req_suffix));
+                }
+                if cfg.allow_upload {
+                    h.push_str(&render_upload_panel_html(&base, &req_suffix));
+                }
+                (Vec::new(), page_shell("Approved", &h))
             }
             _ => (
                 Vec::new(),
@@ -1045,6 +1175,189 @@ async fn handle_client(
             "text/html; charset=utf-8",
             &refresh_hdr,
             html.as_bytes(),
+        )
+        .await;
+    }
+
+    if subpath == "/note" && method == "POST" {
+        if !cfg.allow_upload {
+            return write_http_response(
+                &mut stream,
+                "403 Forbidden",
+                "text/plain; charset=utf-8",
+                &[],
+                b"Uploads are disabled",
+            )
+            .await;
+        }
+        if approval_mode == ApprovalMode::ManualApprove {
+            let req_id = query_param(query, "req").unwrap_or("");
+            let allowed = state
+                .lock()
+                .map(|s| {
+                    s.requests.iter().any(|r| {
+                        r.id == req_id
+                            && r.peer_ip == peer_ip
+                            && r.decision == RequestDecision::Approved
+                    })
+                })
+                .unwrap_or(false);
+            if !allowed {
+                return write_http_response(
+                    &mut stream,
+                    "403 Forbidden",
+                    "text/plain; charset=utf-8",
+                    &[],
+                    b"Host approval required",
+                )
+                .await;
+            }
+        }
+        let body_str = String::from_utf8_lossy(&body);
+        let text = parse_form_field(&body_str, "text")
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if text.is_empty() {
+            return write_http_response(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain; charset=utf-8",
+                &[],
+                b"Empty message",
+            )
+            .await;
+        }
+        let ua = headers.get("user-agent").map(String::as_str).unwrap_or("");
+        if let Ok(mut s) = state.lock() {
+            s.uploads_completed += 1;
+            s.received_queue.push(WebReceivedItem {
+                title: text.clone(),
+                sender: format!("Web · {}", summarize_client(ua)),
+                path: None,
+                size: text.len() as u64,
+            });
+        }
+        let req_q = query_param(query, "req")
+            .map(|r| format!("/wait?req={r}"))
+            .unwrap_or_default();
+        let html = page_shell(
+            "Sent",
+            &format!(
+                "<h1>Message sent</h1><div class=\"file\">{}</div>\
+<a class=\"btn\" href=\"{base}{req_q}\">Back to portal</a>",
+                html_escape(&text)
+            ),
+        );
+        return write_http_response(
+            &mut stream,
+            "200 OK",
+            "text/html; charset=utf-8",
+            &[],
+            html.as_bytes(),
+        )
+        .await;
+    }
+
+    if subpath == "/upload" && method == "POST" {
+        if !cfg.allow_upload {
+            return write_http_response(
+                &mut stream,
+                "403 Forbidden",
+                "text/plain; charset=utf-8",
+                &[],
+                b"Uploads are disabled",
+            )
+            .await;
+        }
+        if approval_mode == ApprovalMode::ManualApprove {
+            let req_id = query_param(query, "req").unwrap_or("");
+            let allowed = state
+                .lock()
+                .map(|s| {
+                    s.requests.iter().any(|r| {
+                        r.id == req_id
+                            && r.peer_ip == peer_ip
+                            && r.decision == RequestDecision::Approved
+                    })
+                })
+                .unwrap_or(false);
+            if !allowed {
+                return write_http_response(
+                    &mut stream,
+                    "403 Forbidden",
+                    "text/plain; charset=utf-8",
+                    &[],
+                    b"Host approval required",
+                )
+                .await;
+            }
+        }
+        if content_len > meldhop_protocol::STREAM_LIMIT {
+            return write_http_response(
+                &mut stream,
+                "413 Payload Too Large",
+                "text/plain; charset=utf-8",
+                &[],
+                b"File exceeds transfer limit",
+            )
+            .await;
+        }
+        let raw_name = query_param(query, "name")
+            .map(form_decode)
+            .unwrap_or_else(|| "web-upload.bin".into());
+        let safe_name = sanitize_local_filename(&raw_name);
+        let base_dir = cfg
+            .receive_dir
+            .clone()
+            .or_else(|| crate::storage::app_root().ok().map(|r| r.join("files")))
+            .context("No receive folder configured")?;
+        let (dir, dest) = crate::storage::unique_file_destination(&base_dir, &safe_name)?;
+        let mut out_file = File::create(&dest).await?;
+        let mut written = 0u64;
+        if !leftover.is_empty() {
+            let take = (leftover.len() as u64).min(content_len) as usize;
+            out_file.write_all(&leftover[..take]).await?;
+            written += take as u64;
+        }
+        let mut buf = vec![0u8; CHUNK_SIZE];
+        while written < content_len {
+            let want = ((content_len - written) as usize).min(CHUNK_SIZE);
+            let n = timeout(Duration::from_secs(60), stream.read(&mut buf[..want])).await??;
+            if n == 0 {
+                drop(out_file);
+                let _ = std::fs::remove_file(&dest);
+                return write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "text/plain; charset=utf-8",
+                    &[],
+                    b"Incomplete upload",
+                )
+                .await;
+            }
+            out_file.write_all(&buf[..n]).await?;
+            written += n as u64;
+        }
+        out_file.flush().await?;
+        drop(out_file);
+        let _ = dir.keep();
+        let ua = headers.get("user-agent").map(String::as_str).unwrap_or("");
+        if let Ok(mut s) = state.lock() {
+            s.uploads_completed += 1;
+            s.received_queue.push(WebReceivedItem {
+                title: safe_name,
+                sender: format!("Web · {}", summarize_client(ua)),
+                path: Some(dest),
+                size: written,
+            });
+        }
+        return write_http_response(
+            &mut stream,
+            "200 OK",
+            "text/plain; charset=utf-8",
+            &[],
+            b"OK",
         )
         .await;
     }
@@ -1201,6 +1514,7 @@ mod tests {
             ApprovalMode::AllowEveryone,
             false,
             Some(Duration::from_secs(60)),
+            ShareOptions::default(),
         )
         .unwrap();
         let (addr, base) = addr_from_url(&s1.cfg.url);
@@ -1235,6 +1549,7 @@ mod tests {
             ApprovalMode::ManualApprove,
             false,
             Some(Duration::from_secs(60)),
+            ShareOptions::default(),
         )
         .unwrap();
         let (addr2, base2) = addr_from_url(&s2.cfg.url);

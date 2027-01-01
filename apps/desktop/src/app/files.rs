@@ -164,6 +164,9 @@ impl MeldHopApp {
                                 }
                             }
                         }
+                        if components::secondary_button(ui, &p, "Web drop (no app)").clicked() {
+                            self.open_web_drop_portal();
+                        }
                         if components::secondary_button(ui, &p, "Share Wi-Fi link…").clicked()
                             && let Some(files) = rfd::FileDialog::new().pick_files()
                         {

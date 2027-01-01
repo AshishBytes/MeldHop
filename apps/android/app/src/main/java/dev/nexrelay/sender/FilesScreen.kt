@@ -36,6 +36,8 @@ data class FilesCallbacks(
     val onSubTabChanged: (FilesSubTab) -> Unit,
     val onDlDraftChanged: (String, String) -> Unit,
     val onPickLanShareFiles: () -> Unit = {},
+    val onOpenWebDrop: () -> Unit = {},
+    val onPickApk: () -> Unit = {},
     val isLanShareActive: () -> Boolean = { false },
     val onShowActiveLanShare: () -> Unit = {}
 )
@@ -120,14 +122,18 @@ class FilesScreen(
             addView(UiKit.sectionHeader(
                 activity, theme,
                 "Share via Wi-Fi link",
-                "LocalSend-style browser download for any device on the same Wi-Fi — no app required."
+                "Two-way LocalSend-style browser portal for any device on the same Wi-Fi — no app required."
             ))
-            val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            val row = UiFlowLayout(activity, d(Dimen.sm), d(Dimen.xs))
             row.addView(UiKit.primaryButton(activity, theme, "Pick files") {
                 cb.onPickLanShareFiles()
-            }, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = d(Dimen.sm) })
+            })
+            row.addView(UiKit.tonalButton(activity, theme, "Web drop (no app)") {
+                cb.onOpenWebDrop()
+            })
+            row.addView(UiKit.secondaryButton(activity, theme, "Share APK") {
+                cb.onPickApk()
+            })
             if (cb.isLanShareActive()) {
                 row.addView(UiKit.tonalButton(activity, theme, "Active link") {
                     cb.onShowActiveLanShare()
