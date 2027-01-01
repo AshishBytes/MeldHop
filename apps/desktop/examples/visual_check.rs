@@ -18,6 +18,12 @@ mod download_manager;
 #[path = "../src/lan_share.rs"]
 mod lan_share;
 #[cfg(windows)]
+#[path = "../src/localsend.rs"]
+mod localsend;
+#[cfg(windows)]
+#[path = "../src/localsend_prefs.rs"]
+mod localsend_prefs;
+#[cfg(windows)]
 #[path = "../src/net.rs"]
 mod net;
 #[cfg(windows)]

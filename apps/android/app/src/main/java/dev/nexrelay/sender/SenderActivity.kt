@@ -42,6 +42,7 @@ class SenderActivity : Activity() {
         private const val REQ_PICK_TREE = 103
         private const val REQ_SAVE_FILE = 104
         private const val REQ_PICK_LAN_SHARE = 105
+        private const val REQ_PICK_LOCALSEND_FILES = 106
         private const val PAIR_PREFIX_LEGACY = "nexrelay-pair:"
         private const val PAIR_PREFIX_MELDHOP = "meldhop-pair:"
     }
@@ -129,6 +130,9 @@ class SenderActivity : Activity() {
     private lateinit var settingsScreen: SettingsScreen
     private lateinit var appUpdater: AppUpdater
     private lateinit var lanShareServer: LanShareServer
+    private lateinit var localSendService: LocalSendService
+    private var multicastLock: android.net.wifi.WifiManager.MulticastLock? = null
+    private var pendingLocalSendTarget: LocalSendService.PeerDevice? = null
     private var lanShareDialog: android.app.AlertDialog? = null
     private var lanShareDialogBody: LinearLayout? = null
 
@@ -262,7 +266,14 @@ class SenderActivity : Activity() {
         lanShareDialog?.dismiss()
         lanShareDialog = null
         lanShareServer.onChanged = null
+        lanShareServer.onReceivedFromWeb = null
         lanShareServer.stop()
+        localSendService.onChanged = null
+        localSendService.onReceivedItem = null
+        localSendService.onApprovalRequested = null
+        localSendService.stop()
+        runCatching { multicastLock?.let { if (it.isHeld) it.release() } }
+        multicastLock = null
         appUpdater.onStateChanged = null
         if (engine.remoteHostUiBridge === remoteHost) engine.remoteHostUiBridge = null
         engine.removeObserver(observer)
@@ -417,6 +428,8 @@ class SenderActivity : Activity() {
                     dlNameDraft = n
                 },
                 onPickLanShareFiles = { pickLanShareFiles() },
+                onOpenWebDrop = { openWebDropPortal() },
+                onPickApk = { showApkPickerDialog { uris -> openLanShareSetupDialog(uris, allowUploadDefault = LocalSendPrefs.webAllowUpload(this)) } },
                 isLanShareActive = { lanShareServer.isActive() },
                 onShowActiveLanShare = { showActiveLanShareDialog() }
             )
@@ -448,11 +461,90 @@ class SenderActivity : Activity() {
                 },
                 recreateActivity = { recreate() },
                 onOpenRemote = { switchTab(AppTab.REMOTE) },
-                onManualIpDraftChanged = { manualIpDraft = it }
+                onManualIpDraftChanged = { manualIpDraft = it },
+                onOpenWebDrop = { openWebDropPortal() },
+                onLocalSendScan = {
+                    if (!LocalSendPrefs.discoveryEnabled(this)) {
+                        LocalSendPrefs.setDiscoveryEnabled(this, true)
+                        restartLocalSend()
+                    }
+                    localSendService.scanNow()
+                },
+                onLocalSendSendFiles = { dev -> pickLocalSendFiles(dev) },
+                onLocalSendSendApk = { dev ->
+                    showApkPickerDialog { uris -> sendUrisViaLocalSend(dev, uris) }
+                },
+                onLocalSendSendText = { dev, note ->
+                    localSendService.sendText(dev, note) { res ->
+                        res.onSuccess {
+                            Toast.makeText(this, "Sent note to ${dev.alias}", Toast.LENGTH_SHORT).show()
+                        }.onFailure { err ->
+                            Toast.makeText(this, err.message ?: "Could not send note", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                },
+                getLocalSendDevices = { localSendService.listDevices() },
+                getLocalSendLogs = { synchronized(localSendService.logs) { localSendService.logs.toList() } }
             )
         )
 
+        localSendService = LocalSendService(applicationContext).apply {
+            onChanged = {
+                if (tab == AppTab.DEVICES && !settingsOpen) {
+                    forceRebuild = true
+                    render()
+                }
+            }
+            onReceivedItem = { sender, title, size ->
+                if (LocalSendPrefs.saveToHistory(this@SenderActivity)) {
+                    val isText = size <= 128 * 1024 && !title.contains('.')
+                    engine.store.insertInbox(
+                        title = title,
+                        sender = "LAN · $sender",
+                        filePath = null,
+                        kind = if (isText) "text" else "file",
+                        direction = "received",
+                        sizeBytes = size,
+                        receipt = "confirmed"
+                    )
+                }
+                Toast.makeText(this@SenderActivity, "Received from $sender: ${title.take(60)}", Toast.LENGTH_LONG).show()
+                if (!settingsOpen && tab == AppTab.WORKSPACE) {
+                    forceRebuild = true
+                    render()
+                }
+            }
+            onApprovalRequested = { sender, summary, totalBytes, callback ->
+                UiDraw.themedAlertBuilder(this@SenderActivity, theme)
+                    .setTitle("Incoming LAN transfer")
+                    .setMessage("$sender wants to send $summary (${engine.formatBytes(totalBytes)}).")
+                    .setCancelable(false)
+                    .setNegativeButton("Decline") { _, _ -> callback(false) }
+                    .setPositiveButton("Accept") { _, _ -> callback(true) }
+                    .show()
+            }
+        }
+        restartLocalSend()
+
         lanShareServer = LanShareServer(applicationContext).apply {
+            onReceivedFromWeb = { item ->
+                if (LocalSendPrefs.saveToHistory(this@SenderActivity)) {
+                    engine.store.insertInbox(
+                        title = item.title,
+                        sender = item.sender,
+                        filePath = null,
+                        kind = if (item.isFile) "file" else "text",
+                        direction = "received",
+                        sizeBytes = item.sizeBytes,
+                        receipt = "confirmed"
+                    )
+                }
+                Toast.makeText(this@SenderActivity, "${item.sender}: ${item.title.take(60)}", Toast.LENGTH_LONG).show()
+                if (!settingsOpen && tab == AppTab.WORKSPACE) {
+                    forceRebuild = true
+                    render()
+                }
+            }
             onChanged = {
                 val pending = snapshot().requests.count { it.decision == LanShareServer.Decision.PENDING }
                 if (pending > 0 && lanShareDialog?.isShowing != true) {
@@ -522,8 +614,89 @@ class SenderActivity : Activity() {
             onOpenAccessibilityChanged = {
                 forceRebuild = true
                 render()
+            },
+            onLocalSendChanged = {
+                restartLocalSend()
+                forceRebuild = true
+                render()
             }
         )
+    }
+
+    private fun restartLocalSend() {
+        runCatching { multicastLock?.let { if (it.isHeld) it.release() } }
+        if (LocalSendPrefs.discoveryEnabled(this)) {
+            runCatching {
+                val wm = applicationContext.getSystemService(android.content.Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+                val lock = multicastLock ?: wm?.createMulticastLock("meldhop_localsend")?.apply { setReferenceCounted(false) }
+                multicastLock = lock
+                lock?.acquire()
+            }
+            localSendService.restart()
+        } else {
+            localSendService.stop()
+        }
+    }
+
+    private fun openWebDropPortal() {
+        openLanShareSetupDialog(emptyList(), allowUploadDefault = true)
+    }
+
+    private fun pickLocalSendFiles(target: LocalSendService.PeerDevice) {
+        pendingLocalSendTarget = target
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, REQ_PICK_LOCALSEND_FILES)
+    }
+
+    private fun sendUrisViaLocalSend(target: LocalSendService.PeerDevice, uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        Toast.makeText(this, "Sending ${uris.size} item(s) to ${target.alias}…", Toast.LENGTH_SHORT).show()
+        localSendService.sendUris(target, uris) { res ->
+            res.onSuccess { count ->
+                Toast.makeText(this, "Sent $count item(s) to ${target.alias}", Toast.LENGTH_LONG).show()
+            }.onFailure { err ->
+                Toast.makeText(this, err.message ?: "LocalSend transfer failed", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun showApkPickerDialog(onPicked: (List<Uri>) -> Unit) {
+        val pm = packageManager
+        val mainIntent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = runCatching { pm.queryIntentActivities(mainIntent, 0) }
+            .getOrDefault(emptyList())
+            .mapNotNull { ri ->
+                val ai = ri.activityInfo?.applicationInfo ?: return@mapNotNull null
+                val src = ai.sourceDir ?: return@mapNotNull null
+                val f = File(src)
+                if (!f.exists() || !f.canRead()) return@mapNotNull null
+                val label = runCatching { ri.loadLabel(pm).toString() }.getOrDefault(ai.packageName)
+                Triple(label, ai.packageName, f)
+            }
+            .distinctBy { it.second }
+            .sortedBy { it.first.lowercase() }
+        if (apps.isEmpty()) {
+            Toast.makeText(this, "No shareable installed apps found.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val selected = BooleanArray(apps.size)
+        val labels = apps.map { "${it.first} (${engine.formatBytes(it.third.length())})" }.toTypedArray()
+        UiDraw.themedAlertBuilder(this, theme)
+            .setTitle("Share installed APK(s)")
+            .setMultiChoiceItems(labels, selected) { _, which, isChecked ->
+                selected[which] = isChecked
+            }
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Share") { _, _ ->
+                val picked = apps.indices.filter { selected[it] }.map { Uri.fromFile(apps[it].third) }
+                if (picked.isNotEmpty()) onPicked(picked)
+            }
+            .show()
     }
 
     private fun dp(v: Int): Int = UiDraw.dp(this, v)
@@ -1688,7 +1861,7 @@ class SenderActivity : Activity() {
         startActivityForResult(intent, REQ_PICK_LAN_SHARE)
     }
 
-    private fun openLanShareSetupDialog(uris: List<Uri>) {
+    private fun openLanShareSetupDialog(uris: List<Uri>, allowUploadDefault: Boolean = LocalSendPrefs.webAllowUpload(this)) {
         val netInfo = NetworkStatus.inspect(this)
         if (netInfo.ipv4Addresses.isEmpty()) {
             UiDraw.themedAlertBuilder(this, theme)
@@ -1699,7 +1872,11 @@ class SenderActivity : Activity() {
             return
         }
         var selectedIpIdx = 0
-        var mode = LanShareServer.ApprovalMode.MANUAL_APPROVE
+        var mode = if (LocalSendPrefs.webAutoAccept(this)) {
+            LanShareServer.ApprovalMode.ALLOW_EVERYONE
+        } else {
+            LanShareServer.ApprovalMode.MANUAL_APPROVE
+        }
         var ttlIdx = 0
         val d = { v: Int -> UiDraw.dp(this, v) }
         val root = LinearLayout(this).apply {
@@ -1707,7 +1884,11 @@ class SenderActivity : Activity() {
             setPadding(d(Dimen.page), d(Dimen.md), d(Dimen.page), d(Dimen.sm))
         }
         root.addView(TextView(this).apply {
-            text = if (uris.size == 1) "Sharing 1 file on your local Wi-Fi." else "Sharing ${uris.size} files (individual or .zip)."
+            text = when {
+                uris.isEmpty() -> "Web drop portal: receive files & text messages from any phone or PC browser (no APK needed)."
+                uris.size == 1 -> "Sharing 1 file on your local Wi-Fi."
+                else -> "Sharing ${uris.size} files (individual or .zip)."
+            }
             role(Type.BodyMd)
             setTextColor(theme.onSurface)
         })
@@ -1731,14 +1912,20 @@ class SenderActivity : Activity() {
             root.addView(ipGroup)
         }
         val askToggle = android.widget.CheckBox(this).apply {
-            text = "Ask me before each download (recommended)"
-            isChecked = true
+            text = "Ask me before each access (recommended)"
+            isChecked = mode == LanShareServer.ApprovalMode.MANUAL_APPROVE
             setTextColor(theme.onSurface)
             setOnCheckedChangeListener { _, checked ->
                 mode = if (checked) LanShareServer.ApprovalMode.MANUAL_APPROVE else LanShareServer.ApprovalMode.ALLOW_EVERYONE
             }
         }
         root.addView(askToggle)
+        val allowUploadBox = android.widget.CheckBox(this).apply {
+            text = "Allow browser uploads & messages (two-way)"
+            isChecked = allowUploadDefault
+            setTextColor(theme.onSurface)
+        }
+        root.addView(allowUploadBox)
         val oneTimeBox = android.widget.CheckBox(this).apply {
             text = "One-time download (stop after 1 download)"
             isChecked = false
@@ -1788,7 +1975,8 @@ class SenderActivity : Activity() {
                     password = pwInput.text.toString(),
                     initialMode = mode,
                     oneTimeDownload = oneTimeBox.isChecked,
-                    ttlMinutes = ttlMin
+                    ttlMinutes = ttlMin,
+                    allowBrowserUpload = allowUploadBox.isChecked
                 )
                 res.onSuccess { showActiveLanShareDialog() }
                     .onFailure { err ->
@@ -1874,7 +2062,8 @@ class SenderActivity : Activity() {
             val meta = buildString {
                 append(if (snap.passwordEnabled) "Password on" else "No password")
                 if (snap.oneTime) append(" · One-time")
-                append(" · ${snap.downloadsCompleted} downloads")
+                if (snap.allowUpload) append(" · Two-way upload on")
+                append(" · ${snap.downloadsCompleted} down · ${snap.uploadsCompleted} up")
                 snap.expiresInSecs?.let { append(" · ${it / 60}m left") }
             }
             body.addView(TextView(this).apply {
@@ -2009,6 +2198,20 @@ class SenderActivity : Activity() {
                 }
                 if (uris.isNotEmpty()) {
                     openLanShareSetupDialog(uris)
+                }
+            }
+            REQ_PICK_LOCALSEND_FILES -> {
+                val target = pendingLocalSendTarget
+                pendingLocalSendTarget = null
+                if (target != null) {
+                    val uris = mutableListOf<Uri>()
+                    val clip = data.clipData
+                    if (clip != null) {
+                        for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { uris.add(it) }
+                    } else {
+                        data.data?.let { uris.add(it) }
+                    }
+                    sendUrisViaLocalSend(target, uris)
                 }
             }
             REQ_PICK_TREE -> {

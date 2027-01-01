@@ -33,6 +33,7 @@ pub mod devices;
 pub mod downloads;
 pub mod files;
 mod icons;
+mod localsend_ui;
 mod mini;
 pub mod navigation;
 use navigation::SettingsPage;

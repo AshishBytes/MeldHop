@@ -16,7 +16,8 @@ class SettingsScreen(
     private val updater: AppUpdater? = null,
     private val onA11yChanged: (AccessibilityPrefs) -> Unit = {},
     private val onQuickAction: (QuickAction) -> Unit = {},
-    private val onOpenAccessibilityChanged: (Boolean) -> Unit = {}
+    private val onOpenAccessibilityChanged: (Boolean) -> Unit = {},
+    private val onLocalSendChanged: () -> Unit = {}
 ) {
     enum class QuickAction {
         SHARE_WIFI_LINK,
@@ -396,7 +397,11 @@ class SettingsScreen(
                 "Local history is private to this device."
             ))
             addView(TextView(activity).apply {
-                text = "Saved exports folder: Downloads/MeldHop"
+                text = if (LocalSendPrefs.saveToGallery(activity)) {
+                    "Saved exports: Downloads/MeldHop (images & videos also save to Gallery)"
+                } else {
+                    "Saved exports folder: Downloads/MeldHop"
+                }
                 role(Type.BodyMd)
                 setTextColor(theme.onSurface)
                 setPadding(0, d(Dimen.xs), 0, d(Dimen.xs))
@@ -409,6 +414,8 @@ class SettingsScreen(
         }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = d(Dimen.md) })
+
+        renderLocalSendSettingsCard(container, theme)
 
         val addresses = NetworkStatus.inspect(activity).ipv4Addresses.map { it.substringBefore(" ") }
         if (addresses.isNotEmpty()) {
@@ -613,5 +620,152 @@ class SettingsScreen(
                 setPadding(0, d(Dimen.md), 0, 0)
             })
         })
+    }
+
+    private fun renderLocalSendSettingsCard(container: LinearLayout, theme: ColorScheme) {
+        val d = { v: Int -> UiDraw.dp(activity, v) }
+        container.addView(UiKit.surfaceCard(activity, theme) {
+            addView(UiKit.sectionHeader(
+                activity, theme,
+                "Receive & LocalSend",
+                "LocalSend v2 LAN discovery, Quick Save, Gallery saving & two-way browser drop."
+            ))
+
+            var aliasDraft = LocalSendPrefs.alias(activity)
+            val aliasInput = UiKit.inputField(activity, theme, "Device alias", aliasDraft) { aliasDraft = it }
+            addView(aliasInput, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = d(Dimen.xs) })
+            val aliasBtns = UiFlowLayout(activity, d(Dimen.sm), d(Dimen.xs))
+            aliasBtns.addView(UiKit.compactChip(activity, theme, "Save alias") {
+                LocalSendPrefs.setAlias(activity, aliasDraft)
+                onLocalSendChanged()
+            })
+            aliasBtns.addView(UiKit.compactChip(activity, theme, "Random") {
+                LocalSendPrefs.setAlias(activity, LocalSendPrefs.randomAlias())
+                onLocalSendChanged()
+            })
+            aliasBtns.addView(UiKit.compactChip(activity, theme, "Phone model") {
+                LocalSendPrefs.setAlias(activity, android.os.Build.MODEL ?: "Android")
+                onLocalSendChanged()
+            })
+            addView(aliasBtns, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = d(Dimen.md) })
+
+            addView(TextView(activity).apply {
+                text = "Quick Save"
+                role(Type.LabelLg)
+                setTextColor(theme.onSurface)
+                setPadding(0, 0, 0, d(Dimen.xs))
+            })
+            val currentQs = LocalSendPrefs.quickSave(activity)
+            val qsRow = LinearLayout(activity)
+            for (mode in LocalSendPrefs.QuickSaveMode.entries) {
+                qsRow.addView(UiKit.filterPill(activity, theme, mode.label, currentQs == mode) {
+                    LocalSendPrefs.setQuickSave(activity, mode)
+                    onLocalSendChanged()
+                }, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = d(Dimen.sm) })
+            }
+            addView(HorizontalScrollView(activity).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(qsRow)
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = d(Dimen.md) })
+
+            var pinDraft = LocalSendPrefs.receivePin(activity).orEmpty()
+            val pinInput = UiKit.inputField(activity, theme, "Receive PIN (optional)", pinDraft) { pinDraft = it }.apply {
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+            addView(pinInput, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = d(Dimen.xs) })
+            val pinBtns = UiFlowLayout(activity, d(Dimen.sm), d(Dimen.xs))
+            pinBtns.addView(UiKit.compactChip(activity, theme, "Apply PIN") {
+                LocalSendPrefs.setReceivePin(activity, pinDraft)
+                onLocalSendChanged()
+            })
+            if (LocalSendPrefs.receivePin(activity) != null) {
+                pinBtns.addView(UiKit.compactChip(activity, theme, "Clear PIN") {
+                    LocalSendPrefs.setReceivePin(activity, null)
+                    onLocalSendChanged()
+                })
+            }
+            addView(pinBtns, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = d(Dimen.sm) })
+
+            addView(UiKit.switchRow(
+                activity, theme,
+                "Save images & videos to Gallery",
+                "Uses Pictures/MeldHop and Movies/MeldHop on Android 10+.",
+                LocalSendPrefs.saveToGallery(activity)
+            ) {
+                LocalSendPrefs.setSaveToGallery(activity, it)
+                onLocalSendChanged()
+            })
+            addView(UiKit.switchRow(
+                activity, theme,
+                "Auto-finish received transfers",
+                "Dismiss prompts once files finish saving.",
+                LocalSendPrefs.autoFinish(activity)
+            ) {
+                LocalSendPrefs.setAutoFinish(activity, it)
+                onLocalSendChanged()
+            })
+            addView(UiKit.switchRow(
+                activity, theme,
+                "Save LAN & Web drops to history",
+                "Record received LocalSend files and Web notes in Workspace.",
+                LocalSendPrefs.saveToHistory(activity)
+            ) {
+                LocalSendPrefs.setSaveToHistory(activity, it)
+                onLocalSendChanged()
+            })
+            addView(UiKit.switchRow(
+                activity, theme,
+                "Allow browser uploads & messages",
+                "Let devices without an app send files and notes through Wi-Fi links.",
+                LocalSendPrefs.webAllowUpload(activity)
+            ) {
+                LocalSendPrefs.setWebAllowUpload(activity, it)
+                onLocalSendChanged()
+            })
+            addView(UiKit.switchRow(
+                activity, theme,
+                "Web share auto-accept",
+                "Default Wi-Fi links to Allow everyone instead of Ask me first.",
+                LocalSendPrefs.webAutoAccept(activity)
+            ) {
+                LocalSendPrefs.setWebAutoAccept(activity, it)
+                onLocalSendChanged()
+            })
+            addView(UiKit.switchRow(
+                activity, theme,
+                "Enable LocalSend v2 discovery",
+                "Listen on UDP/TCP port ${LocalSendPrefs.port(activity)} for nearby LocalSend devices.",
+                LocalSendPrefs.discoveryEnabled(activity)
+            ) {
+                LocalSendPrefs.setDiscoveryEnabled(activity, it)
+                onLocalSendChanged()
+            })
+
+            var portDraft = LocalSendPrefs.port(activity).toString()
+            val portInput = UiKit.inputField(activity, theme, "Port (default 53317)", portDraft) { portDraft = it }.apply {
+                inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            }
+            addView(portInput, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = d(Dimen.xs); bottomMargin = d(Dimen.xs) })
+            addView(UiKit.tonalButton(activity, theme, "Apply port & restart discovery") {
+                portDraft.trim().toIntOrNull()?.let { LocalSendPrefs.setPort(activity, it) }
+                onLocalSendChanged()
+            })
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = d(Dimen.md) })
     }
 }

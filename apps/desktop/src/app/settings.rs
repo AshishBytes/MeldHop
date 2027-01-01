@@ -1602,6 +1602,8 @@ impl MeldHopApp {
 
     fn general_settings(&mut self, ui: &mut egui::Ui) {
         let p = self.palette;
+        let ctx = ui.ctx().clone();
+        self.render_localsend_settings_cards(ui, &ctx);
         ui.label(RichText::new("Window").role(Type::TitleMd));
         components::surface_card(&p).show(ui, |ui| {
             ui.set_width(ui.available_width());

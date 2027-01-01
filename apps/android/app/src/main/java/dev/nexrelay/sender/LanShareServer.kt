@@ -43,6 +43,8 @@ class LanShareServer(appContext: Context) {
         var decision: Decision
     )
 
+    data class WebReceived(val sender: String, val title: String, val sizeBytes: Long, val isFile: Boolean)
+
     data class Snapshot(
         val active: Boolean,
         val url: String,
@@ -52,8 +54,10 @@ class LanShareServer(appContext: Context) {
         val approvalMode: ApprovalMode,
         val passwordEnabled: Boolean,
         val oneTime: Boolean,
+        val allowUpload: Boolean,
         val expiresInSecs: Long?,
         val downloadsCompleted: Int,
+        val uploadsCompleted: Int,
         val statusNote: String,
         val requests: List<RequestEntry>,
         val qrBitmap: Bitmap?
@@ -75,8 +79,10 @@ class LanShareServer(appContext: Context) {
     private var passwordSalt: String? = null
     private var passwordHash: String? = null
     private var oneTime = false
+    private var allowUpload = true
     private var expiresAtMs: Long? = null
     private var downloadsCompleted = 0
+    private var uploadsCompleted = 0
     private var statusNote = "Waiting for devices on your local network."
     private var qrBitmap: Bitmap? = null
     private val requests = mutableListOf<RequestEntry>()
@@ -84,6 +90,7 @@ class LanShareServer(appContext: Context) {
     private val failedAuth = mutableMapOf<String, Pair<Int, Long>>()
 
     var onChanged: (() -> Unit)? = null
+    var onReceivedFromWeb: ((WebReceived) -> Unit)? = null
 
     private fun notifyChanged() {
         mainHandler.post { onChanged?.invoke() }
@@ -102,8 +109,10 @@ class LanShareServer(appContext: Context) {
             approvalMode = approvalMode,
             passwordEnabled = passwordHash != null,
             oneTime = oneTime,
+            allowUpload = allowUpload,
             expiresInSecs = rem,
             downloadsCompleted = downloadsCompleted,
+            uploadsCompleted = uploadsCompleted,
             statusNote = statusNote,
             requests = requests.map { it.copy() },
             qrBitmap = qrBitmap
@@ -140,9 +149,10 @@ class LanShareServer(appContext: Context) {
         password: String?,
         initialMode: ApprovalMode,
         oneTimeDownload: Boolean,
-        ttlMinutes: Int?
+        ttlMinutes: Int?,
+        allowBrowserUpload: Boolean = true
     ): Result<String> {
-        if (uris.isEmpty()) return Result.failure(IllegalArgumentException("Choose at least one file."))
+        if (uris.isEmpty() && !allowBrowserUpload) return Result.failure(IllegalArgumentException("Choose at least one file or enable browser uploads."))
         val trimmedIp = bindIp.substringBefore(" ").trim()
         val inet = runCatching { InetAddress.getByName(trimmedIp) }.getOrNull()
             ?: return Result.failure(IllegalArgumentException("No local Wi-Fi IPv4 address available."))
@@ -182,14 +192,20 @@ class LanShareServer(appContext: Context) {
                 token = tok
                 shareUrl = url
                 files = resolved
-                summaryName = if (resolved.size == 1) resolved[0].displayName else "${resolved.size} files"
+                summaryName = when {
+                    resolved.isEmpty() -> "Web drop (receive files & notes)"
+                    resolved.size == 1 -> resolved[0].displayName
+                    else -> "${resolved.size} files"
+                }
                 totalBytes = total
                 approvalMode = initialMode
                 passwordSalt = salt
                 passwordHash = hash
                 oneTime = oneTimeDownload
+                allowUpload = allowBrowserUpload
                 expiresAtMs = ttlMinutes?.let { System.currentTimeMillis() + it * 60_000L }
                 downloadsCompleted = 0
+                uploadsCompleted = 0
                 statusNote = "Waiting for devices on your local network."
                 qrBitmap = qr
                 requests.clear()
@@ -202,7 +218,18 @@ class LanShareServer(appContext: Context) {
         }
     }
 
+    private fun openUriStream(uri: Uri): InputStream? {
+        if (uri.scheme == "file" && uri.path != null) {
+            return runCatching { java.io.FileInputStream(java.io.File(uri.path!!)) }.getOrNull()
+        }
+        return ctx.contentResolver.openInputStream(uri)
+    }
+
     private fun queryMeta(uri: Uri): Pair<String, Long> {
+        if (uri.scheme == "file" && uri.path != null) {
+            val f = java.io.File(uri.path!!)
+            return f.name to f.length()
+        }
         var name = uri.lastPathSegment?.substringAfterLast('/') ?: "shared-file"
         var size = -1L
         runCatching {
@@ -313,11 +340,18 @@ class LanShareServer(appContext: Context) {
 
         if (subpath.isEmpty() || subpath == "/") {
             val body = if (stateSnap.approvalMode == ApprovalMode.ALLOW_EVERYONE) {
-                "<h1>MeldHop local share</h1><p>$safeSummary · $sizeText</p>${fileListHtml(base, "")}"
+                buildString {
+                    append("<h1>MeldHop local portal</h1>")
+                    if (stateSnap.fileCount > 0) {
+                        append("<p>$safeSummary · $sizeText</p>")
+                        append(fileListHtml(base, ""))
+                    }
+                    if (stateSnap.allowUpload) append(uploadPanelHtml(base, ""))
+                }
             } else {
-                "<h1>MeldHop local share</h1><div class=\"file\">$safeSummary<br><span style=\"color:#94a3b8;font-weight:400\">$sizeText</span></div>" +
-                    "<form method=\"post\" action=\"$base/request\"><button class=\"btn\" type=\"submit\">Request download</button></form>" +
-                    "<p>The host must approve your request before downloading starts.</p>"
+                "<h1>MeldHop local portal</h1><div class=\"file\">$safeSummary<br><span class=\"sub\">$sizeText</span></div>" +
+                    "<form method=\"post\" action=\"$base/request\"><button class=\"btn\" type=\"submit\">Request access</button></form>" +
+                    "<p>The host must approve your request before downloading or uploading starts.</p>"
             }
             writeResponse(out, "200 OK", "text/html; charset=utf-8", emptyList(), pageShell(stateSnap.summaryName, body).toByteArray())
             return
@@ -363,12 +397,75 @@ class LanShareServer(appContext: Context) {
                 )
                 Decision.APPROVED -> {
                     val suffix = if (stateSnap.approvalMode == ApprovalMode.MANUAL_APPROVE) "req=$reqId" else ""
+                    val html = buildString {
+                        append("<h1>Approved</h1>")
+                        if (stateSnap.fileCount > 0) append(fileListHtml(base, suffix))
+                        if (stateSnap.allowUpload) append(uploadPanelHtml(base, suffix))
+                    }
                     writeResponse(out, "200 OK", "text/html; charset=utf-8", emptyList(),
-                        pageShell("Approved", "<h1>Approved</h1>${fileListHtml(base, suffix)}").toByteArray())
+                        pageShell("Approved", html).toByteArray())
                 }
                 else -> writeResponse(out, "200 OK", "text/html; charset=utf-8", emptyList(),
                     pageShell("Denied", "<h1>Request denied</h1><p>The host did not approve this download.</p>").toByteArray())
             }
+            return
+        }
+
+        if (subpath == "/note" && req.method == "POST") {
+            if (!stateSnap.allowUpload) {
+                writeResponse(out, "403 Forbidden", "text/plain; charset=utf-8", emptyList(), "Uploads disabled".toByteArray())
+                return
+            }
+            if (stateSnap.approvalMode == ApprovalMode.MANUAL_APPROVE) {
+                val reqId = LanSharePolicy.queryParam(query, "req") ?: ""
+                val allowed = synchronized(lock) { requests.any { it.id == reqId && it.peerIp == peerIp && it.decision == Decision.APPROVED } }
+                if (!allowed) {
+                    writeResponse(out, "403 Forbidden", "text/plain; charset=utf-8", emptyList(), "Host approval required".toByteArray())
+                    return
+                }
+            }
+            val text = LanSharePolicy.parseFormField(req.body, "text")?.trim().orEmpty()
+            if (text.isEmpty()) {
+                writeResponse(out, "400 Bad Request", "text/plain; charset=utf-8", emptyList(), "Empty message".toByteArray())
+                return
+            }
+            val sender = "Web · ${LanSharePolicy.summarizeClient(req.headers["user-agent"] ?: "")}"
+            synchronized(lock) { uploadsCompleted += 1 }
+            mainHandler.post { onReceivedFromWeb?.invoke(WebReceived(sender, text, text.toByteArray().size.toLong(), false)) }
+            notifyChanged()
+            val reqQ = LanSharePolicy.queryParam(query, "req")?.let { "/wait?req=$it" } ?: ""
+            writeResponse(out, "200 OK", "text/html; charset=utf-8", emptyList(),
+                pageShell("Sent", "<h1>Message sent</h1><div class=\"file\">${LanSharePolicy.htmlEscape(text)}</div><a class=\"btn\" href=\"$base$reqQ\">Back to portal</a>").toByteArray())
+            return
+        }
+
+        if (subpath == "/upload" && req.method == "POST") {
+            if (!stateSnap.allowUpload) {
+                writeResponse(out, "403 Forbidden", "text/plain; charset=utf-8", emptyList(), "Uploads disabled".toByteArray())
+                return
+            }
+            if (stateSnap.approvalMode == ApprovalMode.MANUAL_APPROVE) {
+                val reqId = LanSharePolicy.queryParam(query, "req") ?: ""
+                val allowed = synchronized(lock) { requests.any { it.id == reqId && it.peerIp == peerIp && it.decision == Decision.APPROVED } }
+                if (!allowed) {
+                    writeResponse(out, "403 Forbidden", "text/plain; charset=utf-8", emptyList(), "Host approval required".toByteArray())
+                    return
+                }
+            }
+            val contentLen = req.headers["content-length"]?.toLongOrNull() ?: 0L
+            if (contentLen <= 0L || contentLen > 1024L * 1024L * 1024L) {
+                writeResponse(out, "413 Payload Too Large", "text/plain; charset=utf-8", emptyList(), "Invalid file size".toByteArray())
+                return
+            }
+            val rawName = LanSharePolicy.queryParam(query, "name")
+                ?.let { java.net.URLDecoder.decode(it, "UTF-8") }
+                ?: "web-upload.bin"
+            val (savedName, written) = LocalSendPrefs.saveStream(ctx, rawName, input, contentLen)
+            val sender = "Web · ${LanSharePolicy.summarizeClient(req.headers["user-agent"] ?: "")}"
+            synchronized(lock) { uploadsCompleted += 1 }
+            mainHandler.post { onReceivedFromWeb?.invoke(WebReceived(sender, savedName, written, true)) }
+            notifyChanged()
+            writeResponse(out, "200 OK", "text/plain; charset=utf-8", emptyList(), "OK".toByteArray())
             return
         }
 
@@ -394,7 +491,7 @@ class LanShareServer(appContext: Context) {
                     val buf = ByteArray(32 * 1024)
                     for (item in sharedList) {
                         zos.putNextEntry(ZipEntry(item.asciiName))
-                        ctx.contentResolver.openInputStream(item.uri)?.use { ins ->
+                        openUriStream(item.uri)?.use { ins ->
                             while (true) {
                                 val n = ins.read(buf)
                                 if (n < 0) break
@@ -418,7 +515,7 @@ class LanShareServer(appContext: Context) {
                     "Referrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
                 out.write(head.toByteArray(StandardCharsets.UTF_8))
                 val buf = ByteArray(32 * 1024)
-                ctx.contentResolver.openInputStream(item.uri)?.use { ins ->
+                openUriStream(item.uri)?.use { ins ->
                     while (true) {
                         val n = ins.read(buf)
                         if (n < 0) break
@@ -546,8 +643,13 @@ class LanShareServer(appContext: Context) {
             val idx = line.indexOf(':')
             if (idx > 0) headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
         }
+        val isUpload = first[0] == "POST" && first[1].contains("/upload")
         val contentLen = headers["content-length"]?.toIntOrNull() ?: 0
-        if (contentLen < 0 || contentLen > 1024) return null
+        if (isUpload) {
+            return HttpRequest(first[0], first[1], headers, "")
+        }
+        val limit = if (first[0] == "POST" && first[1].contains("/note")) 32 * 1024 else 1024
+        if (contentLen < 0 || contentLen > limit) return null
         val bodyBytes = ByteArray(contentLen)
         var read = 0
         while (read < contentLen) {
@@ -581,18 +683,50 @@ class LanShareServer(appContext: Context) {
         out.flush()
     }
 
+    private fun uploadPanelHtml(base: String, reqSuffix: String): String {
+        val q = if (reqSuffix.isEmpty()) "" else "?$reqSuffix"
+        val sep = if (reqSuffix.isEmpty()) "?" else "&"
+        return "<div class=\"section\"><div class=\"sec-title\">Send to host (no app needed)</div>" +
+            "<label class=\"drop\" id=\"dz\"><input id=\"fp\" type=\"file\" multiple style=\"display:none\">" +
+            "<div><strong>Tap or drop files here</strong><div class=\"sub\">Saves to phone Downloads/MeldHop (or Gallery)</div></div></label>" +
+            "<div id=\"upstat\" class=\"sub\" style=\"margin-top:8px\"></div>" +
+            "<div id=\"barwrap\" style=\"display:none;height:6px;background:#0d0e12;border-radius:99px;margin-top:6px;overflow:hidden\">" +
+            "<div id=\"bar\" style=\"height:100%;width:0%;background:#3b82f6\"></div></div>" +
+            "<form method=\"post\" action=\"$base/note$q\" style=\"margin-top:12px\">" +
+            "<input type=\"text\" name=\"text\" maxlength=\"8192\" placeholder=\"Send a text message or link…\" required>" +
+            "<button class=\"btn btn-alt\" type=\"submit\">Send message</button></form></div>" +
+            "<script>(function(){var dz=document.getElementById('dz'),fp=document.getElementById('fp')," +
+            "st=document.getElementById('upstat'),bw=document.getElementById('barwrap'),bar=document.getElementById('bar');" +
+            "function sendFiles(list){if(!list||!list.length)return;var i=0;function next(){if(i>=list.length){" +
+            "st.textContent='All '+list.length+' file(s) sent.';bw.style.display='none';return;}" +
+            "var f=list[i++];bw.style.display='block';bar.style.width='0%';st.textContent='Sending '+f.name+'…';" +
+            "var x=new XMLHttpRequest();x.open('POST','$base/upload$q${sep}name='+encodeURIComponent(f.name));" +
+            "x.upload.onprogress=function(e){if(e.lengthComputable){var p=Math.round(e.loaded*100/e.total);" +
+            "bar.style.width=p+'%';st.textContent='Sending '+f.name+' ('+p+'%)';}};" +
+            "x.onload=function(){if(x.status===200){next();}else{st.textContent='Failed: '+x.responseText;}};" +
+            "x.onerror=function(){st.textContent='Network error while sending '+f.name;};x.send(f);}next();}" +
+            "fp.addEventListener('change',function(){sendFiles(fp.files);fp.value='';});" +
+            "dz.addEventListener('dragover',function(e){e.preventDefault();dz.style.borderColor='#3b82f6';});" +
+            "dz.addEventListener('dragleave',function(){dz.style.borderColor='#34353c';});" +
+            "dz.addEventListener('drop',function(e){e.preventDefault();dz.style.borderColor='#34353c';sendFiles(e.dataTransfer.files);});})();</script>"
+    }
+
     private fun pageShell(title: String, bodyHtml: String): String {
         val t = LanSharePolicy.htmlEscape(title)
         return "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">" +
             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>$t</title>" +
-            "<style>body{margin:0;background:#0f172a;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;" +
+            "<style>body{margin:0;background:#0d0e12;color:#f4f4f7;font-family:system-ui,-apple-system,sans-serif;" +
             "display:flex;align-items:center;justify-content:center;min-height:100vh;padding:16px}" +
-            ".card{max-width:460px;width:100%;background:#1e293b;border:1px solid #334155;border-radius:16px;padding:24px;box-sizing:border-box}" +
-            "h1{font-size:18px;margin:0 0 8px}p{color:#94a3b8;font-size:14px;line-height:1.5}" +
-            ".file{background:#0f172a;border-radius:10px;padding:12px;margin:10px 0;word-break:break-word;font-weight:600}" +
-            ".btn{display:inline-block;width:100%;text-align:center;box-sizing:border-box;background:#2563eb;color:#fff;border:0;border-radius:10px;padding:12px 16px;font-size:15px;font-weight:600;text-decoration:none;margin-top:8px}" +
-            ".btn-sm{display:inline-block;background:#2563eb;color:#fff;border-radius:8px;padding:8px 12px;font-size:13px;font-weight:600;text-decoration:none;white-space:nowrap}" +
-            "input{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:8px;border:1px solid #475569;background:#0f172a;color:#fff;font-size:15px;margin:10px 0}.err{color:#f87171;font-size:13px}</style>" +
+            ".card{max-width:480px;width:100%;background:#191a20;border:1px solid #2b2c32;border-radius:16px;padding:22px;box-sizing:border-box}" +
+            "h1{font-size:18px;margin:0 0 6px}p,.sub{color:#bab9c6;font-size:13px;line-height:1.45}" +
+            ".file{background:#0d0e12;border:1px solid #2b2c32;border-radius:10px;padding:11px 12px;margin:8px 0;word-break:break-word;font-weight:600}" +
+            ".section{margin-top:16px;padding-top:14px;border-top:1px solid #2b2c32}" +
+            ".sec-title{font-size:12px;font-weight:600;color:#bab9c6;text-transform:uppercase;letter-spacing:.04em;margin-bottom:8px}" +
+            ".drop{display:flex;align-items:center;justify-content:center;text-align:center;min-height:84px;padding:14px;border:1.5px dashed #34353c;border-radius:12px;background:#1d1e24;cursor:pointer;color:#f4f4f7}" +
+            ".btn{display:inline-block;width:100%;text-align:center;box-sizing:border-box;background:#2563eb;color:#fff;border:0;border-radius:99px;padding:11px 16px;font-size:14px;font-weight:600;text-decoration:none;cursor:pointer;margin-top:8px}" +
+            ".btn-alt{background:#2b2c32;color:#f4f4f7}" +
+            ".btn-sm{display:inline-block;background:#2563eb;color:#fff;border-radius:99px;padding:7px 14px;font-size:12px;font-weight:600;text-decoration:none;white-space:nowrap}" +
+            "input{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid #34353c;background:#0d0e12;color:#fff;font-size:14px;margin:4px 0}.err{color:#ffb4ab;font-size:13px}</style>" +
             "</head><body><div class=\"card\">$bodyHtml</div></body></html>"
     }
 }

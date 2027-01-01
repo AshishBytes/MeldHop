@@ -341,6 +341,28 @@ pub struct MeldHopApp {
     pub(super) lan_share_modal_open: bool,
     pub(super) lan_share_error: String,
 
+    // LocalSend v2 discovery, settings, and nearby LAN devices
+    pub(super) localsend_prefs: crate::localsend_prefs::LocalSendPrefs,
+    pub(super) localsend_svc: Option<crate::localsend::LocalSendService>,
+    pub(super) localsend_tx: mpsc::Sender<crate::localsend::LocalSendEvent>,
+    pub(super) localsend_rx: mpsc::Receiver<crate::localsend::LocalSendEvent>,
+    pub(super) nearby_devices: Vec<crate::localsend::LocalSendDevice>,
+    pub(super) selected_nearby_fps: std::collections::HashSet<String>,
+    pub(super) localsend_logs: std::collections::VecDeque<String>,
+    pub(super) localsend_pending_approval:
+        Option<(crate::localsend::PendingLanOffer, oneshot::Sender<bool>)>,
+    pub(super) localsend_status_note: String,
+    pub(super) localsend_http_ok: bool,
+    pub(super) localsend_mcast_ok: bool,
+    pub(super) ls_pin_draft: String,
+    pub(super) ls_whitelist_draft: String,
+    pub(super) ls_blacklist_draft: String,
+    pub(super) ls_port_draft: String,
+    pub(super) ls_mcast_draft: String,
+    pub(super) ls_text_draft: String,
+    pub(super) window_placement_applied: bool,
+    pub(super) last_placement_save: Instant,
+
     pub(super) error_banner: String,
 }
 
@@ -352,6 +374,7 @@ pub struct LanShareDraft {
     pub password: String,
     pub approval_mode: crate::lan_share::ApprovalMode,
     pub one_time: bool,
+    pub allow_upload: bool,
     pub ttl_idx: usize,
 }
 
@@ -700,6 +723,13 @@ impl MeldHopApp {
         let download_handoffs = storage::list_download_handoffs(&db)?;
 
         let (event_tx, event_rx) = mpsc::channel();
+        let (localsend_tx, localsend_rx) = mpsc::channel();
+        let localsend_prefs = crate::localsend_prefs::LocalSendPrefs::load(&db).unwrap_or_default();
+        let ls_pin_draft = localsend_prefs.receive_pin.clone().unwrap_or_default();
+        let ls_whitelist_draft = localsend_prefs.whitelist_csv();
+        let ls_blacklist_draft = localsend_prefs.blacklist_csv();
+        let ls_port_draft = localsend_prefs.port.to_string();
+        let ls_mcast_draft = localsend_prefs.multicast_group.clone();
         let initial_clip = if shared_clipboard {
             arboard::Clipboard::new()
                 .ok()
@@ -865,6 +895,25 @@ impl MeldHopApp {
             lan_share_qr: None,
             lan_share_modal_open: false,
             lan_share_error: String::new(),
+            localsend_prefs,
+            localsend_svc: None,
+            localsend_tx,
+            localsend_rx,
+            nearby_devices: Vec::new(),
+            selected_nearby_fps: std::collections::HashSet::new(),
+            localsend_logs: std::collections::VecDeque::new(),
+            localsend_pending_approval: None,
+            localsend_status_note: String::new(),
+            localsend_http_ok: false,
+            localsend_mcast_ok: false,
+            ls_pin_draft,
+            ls_whitelist_draft,
+            ls_blacklist_draft,
+            ls_port_draft,
+            ls_mcast_draft,
+            ls_text_draft: String::new(),
+            window_placement_applied: false,
+            last_placement_save: Instant::now(),
             error_banner: String::new(),
         })
     }
@@ -1556,6 +1605,29 @@ impl eframe::App for MeldHopApp {
             apply_visuals(ctx, &self.palette);
             theme::apply_accessibility(ctx, &self.palette, &self.accessibility);
             self.theme_applied = true;
+            if self.localsend_prefs.always_on_top {
+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+                    egui::WindowLevel::AlwaysOnTop,
+                ));
+            }
+            if !self.window_placement_applied && self.localsend_prefs.save_window_placement {
+                self.window_placement_applied = true;
+                if let Some([w, h]) = self.localsend_prefs.window_size
+                    && w >= MIN_WINDOW_SIZE[0]
+                    && h >= MIN_WINDOW_SIZE[1]
+                {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
+                }
+                if let Some([x, y]) = self.localsend_prefs.window_pos
+                    && x > -4000
+                    && y > -4000
+                {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+                        x as f32, y as f32,
+                    )));
+                }
+            }
+            self.ensure_localsend(ctx);
             if self.tab == NavTab::Files {
                 self.maybe_fetch_phone_roots(ctx);
             }
@@ -1599,10 +1671,37 @@ impl eframe::App for MeldHopApp {
         }
 
         self.poll_events(ctx);
+        self.poll_localsend_events(ctx);
         self.poll_network_switch(ctx);
         self.poll_folder_sync(ctx);
         self.ensure_listener(ctx);
         self.poll_shared_clipboard(ctx);
+
+        if self.localsend_prefs.save_window_placement
+            && !self.mini.active()
+            && self.last_placement_save.elapsed() >= Duration::from_secs(5)
+        {
+            self.last_placement_save = Instant::now();
+            let (outer, inner, maxd) = ctx.input(|i| {
+                let v = i.viewport();
+                (v.outer_rect, v.inner_rect, v.maximized.unwrap_or(false))
+            });
+            if !maxd
+                && let (Some(o), Some(inn)) = (outer, inner)
+                && inn.width() >= MIN_WINDOW_SIZE[0]
+                && inn.height() >= MIN_WINDOW_SIZE[1]
+            {
+                let pos = [o.left() as i32, o.top() as i32];
+                let sz = [inn.width(), inn.height()];
+                if self.localsend_prefs.window_pos != Some(pos)
+                    || self.localsend_prefs.window_size != Some(sz)
+                {
+                    self.localsend_prefs.window_pos = Some(pos);
+                    self.localsend_prefs.window_size = Some(sz);
+                    let _ = self.localsend_prefs.save(&self.db);
+                }
+            }
+        }
 
         // Drain offline queue in FIFO order once reachable.
         if self.is_peer_online()
@@ -1915,6 +2014,26 @@ impl MeldHopApp {
         self.open_lan_share_files(vec![file_path]);
     }
 
+    pub(super) fn open_web_drop_portal(&mut self) {
+        self.local_ifaces = net::local_interfaces();
+        self.lan_share_error.clear();
+        let default_mode = if self.localsend_prefs.web_auto_accept {
+            crate::lan_share::ApprovalMode::AllowEveryone
+        } else {
+            crate::lan_share::ApprovalMode::ManualApprove
+        };
+        self.lan_share_draft = Some(LanShareDraft {
+            file_paths: Vec::new(),
+            summary_name: "Web drop (receive files & notes — no app needed)".into(),
+            bind_ip_idx: 0,
+            password: String::new(),
+            approval_mode: default_mode,
+            one_time: false,
+            allow_upload: true,
+            ttl_idx: 0,
+        });
+    }
+
     pub(super) fn open_lan_share_files(&mut self, file_paths: Vec<PathBuf>) {
         if file_paths.is_empty() {
             return;
@@ -1930,13 +2049,19 @@ impl MeldHopApp {
         };
         self.local_ifaces = net::local_interfaces();
         self.lan_share_error.clear();
+        let default_mode = if self.localsend_prefs.web_auto_accept {
+            crate::lan_share::ApprovalMode::AllowEveryone
+        } else {
+            crate::lan_share::ApprovalMode::ManualApprove
+        };
         self.lan_share_draft = Some(LanShareDraft {
             file_paths,
             summary_name,
             bind_ip_idx: 0,
             password: String::new(),
-            approval_mode: crate::lan_share::ApprovalMode::ManualApprove,
+            approval_mode: default_mode,
             one_time: false,
+            allow_upload: self.localsend_prefs.web_allow_upload,
             ttl_idx: 0,
         });
     }
@@ -1944,6 +2069,7 @@ impl MeldHopApp {
     pub(super) fn poll_lan_approvals(&mut self, ctx: &egui::Context) -> usize {
         // A request must be visible even when the full interface is hidden.
         let mut pending_count = 0usize;
+        let mut received = Vec::new();
         if let Some(session) = &self.active_lan_share {
             let snap = session.snapshot();
             if snap.active {
@@ -1957,6 +2083,38 @@ impl MeldHopApp {
             if pending_count > 0 {
                 self.lan_share_modal_open = true;
             }
+            received = session.drain_received();
+        }
+        if !received.is_empty() {
+            for item in received {
+                if self.localsend_prefs.save_to_history {
+                    let kind = if item.path.is_some() { "file" } else { "text" };
+                    let _ = storage::insert_inbox_item(
+                        &self.db,
+                        &item.title,
+                        &item.sender,
+                        item.path.as_deref(),
+                        kind,
+                        "received",
+                        Some(item.size as i64),
+                        "delivered",
+                    );
+                }
+                self.localsend_status_note = if item.path.is_some() {
+                    format!(
+                        "Web drop received {} from {} ({})",
+                        item.title,
+                        item.sender,
+                        format_bytes(item.size)
+                    )
+                } else {
+                    format!("Web note from {}: {}", item.sender, item.title)
+                };
+            }
+            if let Ok(items) = storage::list_inbox(&self.db) {
+                self.inbox_items = items;
+            }
+            ctx.request_repaint();
         }
 
         pending_count
@@ -2043,7 +2201,14 @@ impl MeldHopApp {
                         }
                     }
                 });
-                ui.checkbox(&mut draft.one_time, "One-time download (auto-stop after 1 download)");
+                ui.checkbox(
+                    &mut draft.allow_upload,
+                    "Allow browser uploads & messages (two-way, no APK needed)",
+                );
+                ui.checkbox(
+                    &mut draft.one_time,
+                    "One-time download (auto-stop after 1 download)",
+                );
                 ui.add_space(XS);
                 ui.label(
                     RichText::new(
@@ -2075,7 +2240,13 @@ impl MeldHopApp {
                         };
                         let pw = (!draft.password.trim().is_empty())
                             .then_some(draft.password.as_str());
-                        match crate::lan_share::LanShareSession::start(
+                        let opts = crate::lan_share::ShareOptions {
+                            allow_upload: draft.allow_upload,
+                            receive_dir: Some(
+                                self.localsend_prefs.effective_receive_dir(&self.root),
+                            ),
+                        };
+                        match crate::lan_share::LanShareSession::start_with_options(
                             &self.runtime,
                             ip,
                             draft.file_paths.clone(),
@@ -2083,6 +2254,7 @@ impl MeldHopApp {
                             draft.approval_mode,
                             draft.one_time,
                             ttl,
+                            opts,
                         ) {
                             Ok(session) => {
                                 self.lan_share_qr = session.qr.as_ref().map(|qr| {
@@ -2183,14 +2355,19 @@ impl MeldHopApp {
                     "No password"
                 };
                 let once_txt = if snap.one_time { " · One-time" } else { "" };
+                let up_txt = if snap.allow_upload {
+                    " · Two-way upload on"
+                } else {
+                    ""
+                };
                 let exp_txt = snap
                     .expires_in_secs
                     .map(|s| format!(" · expires in {}m {}s", s / 60, s % 60))
                     .unwrap_or_default();
                 ui.label(
                     RichText::new(format!(
-                        "{mode_txt} · {pw_txt}{once_txt} · {} downloads{exp_txt}",
-                        snap.downloads_completed
+                        "{mode_txt} · {pw_txt}{once_txt}{up_txt} · {} down · {} up{exp_txt}",
+                        snap.downloads_completed, snap.uploads_completed
                     ))
                     .role(Type::BodySm)
                     .color(p.on_surface_variant),
@@ -2393,6 +2570,7 @@ impl MeldHopApp {
         self.render_clipboard_modal(ctx);
         self.render_request_folder_modal(ctx);
         self.render_lan_share_modals(ctx);
+        self.render_localsend_approval_modal(ctx);
 
         if self.control.as_ref().is_some_and(|(_, tx)| tx.is_closed()) {
             self.control = None;

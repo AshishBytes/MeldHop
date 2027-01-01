@@ -20,7 +20,14 @@ data class DevicesCallbacks(
     val requestReRender: () -> Unit,
     val recreateActivity: () -> Unit,
     val onOpenRemote: () -> Unit,
-    val onManualIpDraftChanged: (String) -> Unit
+    val onManualIpDraftChanged: (String) -> Unit,
+    val onOpenWebDrop: () -> Unit = {},
+    val onLocalSendScan: () -> Unit = {},
+    val onLocalSendSendFiles: (LocalSendService.PeerDevice) -> Unit = {},
+    val onLocalSendSendApk: (LocalSendService.PeerDevice) -> Unit = {},
+    val onLocalSendSendText: (LocalSendService.PeerDevice, String) -> Unit = { _, _ -> },
+    val getLocalSendDevices: () -> List<LocalSendService.PeerDevice> = { emptyList() },
+    val getLocalSendLogs: () -> List<String> = { emptyList() }
 )
 
 class DevicesScreen(
@@ -30,6 +37,7 @@ class DevicesScreen(
 ) {
     var connectionDetailsExpanded = false
     var clipboardHistoryExpanded = false
+    var localSendLogExpanded = false
 
     fun render(container: LinearLayout, theme: ColorScheme, manualIpDraft: String) {
         val d = { v: Int -> UiDraw.dp(activity, v) }
@@ -166,6 +174,8 @@ class DevicesScreen(
         container.addView(UiKit.tonalButton(activity, theme, "Remote control") { cb.onOpenRemote() },
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                 .apply { bottomMargin = d(Dimen.md) })
+
+        renderLocalSendCard(container, theme)
 
         // 2. Permissions card (only when paired, organized with M3 Switch rows)
         if (engine.peerJson != null) {
@@ -514,6 +524,111 @@ class DevicesScreen(
             .setView(box)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save filters") { _, _ -> engine.setBlockedNotifPackages(pkgs) }
+            .show()
+    }
+
+    private fun renderLocalSendCard(container: LinearLayout, theme: ColorScheme) {
+        val d = { v: Int -> UiDraw.dp(activity, v) }
+        val peers = cb.getLocalSendDevices()
+        val enabled = LocalSendPrefs.discoveryEnabled(activity)
+        val port = LocalSendPrefs.port(activity)
+        val alias = LocalSendPrefs.alias(activity)
+
+        container.addView(UiKit.surfaceCard(activity, theme) {
+            addView(UiKit.sectionHeader(
+                activity, theme,
+                "Nearby LAN & LocalSend",
+                "Alias: $alias · Port $port · ${if (enabled) "Discovery on" else "Paused"}"
+            ))
+            val actionRow = UiFlowLayout(activity, d(Dimen.sm), d(Dimen.xs))
+            actionRow.addView(UiKit.tonalButton(activity, theme, "Scan") { cb.onLocalSendScan() })
+            actionRow.addView(UiKit.secondaryButton(activity, theme, "Web drop (no app)") { cb.onOpenWebDrop() })
+            addView(actionRow, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = d(Dimen.sm) })
+
+            if (peers.isEmpty()) {
+                addView(TextView(activity).apply {
+                    text = "No LocalSend devices found yet. Open LocalSend on another device on the same Wi-Fi and tap Scan, or open Web drop (no app)."
+                    role(Type.BodySm)
+                    setTextColor(theme.onSurfaceVariant)
+                })
+            } else {
+                for (dev in peers) {
+                    val fav = LocalSendPrefs.isFavorite(activity, dev.fingerprint)
+                    val card = LinearLayout(activity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        background = UiDraw.card(activity, theme.surface, theme.outlineVariant, Dimen.bubble)
+                        setPadding(d(Dimen.md), d(Dimen.sm), d(Dimen.md), d(Dimen.sm))
+                    }
+                    card.addView(TextView(activity).apply {
+                        text = if (fav) "${dev.alias}  ★" else dev.alias
+                        role(Type.TitleSm)
+                        setTextColor(theme.onSurface)
+                    })
+                    card.addView(TextView(activity).apply {
+                        text = "${dev.model} · ${dev.ip}:${dev.port}"
+                        role(Type.MonoSm)
+                        setTextColor(theme.onSurfaceVariant)
+                        setPadding(0, d(Dimen.xs), 0, d(Dimen.xs))
+                    })
+                    val btns = UiFlowLayout(activity, d(Dimen.sm), d(Dimen.xs))
+                    btns.addView(UiKit.compactChip(activity, theme, "Send files…") { cb.onLocalSendSendFiles(dev) })
+                    btns.addView(UiKit.compactChip(activity, theme, "Send APK…") { cb.onLocalSendSendApk(dev) })
+                    btns.addView(UiKit.compactChip(activity, theme, "Send note…") { showLocalSendNoteDialog(theme, dev) })
+                    btns.addView(UiKit.compactChip(activity, theme, if (fav) "Unstar" else "Star") {
+                        LocalSendPrefs.toggleFavorite(activity, dev.fingerprint)
+                        cb.requestReRender()
+                    })
+                    card.addView(btns)
+                    addView(card, LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = d(Dimen.xs) })
+                }
+            }
+
+            addView(UiKit.secondaryButton(
+                activity, theme,
+                if (localSendLogExpanded) "Hide discovery log" else "Troubleshoot & discovery log"
+            ) {
+                localSendLogExpanded = !localSendLogExpanded
+                cb.requestReRender()
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = d(Dimen.sm) })
+
+            if (localSendLogExpanded) {
+                val logs = cb.getLocalSendLogs()
+                addView(TextView(activity).apply {
+                    text = if (logs.isEmpty()) "No discovery events yet. Ensure both devices share the same Wi-Fi without AP isolation."
+                    else logs.takeLast(20).asReversed().joinToString("\n")
+                    role(Type.MonoSm)
+                    setTextColor(theme.onSurfaceVariant)
+                    setPadding(d(Dimen.xs), d(Dimen.xs), d(Dimen.xs), 0)
+                })
+            }
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = d(Dimen.md) })
+    }
+
+    private fun showLocalSendNoteDialog(theme: ColorScheme, dev: LocalSendService.PeerDevice) {
+        val d = { v: Int -> UiDraw.dp(activity, v) }
+        var text = ""
+        val input = UiKit.inputField(activity, theme, "Text message or link…", "") { text = it }
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(d(Dimen.lg), d(Dimen.sm), d(Dimen.lg), d(Dimen.sm))
+            addView(input)
+        }
+        UiDraw.themedAlertBuilder(activity, theme)
+            .setTitle("Send note to ${dev.alias}")
+            .setView(box)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Send") { _, _ ->
+                val clean = text.trim()
+                if (clean.isNotEmpty()) cb.onLocalSendSendText(dev, clean)
+            }
             .show()
     }
 }
