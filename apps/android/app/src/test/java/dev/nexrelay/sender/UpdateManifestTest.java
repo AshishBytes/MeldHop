@@ -96,6 +96,11 @@ public final class UpdateManifestTest {
             throw new AssertionError("valid update rejected");
         }
 
+        List<UpdateManifest.AssetEntry> mixed = Arrays.asList(
+            assets.get(0), new UpdateManifest.AssetEntry("SHA256SUMS.txt",
+                "https://github.com/AshishBytes/MeldHop/releases/download/v0.3.2/SHA256SUMS.txt", 128L));
+        expectIo(() -> UpdateManifest.selectRelease("v0.3.3", false, false, "", "", mixed, "0.3.2"),
+            "checksums from a different release");
         // Redirect status check
         if (!UpdateManifest.isRedirectStatus(302) || UpdateManifest.isRedirectStatus(200)) {
             throw new AssertionError("redirect check mismatch");

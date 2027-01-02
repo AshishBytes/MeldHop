@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-02
+
+No-install MeldHop Web sharing, Windows PC Web drop with read-only folders and media remote, LocalSend v2 HTTPS/PIN/multi-recipient support, mobile layout refresh, rewritten README, and coordinated cross-platform update checks.
+
+### Added
+- Open a private Windows Web drop link on a phone without installing an app. Browse a read-only folder, sync temporary copies to the tab and request a separate media remote for playback and volume.
+- Match the browser request code on Windows, revoke an individual browser and stop the remote from the active session banner.
+- Share files, notes and links directly between browsers. Review attachments, save files to disk, search session history and keep selected messages in this browser. Compatible browsers can reopen the workspace offline.
+- Share a view-only screen from supported browsers and use a compact workspace on larger screens.
+- Receive LocalSend transfers over HTTPS on new profiles. Choose multiple recipients, supply a recipient PIN and use LocalSend v2 reverse downloads for temporary file links.
+- Check for web updates and find both native downloads from either app.
+
+### Changed
+- Stream browser transfers to storage without a fixed per-file or per-session limit. Browser quotas and free disk space still apply.
+- Bring the Windows navigation, icons and workspace tabs to the web and Android. Phones use bottom navigation, a compact composer and touch-sized controls.
+- Windows and Android serve the same Wi-Fi portal. Windows asks you to choose who gets a message and includes the message when creating a Wi-Fi link.
+- Both apps check an HTTPS peer’s advertised certificate fingerprint and reject update links from mismatched release tags.
+
+### Fixed
+- Search Android settings by control labels and common terms. Prevent duplicate sends while a note is pending and keep new drafts when a receipt arrives.
+- Search for LocalSend, Receive PIN and Web drop in Windows Settings. Incomplete Android uploads are discarded.
+
+### Known Issues
+- Windows installers and executables remain unsigned; verify `SHA256SUMS.txt` and GitHub build provenance attestations before running.
+- Android Core releases omit contacts, call logs, notification listener, and DND integration; build the `full` flavor from source if you need those features.
+- Physical phone verification remains pending for PC Web drop (live playback and suspend/resume), the updated Android phone layout, LocalSend multi-recipient/Android TLS/file-to-MeldHop, and signed upgrades.
+- Temporary Wi-Fi Web drop links use unencrypted HTTP — use trusted Wi-Fi only. Browser background sync after tab close, paired history, and full mouse/keyboard remote control still require native apps.
+
 ## [0.4.0] - 2027-01-02
 
 Major workspace, LAN discovery, two-way browser sharing, and accessibility update across Windows and Android.
@@ -169,6 +197,8 @@ Customize your workspace on Windows and Android, with fixes for folder access, r
 
 ## Version History
 
+- **0.5.0** (2027-01-02): MeldHop Web no-install workspace, PC Web drop (folder browse, tab sync, media remote), LocalSend v2 HTTPS/PIN/multi-recipient/reverse-downloads, Android phone layout refresh, comparison README, and synchronized updates
+- **0.4.0** (2027-01-02): LocalSend v2 discovery and transfer engine, two-way Wi-Fi Web drop portal, Android APK sharing, Easy Access/Accessibility hub, Option E workspace, and Files explorer redesign
 - **0.3.2** (2026-12-30): Android `core`/`full` flavors for cleaner sideloading, data-integrity and JNI/desktop fixes, `rustls`/`tokio` updates, CodeQL, and OSS polish
 - **0.3.1** (2026-12-18): CI, release preflight, preview isolation, ARM64 MSVC packaging, and website download link resolution
 - **0.3.0** (2026-12-18): Unified four-destination UI, local appearance customization (System/Light/Dark + custom accents), folder revocation and remote session fixes

@@ -19,11 +19,13 @@ keyring = { version = "3.6", features = ["windows-native"] }
 meldhop-protocol.workspace = true
 meldhop-transfer.workspace = true
 qrcode = { version = "0.14", default-features = false }
+rcgen = { version = "0.13.2", default-features = false, features = ["ring"] }
 rfd = { version = "0.18", default-features = false }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
 walkdir = "2.5"
 wgpu = { version = "27.0.1", default-features = false, features = ["dx12"] }

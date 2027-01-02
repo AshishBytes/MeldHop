@@ -491,8 +491,8 @@ pub fn parse_latest_release(
         bail!("Release tag is not a valid semver version: {tag}");
     };
     ensure!(
-        tag.starts_with('v'),
-        "Release tag must start with 'v': {tag}"
+        tag == format!("v{maj}.{min}.{pat}"),
+        "Invalid stable release tag"
     );
     if !is_newer(&tag, current_version) {
         return Ok(None);
@@ -514,6 +514,12 @@ pub fn parse_latest_release(
         sums_matches.next().is_none(),
         "Release {tag} contains duplicate SHA256SUMS.txt"
     );
+    let release_url = format!("https://github.com/AshishBytes/MeldHop/releases/download/{tag}");
+    ensure!(
+        asset.browser_download_url == format!("{release_url}/{asset_name}")
+            && sums.browser_download_url == format!("{release_url}/SHA256SUMS.txt"),
+        "Update files must belong to this MeldHop release"
+    );
     if let Some(sz) = asset.size {
         ensure!(
             sz > 0 && sz <= MAX_PAYLOAD_BYTES,
@@ -523,7 +529,11 @@ pub fn parse_latest_release(
     parse_url_with_policy(&asset.browser_download_url, HostPolicy::Asset)?;
     parse_url_with_policy(&sums.browser_download_url, HostPolicy::Asset)?;
     let html_url = match release.html_url {
-        Some(url) if parse_url_with_policy(&url, HostPolicy::Asset).is_ok() => url,
+        Some(url)
+            if url == format!("https://github.com/AshishBytes/MeldHop/releases/tag/{tag}") =>
+        {
+            url
+        }
         _ => format!("https://github.com/AshishBytes/MeldHop/releases/tag/{tag}"),
     };
     Ok(Some(UpdateInfo {
@@ -1024,6 +1034,9 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        let wrong_tag =
+            make_json("v0.3.3", false, false).replace("/download/v0.3.3/", "/download/v0.3.2/");
+        assert!(parse_latest_release(wrong_tag.as_bytes(), "0.3.2", "x64", false).is_err());
         assert_eq!(found.version, "0.3.3");
         assert_eq!(found.asset_name, "meldhop-windows-x64-v0.3.3-setup.exe");
 

@@ -74,6 +74,8 @@ class SenderActivity : Activity() {
     private lateinit var rootFrame: FrameLayout
     private lateinit var mainColumn: LinearLayout
     private lateinit var topHeaderBar: LinearLayout
+    private lateinit var workspaceTabs: LinearLayout
+    private var workspaceSection = 0
     private lateinit var headerLogoView: ImageView
     private lateinit var headerTitleView: TextView
     private lateinit var headerStatusPill: LinearLayout
@@ -132,7 +134,7 @@ class SenderActivity : Activity() {
     private lateinit var lanShareServer: LanShareServer
     private lateinit var localSendService: LocalSendService
     private var multicastLock: android.net.wifi.WifiManager.MulticastLock? = null
-    private var pendingLocalSendTarget: LocalSendService.PeerDevice? = null
+    private var pendingLocalSendTargets = emptyList<LocalSendService.PeerDevice>()
     private var lanShareDialog: android.app.AlertDialog? = null
     private var lanShareDialogBody: LinearLayout? = null
 
@@ -308,6 +310,7 @@ class SenderActivity : Activity() {
             return
         }
         if (settingsOpen) {
+            if (!settingsScreen.accessibilityOpen && settingsScreen.clearSearch()) return
             if (settingsScreen.accessibilityOpen) {
                 settingsScreen.accessibilityOpen = false
                 forceRebuild = true
@@ -319,6 +322,10 @@ class SenderActivity : Activity() {
             render()
             return
         }
+        if (tab == AppTab.WORKSPACE && (searchExpanded || filtersExpanded)) {
+            if (searchExpanded) headerSearchBtn.performClick() else headerFilterBtn.performClick()
+            return
+        }
         @Suppress("DEPRECATION")
         super.onBackPressed()
     }
@@ -326,7 +333,6 @@ class SenderActivity : Activity() {
     private fun initControllers() {
         composerBar = ComposerBar(
             activity = this,
-            engine = engine,
             onDraftChanged = { noteDraft = it },
             onClearStaged = {
                 pendingShareText = null
@@ -334,12 +340,6 @@ class SenderActivity : Activity() {
                 composerBar.setDraftText("")
                 forceRebuild = true
                 render()
-            },
-            onPickFiles = { pickFiles() },
-            onOpenDownloads = {
-                settingsOpen = false
-                filesSub = FilesSubTab.DOWNLOADS
-                switchTab(AppTab.FILES)
             },
             onOpenAttachmentMenu = {
                 composerBar.showAttachmentSheet(
@@ -358,7 +358,10 @@ class SenderActivity : Activity() {
                 )
             },
             onOpenClipboardModal = { openClipboardReviewModal() },
-            onSendNote = { text ->
+            onSendNote = sendNote@{ text ->
+                if (awaitingNoteConfirmation) return@sendNote
+                val submittedDraft = noteDraft
+                val submittedShare = pendingShareText
                 if (engine.peerJson == null) {
                     engine.sendTextItem("Text", text)
                 } else {
@@ -367,10 +370,9 @@ class SenderActivity : Activity() {
                     engine.sendTextItem("Text", text) { ok, _ ->
                         awaitingNoteConfirmation = false
                         if (ok) {
-                            noteDraft = ""
-                            pendingShareText = null
-                            composerBar.setDraftText("")
-                            shouldScrollWorkspaceToBottom = true
+                            if (pendingShareText == submittedShare) pendingShareText = null
+                            if (noteDraft == submittedDraft) composerBar.setDraftText("")
+                            shouldScrollWorkspaceToBottom = workspaceSection == 0
                         }
                         forceRebuild = true
                         render()
@@ -394,6 +396,8 @@ class SenderActivity : Activity() {
                 onMessageActions = ::showMessageActions,
                 onChooseChat = { chooseChat(null) },
                 onOpenDevices = { switchTab(AppTab.DEVICES) },
+                onOpenWebDrop = { openWebDropPortal() },
+                onReviewClipboard = { openClipboardReviewModal() },
                 onSearchChanged = { inboxSearch = it },
                 onCategoryChanged = {
                     inboxCategory = it
@@ -470,19 +474,11 @@ class SenderActivity : Activity() {
                     }
                     localSendService.scanNow()
                 },
-                onLocalSendSendFiles = { dev -> pickLocalSendFiles(dev) },
+                onLocalSendSendFiles = ::pickLocalSendFiles,
                 onLocalSendSendApk = { dev ->
                     showApkPickerDialog { uris -> sendUrisViaLocalSend(dev, uris) }
                 },
-                onLocalSendSendText = { dev, note ->
-                    localSendService.sendText(dev, note) { res ->
-                        res.onSuccess {
-                            Toast.makeText(this, "Sent note to ${dev.alias}", Toast.LENGTH_SHORT).show()
-                        }.onFailure { err ->
-                            Toast.makeText(this, err.message ?: "Could not send note", Toast.LENGTH_LONG).show()
-                        }
-                    }
-                },
+                onLocalSendSendText = { dev, note -> sendLocalNote(dev, note) },
                 getLocalSendDevices = { localSendService.listDevices() },
                 getLocalSendLogs = { synchronized(localSendService.logs) { localSendService.logs.toList() } }
             )
@@ -495,9 +491,8 @@ class SenderActivity : Activity() {
                     render()
                 }
             }
-            onReceivedItem = { sender, title, size ->
+            onReceivedItem = { sender, title, size, isText ->
                 if (LocalSendPrefs.saveToHistory(this@SenderActivity)) {
-                    val isText = size <= 128 * 1024 && !title.contains('.')
                     engine.store.insertInbox(
                         title = title,
                         sender = "LAN · $sender",
@@ -642,8 +637,8 @@ class SenderActivity : Activity() {
         openLanShareSetupDialog(emptyList(), allowUploadDefault = true)
     }
 
-    private fun pickLocalSendFiles(target: LocalSendService.PeerDevice) {
-        pendingLocalSendTarget = target
+    private fun pickLocalSendFiles(targets: List<LocalSendService.PeerDevice>) {
+        pendingLocalSendTargets = targets.toList()
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
@@ -653,14 +648,42 @@ class SenderActivity : Activity() {
         startActivityForResult(intent, REQ_PICK_LOCALSEND_FILES)
     }
 
-    private fun sendUrisViaLocalSend(target: LocalSendService.PeerDevice, uris: List<Uri>) {
+    private fun requestLocalPin(target: LocalSendService.PeerDevice, retry: (String) -> Unit) {
+        if (isFinishing || isDestroyed) return
+        val input = UiKit.inputField(this, theme, "Recipient PIN", "") {}.apply {
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            filters = arrayOf(android.text.InputFilter.LengthFilter(32))
+        }
+        val warning = if (target.protocol == "http") " · Unencrypted HTTP" else " · HTTPS"
+        UiDraw.themedAlertBuilder(this, theme)
+            .setTitle("Send to ${target.alias}")
+            .setMessage(target.ip + warning)
+            .setView(input)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Try again") { _, _ -> retry(input.text.toString().trim()) }
+            .show()
+    }
+
+    private fun sendLocalNote(target: LocalSendService.PeerDevice, note: String, pin: String? = null) {
+        localSendService.sendText(target, note, pin) { result ->
+            result.onSuccess {
+                Toast.makeText(this, "Sent to ${target.alias}", Toast.LENGTH_SHORT).show()
+            }.onFailure { error ->
+                if (error is LocalSendService.PinRequired) requestLocalPin(target) { sendLocalNote(target, note, it) }
+                else Toast.makeText(this, error.message ?: "Could not send note", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun sendUrisViaLocalSend(target: LocalSendService.PeerDevice, uris: List<Uri>, pin: String? = null) {
         if (uris.isEmpty()) return
         Toast.makeText(this, "Sending ${uris.size} item(s) to ${target.alias}…", Toast.LENGTH_SHORT).show()
-        localSendService.sendUris(target, uris) { res ->
+        localSendService.sendUris(target, uris, pin) { res ->
             res.onSuccess { count ->
                 Toast.makeText(this, "Sent $count item(s) to ${target.alias}", Toast.LENGTH_LONG).show()
             }.onFailure { err ->
-                Toast.makeText(this, err.message ?: "LocalSend transfer failed", Toast.LENGTH_LONG).show()
+                if (err is LocalSendService.PinRequired) requestLocalPin(target) { sendUrisViaLocalSend(target, uris, it) }
+                else Toast.makeText(this, err.message ?: "LocalSend transfer failed", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -766,15 +789,27 @@ class SenderActivity : Activity() {
 
         headerSearchBtn = UiKit.iconButton(this, theme, AppIcon.SEARCH, "Search workspace", false) {
             searchExpanded = !searchExpanded
+            if (!searchExpanded) inboxSearch = ""
+            shouldScrollWorkspaceToBottom = false
             forceRebuild = true
             render()
+            if (searchExpanded) workspaceScreen.searchEdit?.let { field ->
+                field.post {
+                    contentScroll.scrollTo(0, 0)
+                    field.requestFocus()
+                    getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                        ?.showSoftInput(field, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+                }
+            }
         }
         topHeaderBar.addView(headerSearchBtn)
 
         headerFilterBtn = UiKit.iconButton(this, theme, AppIcon.FILTER, "Filter timeline", false) {
             filtersExpanded = !filtersExpanded
+            if (!filtersExpanded) inboxCategory = "All"
             forceRebuild = true
             render()
+            if (filtersExpanded) contentScroll.post { contentScroll.scrollTo(0, 0) }
         }
         topHeaderBar.addView(headerFilterBtn)
 
@@ -791,6 +826,12 @@ class SenderActivity : Activity() {
         topHeaderBar.addView(headerAddDeviceBtn)
 
         mainColumn.addView(topHeaderBar)
+        workspaceTabs = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(Dimen.page), 0, dp(Dimen.page), dp(Dimen.xs))
+        }
+        mainColumn.addView(workspaceTabs)
+        rebuildWorkspaceTabs()
 
         // Dismissible Error Banner
         errorBannerCard = LinearLayout(this).apply {
@@ -881,7 +922,7 @@ class SenderActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(Dimen.nav)
-            setPadding(dp(Dimen.sm), dp(Dimen.xs), dp(Dimen.sm), dp(Dimen.xs))
+            setPadding(dp(Dimen.xs), dp(Dimen.xs), dp(Dimen.xs), dp(Dimen.xs))
         }
         // Settings remains an overlay. Remote keeps its own state under Devices.
         for (navTab in listOf(AppTab.WORKSPACE, AppTab.FILES, AppTab.DEVICES, null)) {
@@ -890,11 +931,12 @@ class SenderActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
                 minimumHeight = dp(Dimen.target)
-                setPadding(dp(Dimen.xs), dp(Dimen.sm), dp(Dimen.xs), dp(Dimen.sm))
+                setPadding(0, dp(Dimen.xs), 0, dp(Dimen.xs))
                 isFocusable = true
                 contentDescription = title
                 Motion.press(this)
                 setOnClickListener {
+                    if (navTab == null && !settingsOpen) settingsScreen.clearSearch()
                     settingsOpen = navTab == null
                     if (navTab == null) {
                         forceRebuild = true
@@ -951,6 +993,10 @@ class SenderActivity : Activity() {
             }
             topHeaderBar.setPadding(dp(Dimen.page), dp(Dimen.xs) + topInset, dp(Dimen.page), dp(Dimen.xs))
             mainColumn.setPadding(leftInset, 0, rightInset, bottomInset)
+            val keyboard = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                insets.isVisible(WindowInsets.Type.ime())
+            } else bottomInset > dp(120)
+            bottomNavBar.visibility = if (keyboard) View.GONE else View.VISIBLE
             sharePreviewSheet.setPadding(dp(Dimen.lg), dp(Dimen.md), dp(Dimen.lg), dp(Dimen.lg) + bottomInset)
             imagePreviewOverlay.setPadding(dp(Dimen.lg) + leftInset, dp(Dimen.lg) + topInset, dp(Dimen.lg) + rightInset, dp(Dimen.lg) + bottomInset)
             clipboardModalOverlay.setPadding(dp(Dimen.lg) + leftInset, dp(Dimen.lg) + topInset, dp(Dimen.lg) + rightInset, dp(Dimen.lg) + bottomInset)
@@ -960,11 +1006,12 @@ class SenderActivity : Activity() {
 
     private fun applyThemeChrome() {
         UiDraw.applySystemBars(this, theme)
-        rootFrame.setBackgroundColor(theme.surface)
-        topHeaderBar.background = UiDraw.bottomBorder(this, theme.surface, theme.outlineVariant)
+        rootFrame.background = theme.workspaceBackground()
+        topHeaderBar.background = null
+        rebuildWorkspaceTabs()
         headerTitleView.setTextColor(theme.onSurface)
         headerTitleView.role(Type.HeadlineMd)
-        bottomNavBar.background = UiDraw.topBorder(this, theme.surfaceContainerLowest, theme.outlineVariant)
+        bottomNavBar.background = UiDraw.topBorder(this, theme.surface, theme.hairline)
         scrollToLatestBtn.setTextColor(theme.primary)
         scrollToLatestBtn.background = UiDraw.pill(this, theme.surface, Dimen.full, theme.outlineVariant)
         errorBannerCard.background = UiDraw.card(this, theme.errorContainer, theme.outlineVariant, Dimen.bubble)
@@ -985,10 +1032,26 @@ class SenderActivity : Activity() {
         imagePreviewSentNote.setTextColor(theme.onSurfaceVariant)
     }
 
+    private fun rebuildWorkspaceTabs() {
+        workspaceTabs.removeAllViews()
+        workspaceTabs.addView(UiKit.segments(this, theme, listOf("Chat", "Clipboard", "History"), workspaceSection) { index ->
+            workspaceSection = index
+            inboxCategory = "All"
+            inboxSearch = ""
+            searchExpanded = false
+            filtersExpanded = false
+            shouldScrollWorkspaceToBottom = index != 2
+            rebuildWorkspaceTabs()
+            forceRebuild = true
+            render()
+            if (index == 2) contentScroll.post { contentScroll.scrollTo(0, 0) }
+        })
+    }
+
     private fun switchTab(target: AppTab) {
         if (tab != target) {
             tab = target
-            if (target == AppTab.WORKSPACE) shouldScrollWorkspaceToBottom = true
+            if (target == AppTab.WORKSPACE) shouldScrollWorkspaceToBottom = workspaceSection != 2
             engine.clearError()
         }
         forceRebuild = true
@@ -1013,6 +1076,7 @@ class SenderActivity : Activity() {
         headerStatusLabel.setTextColor(visual.text)
 
         val inWorkspace = !settingsOpen && tab == AppTab.WORKSPACE
+        workspaceTabs.visibility = if (inWorkspace) View.VISIBLE else View.GONE
         headerTitleView.role(if (inWorkspace) Type.TitleMd else Type.HeadlineMd)
         headerLogoView.visibility = if (inWorkspace) View.VISIBLE else View.GONE
         headerSearchBtn.visibility = if (inWorkspace) View.VISIBLE else View.GONE
@@ -1052,7 +1116,7 @@ class SenderActivity : Activity() {
                 headerStatusPill.visibility = View.GONE
             }
             tab == AppTab.WORKSPACE -> {
-                headerTitleView.text = peerDisplayName()
+                headerTitleView.text = if (engine.peerJson == null) "Workspace" else peerDisplayName()
                 headerStatusPill.visibility = View.VISIBLE
             }
             tab == AppTab.FILES -> {
@@ -1152,7 +1216,7 @@ class SenderActivity : Activity() {
         val inWorkspace = !settingsOpen && tab == AppTab.WORKSPACE
         composerBar.updateStatus(
             theme = theme,
-            visible = inWorkspace,
+            visible = inWorkspace && (workspaceSection == 0 || pendingShareText != null),
             hasStagedShare = pendingShareText != null,
             awaitingNoteConfirm = awaitingNoteConfirmation,
             clipboardSubmittedUntilMs = clipboardSubmittedUntilMs
@@ -1161,7 +1225,7 @@ class SenderActivity : Activity() {
         for ((t, views) in navViews) {
             val active = if (settingsOpen) t == null else t == tab || (t == AppTab.DEVICES && tab == AppTab.REMOTE)
             views.container.isSelected = active
-            val tint = if (active) theme.primary else theme.onSurfaceVariant
+            val tint = if (active) theme.onSurface else theme.onSurfaceVariant
             val iconKind = when (t) {
                 AppTab.WORKSPACE -> AppIcon.WORKSPACE
                 AppTab.FILES -> AppIcon.FILES
@@ -1169,16 +1233,18 @@ class SenderActivity : Activity() {
                 AppTab.DEVICES -> AppIcon.DEVICES
                 null -> AppIcon.SETTINGS
             }
-            views.icon.background = UiDraw.pill(this, if (active) theme.secondaryContainer else ColorScheme.clear)
+            views.container.background = UiDraw.card(this, if (active) theme.selected else ColorScheme.clear, null, Dimen.bubble)
+            views.icon.background = null
             views.icon.setPadding(dp(Dimen.md), dp(Dimen.xs), dp(Dimen.md), dp(Dimen.xs))
-            views.icon.setImageDrawable(VectorIconDrawable(iconKind, if (active) theme.onSecondaryContainer else tint, dp(Dimen.icon)))
+            views.icon.setImageDrawable(VectorIconDrawable(iconKind, tint, dp(Dimen.icon)))
             views.label.setTextColor(tint)
             views.label.role(Type.LabelSm)
         }
 
         updateSharePreviewModal()
 
-        val key = "${settingsOpen}|${settingsScreen.accessibilityOpen}|${tab}|${filesSub}|${engine.peerJson != null}|${searchExpanded}|${filtersExpanded}|${inboxCategory}|${pendingShareText != null}"
+        workspaceScreen.section = workspaceSection
+        val key = "${workspaceSection}|${settingsOpen}|${settingsScreen.accessibilityOpen}|${tab}|${filesSub}|${engine.peerJson != null}|${searchExpanded}|${filtersExpanded}|${inboxCategory}|${pendingShareText != null}"
         if (!A11yState.current.reduceMotion && renderedScreenKey?.substringBeforeLast("|") != key.substringBeforeLast("|")) {
             contentContainer.animate().cancel()
             contentContainer.alpha = 0f
@@ -1199,6 +1265,7 @@ class SenderActivity : Activity() {
         val stayingOnSettings = settingsOpen && renderedScreenKey == key && renderedTheme === theme
         val savedScrollY = if (stayingOnSettings) contentScroll.scrollY else 0
 
+        val rebuildRequested = forceRebuild
         forceRebuild = false
         renderedTheme = theme
         renderedScreenKey = key
@@ -1206,6 +1273,7 @@ class SenderActivity : Activity() {
         when {
             settingsOpen -> {
                 scrollToLatestBtn.visibility = View.GONE
+                if (stayingOnSettings && currentFocus is EditText && !rebuildRequested) return
                 settingsScreen.render(contentContainer, theme, appearance)
                 contentScroll.post { contentScroll.scrollTo(0, savedScrollY) }
             }
@@ -1232,7 +1300,7 @@ class SenderActivity : Activity() {
     }
 
     private fun scrollIfRequested() {
-        if (shouldScrollWorkspaceToBottom) {
+        if (shouldScrollWorkspaceToBottom && workspaceSection != 2 && !searchExpanded) {
             shouldScrollWorkspaceToBottom = false
             contentScroll.post {
                 contentScroll.fullScroll(View.FOCUS_DOWN)
@@ -1244,7 +1312,7 @@ class SenderActivity : Activity() {
     }
 
     private fun updateScrollToLatestVisibility(scrollY: Int) {
-        if (settingsOpen || tab != AppTab.WORKSPACE) {
+        if (settingsOpen || tab != AppTab.WORKSPACE || workspaceSection == 2) {
             scrollToLatestBtn.visibility = View.GONE
             return
         }
@@ -1721,6 +1789,8 @@ class SenderActivity : Activity() {
                     noteDraft = forward?.title ?: engine.store.getPref("chat_draft").orEmpty()
                     composerBar.setDraftText(noteDraft)
                     inboxCategory = "All"
+                    workspaceSection = 0
+                    rebuildWorkspaceTabs()
                     inboxSearch = ""
                     manualIpDraft = engine.getManualPeerIp()
                     clipboardDraftText = null
@@ -1885,7 +1955,7 @@ class SenderActivity : Activity() {
         }
         root.addView(TextView(this).apply {
             text = when {
-                uris.isEmpty() -> "Web drop portal: receive files & text messages from any phone or PC browser (no APK needed)."
+                uris.isEmpty() -> "Share a link or message with a browser. Allow uploads to receive files and replies."
                 uris.size == 1 -> "Sharing 1 file on your local Wi-Fi."
                 else -> "Sharing ${uris.size} files (individual or .zip)."
             }
@@ -1911,6 +1981,12 @@ class SenderActivity : Activity() {
             ipGroup.setOnCheckedChangeListener { _, checkedId -> selectedIpIdx = (checkedId - 1).coerceAtLeast(0) }
             root.addView(ipGroup)
         }
+        val messageInput = UiKit.inputField(this, theme, "Optional message or link for the browser", "") {}.apply {
+            setSingleLine(false)
+            maxLines = 4
+            filters = arrayOf(android.text.InputFilter.LengthFilter(3000))
+        }
+        root.addView(messageInput)
         val askToggle = android.widget.CheckBox(this).apply {
             text = "Ask me before each access (recommended)"
             isChecked = mode == LanShareServer.ApprovalMode.MANUAL_APPROVE
@@ -1976,7 +2052,8 @@ class SenderActivity : Activity() {
                     initialMode = mode,
                     oneTimeDownload = oneTimeBox.isChecked,
                     ttlMinutes = ttlMin,
-                    allowBrowserUpload = allowUploadBox.isChecked
+                    allowBrowserUpload = allowUploadBox.isChecked,
+                    message = messageInput.text.toString()
                 )
                 res.onSuccess { showActiveLanShareDialog() }
                     .onFailure { err ->
@@ -2141,7 +2218,10 @@ class SenderActivity : Activity() {
             }.start()
             return
         }
-        if (resultCode != RESULT_OK || data == null) return
+        if (resultCode != RESULT_OK || data == null) {
+            if (requestCode == REQ_PICK_LOCALSEND_FILES) pendingLocalSendTargets = emptyList()
+            return
+        }
         when (requestCode) {
             REQ_SCAN_QR -> {
                 val qr = data.getStringExtra("SCAN_RESULT") ?: return
@@ -2201,9 +2281,9 @@ class SenderActivity : Activity() {
                 }
             }
             REQ_PICK_LOCALSEND_FILES -> {
-                val target = pendingLocalSendTarget
-                pendingLocalSendTarget = null
-                if (target != null) {
+                val targets = pendingLocalSendTargets
+                pendingLocalSendTargets = emptyList()
+                if (targets.isNotEmpty()) {
                     val uris = mutableListOf<Uri>()
                     val clip = data.clipData
                     if (clip != null) {
@@ -2211,7 +2291,7 @@ class SenderActivity : Activity() {
                     } else {
                         data.data?.let { uris.add(it) }
                     }
-                    sendUrisViaLocalSend(target, uris)
+                    targets.forEach { sendUrisViaLocalSend(it, uris) }
                 }
             }
             REQ_PICK_TREE -> {

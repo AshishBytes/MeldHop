@@ -1,4 +1,4 @@
-//! Developer-only W1–W35 visual render harness. Does not open installed credentials or start a listener.
+//! Developer-only W1–W36 visual render harness. Does not open installed credentials or start a listener.
 #[cfg(not(windows))]
 fn main() {}
 
@@ -51,10 +51,6 @@ mod fixture {
 
     use crate::{app::*, storage};
 
-    fn has_round_region(frame: &eframe::Frame) -> bool {
-        crate::system::has_window_region(frame)
-    }
-
     pub struct Capture {
         _root: tempfile::TempDir,
         pub app: MeldHopApp,
@@ -67,6 +63,7 @@ mod fixture {
         pub fn new() -> Result<Self> {
             let dir = tempfile::tempdir()?;
             std::fs::create_dir(dir.path().join("unpaired"))?;
+            std::fs::create_dir(dir.path().join("web-drop"))?;
             let peer = Identity::create("My Nord".into())?.peer;
             let mut app = MeldHopApp::from_profile(
                 Arc::new(Runtime::new()?),
@@ -197,7 +194,11 @@ mod fixture {
             Ok(Self {
                 _root: dir,
                 app,
-                page: 1,
+                page: if std::env::args().any(|arg| arg == "--web-drop") {
+                    36
+                } else {
+                    1
+                },
                 frame: 0,
                 page_started: std::time::Instant::now(),
             })
@@ -210,7 +211,9 @@ mod fixture {
             let hover = Event::PointerMoved(egui::pos2(80., 24.));
             match self.page {
                 30 => input.events.push(Event::PointerGone),
-                31 => input.events.push(hover),
+                31 => input
+                    .events
+                    .push(Event::PointerMoved(egui::pos2(284., 225.))),
                 34 if self.frame < 2 => {
                     input.modifiers = egui::Modifiers::NONE;
                     input.events.push(hover);
@@ -357,6 +360,18 @@ mod fixture {
                             _ => navigation::SettingsPage::Shortcuts,
                         };
                     }
+                    36 => {
+                        self.app = MeldHopApp::from_profile(
+                            Arc::new(Runtime::new().unwrap()),
+                            self._root.path().join("web-drop"),
+                            None,
+                            vec![],
+                            None,
+                        )
+                        .unwrap();
+                        self.app.apply_theme(ctx, ThemeMode::Dark);
+                        self.app.open_web_drop_portal();
+                    }
                     13 => {
                         self.app = MeldHopApp::from_profile(
                             Arc::new(Runtime::new().unwrap()),
@@ -395,7 +410,7 @@ mod fixture {
                 (30, 0) => {
                     ctx.input_mut(|i| i.events.push(key(egui::Key::Escape, egui::Modifiers::NONE)))
                 }
-                (32, 0) => ctx.input_mut(|i| {
+                (32, 3) => ctx.input_mut(|i| {
                     i.events
                         .push(key(egui::Key::ArrowLeft, egui::Modifiers::COMMAND))
                 }),
@@ -423,7 +438,7 @@ mod fixture {
                 && self.page_started.elapsed().as_millis()
                     < match self.page {
                         30 => 1150,
-                        32..=34 => 280,
+                        31..=34 => 530,
                         _ => 0,
                     }
             {
@@ -450,7 +465,29 @@ mod fixture {
                     let scale = ctx.pixels_per_point();
                     let area =
                         crate::system::monitor_work_area(win, scale).expect("monitor work area");
-                    let gaps = area.max - win.max;
+                    // In pill mode the fixed backing window includes space for
+                    // an expanding card above and below the visible capsule.
+                    let pill = matches!(self.page, 30 | 31);
+                    let gaps = if pill {
+                        let [left, top, right, bottom] =
+                            crate::system::window_region_bounds(frame).expect("clipped pill");
+                        let painted =
+                            egui::vec2((right - left) as f32, (bottom - top) as f32) / scale;
+                        let width = if self.page == 30 { 216. } else { 394. };
+                        assert!(
+                            (painted - egui::vec2(width, 56.)).abs().max_elem() <= 2. / scale,
+                            "Unexpected visible pill size {painted:?}"
+                        );
+                        let visible = win.min + egui::vec2(right as f32, bottom as f32) / scale;
+                        let inset = area.max - visible;
+                        assert!(
+                            (inset - egui::Vec2::splat(17.)).abs().max_elem() <= 1.6 / scale,
+                            "Visible pill inset {inset:?}"
+                        );
+                        area.max - win.max + egui::vec2(0., 196.)
+                    } else {
+                        area.max - win.max
+                    };
                     println!(
                         "W{} window={win:?} work={area:?} gaps={gaps:?} scale={scale}",
                         self.page
@@ -470,10 +507,7 @@ mod fixture {
                             (x - 16.).abs() <= 0.6 / scale && (y - 16.).abs() <= 0.6 / scale,
                             "mini window is not docked"
                         );
-                        if matches!(self.page, 30 | 31) {
-                            assert_eq!(has_round_region(frame), self.page == 30);
-                        }
-                        let expected = if self.page == 30 {
+                        let expected = if pill {
                             egui::vec2(396., 450.)
                         } else {
                             egui::vec2(408., 118.)
@@ -497,7 +531,7 @@ mod fixture {
                 self.page += 1;
                 self.page_started = std::time::Instant::now();
             }
-            if self.page > 35 || self.frame > 120 {
+            if self.page > 36 || self.frame > 120 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             ctx.request_repaint();

@@ -13,6 +13,62 @@ pub(super) struct Hit {
 const OPTIONS: &[(SettingsPage, &str, &str)] = &[
     (
         General,
+        "Receive & LocalSend",
+        "localsent nearby lan sharing alias",
+    ),
+    (
+        General,
+        "Quick Save",
+        "localsend favorites automatically accept files",
+    ),
+    (
+        General,
+        "Receive PIN",
+        "localsend localsent password passcode",
+    ),
+    (General, "Save destination", "localsend folder directory"),
+    (
+        General,
+        "Allow browser uploads & messages",
+        "web drop webdrop wifi guest reply files links",
+    ),
+    (
+        General,
+        "Web share auto-accept",
+        "browser web drop approval",
+    ),
+    (
+        General,
+        "Save LAN & Web items to history",
+        "localsend browser timeline",
+    ),
+    (
+        General,
+        "Verify SHA-256 checksums on receive",
+        "localsend hash integrity",
+    ),
+    (
+        General,
+        "Create SHA-256 checksums when sending",
+        "localsend hash integrity",
+    ),
+    (
+        General,
+        "Enable LocalSend v2 discovery",
+        "localsent nearby scan multicast network port",
+    ),
+    (
+        General,
+        "Encrypt incoming LocalSend transfers",
+        "encryption tls https http secure localsent",
+    ),
+    (
+        General,
+        "Auto-finish received transfers",
+        "localsend automatic completion",
+    ),
+    (
+        General,
         "Open on",
         "launch first start page workspace home default",
     ),
@@ -104,7 +160,7 @@ const OPTIONS: &[(SettingsPage, &str, &str)] = &[
     (
         QuickAccess,
         "Share Wi-Fi link",
-        "wifi local network browser lan share file",
+        "wifi local network browser lan share file web drop qr folder phone no app media remote",
     ),
     (QuickAccess, "Request folder", "phone access"),
     (QuickAccess, "Received files", "downloads local folder"),
@@ -175,8 +231,10 @@ pub(super) fn results(query: &str) -> Vec<Hit> {
                 2
             } else if h.category {
                 3
-            } else {
+            } else if q.split_whitespace().any(|word| title.contains(word)) {
                 4
+            } else {
+                5
             }
         });
     }
@@ -267,6 +325,9 @@ mod tests {
             ("mini window swipe", "Swipe to a corner"),
             ("mini player bottom right", "Swipe to a corner"),
             ("startup", "Start with Windows"),
+            ("localsent pin", "Receive PIN"),
+            ("web drop uploads", "Allow browser uploads & messages"),
+            ("localsend scan", "Enable LocalSend v2 discovery"),
             ("DARK MODE", "Mode"),
             ("pin mini", "Keep mini window on top"),
             ("settings high-contrast", "High contrast borders"),
@@ -274,6 +335,8 @@ mod tests {
             ("close to tray", "Close to tray"),
             ("text size", "Text size"),
             ("wifi link", "Share Wi-Fi link"),
+            ("link wifi", "Share Wi-Fi link"),
+            ("wi-fi link", "Share Wi-Fi link"),
         ] {
             assert_eq!(results(query)[0].title, label, "{query}");
         }

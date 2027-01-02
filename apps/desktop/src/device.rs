@@ -31,6 +31,11 @@ struct ActiveControlSession {
     last_activity: Instant,
 }
 
+// The transient approval banner moves the Devices header during pointer input.
+// Keep tests that change this process-wide session separate from click tests.
+#[cfg(test)]
+pub(crate) static CONTROL_SESSION_TEST: Mutex<()> = Mutex::new(());
+
 static ACTIVE_SESSION: OnceLock<Mutex<Option<ActiveControlSession>>> = OnceLock::new();
 static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -859,6 +864,7 @@ mod tests {
 
     #[test]
     fn control_session_approval_denial_and_revocation() -> Result<()> {
+        let _session = CONTROL_SESSION_TEST.lock().unwrap();
         let peer_a = Identity::create("Phone A".into())?.peer;
         let peer_b = Identity::create("Phone B".into())?.peer;
 

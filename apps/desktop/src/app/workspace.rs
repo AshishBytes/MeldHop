@@ -1762,7 +1762,7 @@ impl MeldHopApp {
             ui.spacing_mut().item_spacing.x = gap;
             for (index, (title, desc)) in [
                 ("Add device", "Pair a phone for files and chat"),
-                ("Share a link", "Send files over local Wi-Fi"),
+                ("Share a link", "Use a phone without the app"),
                 ("Received files", "Browse files on this PC"),
             ]
             .into_iter()
@@ -1811,11 +1811,7 @@ impl MeldHopApp {
                             self.adding_device = true;
                             self.local_ifaces = net::local_interfaces();
                         }
-                        1 => {
-                            if let Some(files) = rfd::FileDialog::new().pick_files() {
-                                self.open_lan_share_files(files);
-                            }
-                        }
+                        1 => self.open_web_drop_portal(),
                         _ => {
                             self.tab = NavTab::Files;
                             self.files_tab = FilesSubTab::ThisDevice;

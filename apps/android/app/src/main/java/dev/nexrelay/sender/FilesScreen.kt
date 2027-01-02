@@ -9,7 +9,6 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
@@ -62,27 +61,9 @@ class FilesScreen(
         val d = { v: Int -> UiDraw.dp(activity, v) }
         container.removeAllViews()
 
-        val segScroll = HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false }
-        val segRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        for (sub in FilesSubTab.values()) {
-            val btn = UiKit.filterPill(activity, theme, sub.label, subTab == sub) {
-                cb.onSubTabChanged(sub)
-            }
-            btn.isSelected = subTab == sub
-            btn.minimumHeight = d(Dimen.target)
-            btn.setPadding(d(Dimen.md), btn.paddingTop, d(Dimen.md), btn.paddingBottom)
-            if (btn.isSelected) btn.post {
-                btn.requestRectangleOnScreen(android.graphics.Rect(0, 0, btn.width, btn.height), true)
-            }
-            segRow.addView(btn, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { rightMargin = d(Dimen.sm) })
-        }
-        segScroll.addView(segRow)
-        container.addView(segScroll, LinearLayout.LayoutParams(
+        container.addView(UiKit.segments(activity, theme,
+            FilesSubTab.entries.map { it.label }, subTab.ordinal
+        ) { cb.onSubTabChanged(FilesSubTab.entries[it]) }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = d(Dimen.md) })
 

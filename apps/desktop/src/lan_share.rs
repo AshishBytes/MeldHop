@@ -3,6 +3,10 @@
 //! Supports single or multiple files (individual download or stored .zip),
 //! optional PIN/password protection, brute-force lockout, one-time download,
 //! expiry timer, and live-toggleable per-request host approval vs allow-everyone mode.
+#[path = "lan_share/portal.rs"]
+mod portal;
+use portal::{BrowserFolder, MediaLease};
+
 use anyhow::{Context, Result, bail, ensure};
 use meldhop_protocol::sanitize_local_filename;
 use std::{
@@ -48,6 +52,7 @@ pub struct ShareRequestEntry {
     pub peer_ip: IpAddr,
     pub client_hint: String,
     pub decision: RequestDecision,
+    pub media: Option<RequestDecision>,
 }
 
 #[derive(Clone, Debug)]
@@ -63,6 +68,8 @@ pub struct ShareSnapshot {
     pub url: String,
     pub file_name: String,
     pub file_count: usize,
+    pub folder_name: Option<String>,
+    pub offer_media: bool,
     pub file_size: u64,
     pub approval_mode: ApprovalMode,
     pub password_enabled: bool,
@@ -85,6 +92,10 @@ struct SharedFileItem {
 }
 
 struct ShareConfig {
+    folder: Option<BrowserFolder>,
+    offer_media: bool,
+    dispatch: fn(meldhop_protocol::Action) -> Result<()>,
+    host_note: String,
     files: Vec<SharedFileItem>,
     summary_name: String,
     total_size: u64,
@@ -98,6 +109,8 @@ struct ShareConfig {
 }
 
 struct ShareRuntimeState {
+    browser_cookies: HashMap<String, String>,
+    media: Option<MediaLease>,
     active: bool,
     approval_mode: ApprovalMode,
     downloads_completed: u32,
@@ -111,6 +124,11 @@ struct ShareRuntimeState {
 
 #[derive(Clone, Debug, Default)]
 pub struct ShareOptions {
+    pub folder: Option<PathBuf>,
+    pub offer_media: bool,
+    #[cfg(test)]
+    pub dispatch: Option<fn(meldhop_protocol::Action) -> Result<()>>,
+    pub host_note: String,
     pub allow_upload: bool,
     pub receive_dir: Option<PathBuf>,
 }
@@ -163,8 +181,24 @@ impl LanShareSession {
         ttl: Option<Duration>,
         opts: ShareOptions,
     ) -> Result<Self> {
+        let folder = opts.folder.as_deref().map(BrowserFolder::new).transpose()?;
+        if folder.is_some() || opts.offer_media {
+            ensure!(
+                approval_mode == ApprovalMode::ManualApprove && !one_time,
+                "Folder sharing and the media remote require Ask me first and a reusable link."
+            );
+        }
+        let host_note = opts.host_note.trim().to_owned();
         ensure!(
-            !file_paths.is_empty() || opts.allow_upload,
+            host_note.chars().count() <= 3000,
+            "Shorten the message to 3,000 characters."
+        );
+        ensure!(
+            !file_paths.is_empty()
+                || opts.allow_upload
+                || !host_note.is_empty()
+                || folder.is_some()
+                || opts.offer_media,
             "Select at least one file to share or enable browser uploads."
         );
         let mut files = Vec::with_capacity(file_paths.len());
@@ -191,7 +225,13 @@ impl LanShareSession {
                 size,
             });
         }
-        let summary_name = if files.is_empty() {
+        let summary_name = if files.is_empty() && !host_note.is_empty() {
+            "Message or link".to_owned()
+        } else if files.is_empty() && folder.is_some() {
+            "Shared PC folder".to_owned()
+        } else if files.is_empty() && opts.offer_media && !opts.allow_upload {
+            "PC media remote".to_owned()
+        } else if files.is_empty() {
             "Web drop (receive files & notes)".to_string()
         } else if files.len() == 1 {
             files[0].display_name.clone()
@@ -220,6 +260,13 @@ impl LanShareSession {
         let qr = qrcode::QrCode::new(&url).ok();
 
         let cfg = Arc::new(ShareConfig {
+            folder,
+            offer_media: opts.offer_media,
+            #[cfg(test)]
+            dispatch: opts.dispatch.unwrap_or(crate::device::dispatch),
+            #[cfg(not(test))]
+            dispatch: crate::device::dispatch,
+            host_note,
             files,
             summary_name,
             total_size,
@@ -233,6 +280,8 @@ impl LanShareSession {
         });
         let state = Arc::new(Mutex::new(ShareRuntimeState {
             active: true,
+            browser_cookies: HashMap::new(),
+            media: None,
             approval_mode,
             downloads_completed: 0,
             uploads_completed: 0,
@@ -307,7 +356,10 @@ impl LanShareSession {
     }
 
     pub fn snapshot(&self) -> ShareSnapshot {
-        let guard = self.state.lock().ok();
+        let mut guard = self.state.lock().ok();
+        if let Some(s) = guard.as_mut() {
+            s.expire_media();
+        }
         let (active, approval_mode, downloads_completed, uploads_completed, status_note, requests) =
             match guard {
                 Some(s) => (
@@ -335,6 +387,8 @@ impl LanShareSession {
             url: self.cfg.url.clone(),
             file_name: self.cfg.summary_name.clone(),
             file_count: self.cfg.files.len(),
+            folder_name: self.cfg.folder.as_ref().map(|f| f.name.clone()),
+            offer_media: self.cfg.offer_media,
             file_size: self.cfg.total_size,
             approval_mode,
             password_enabled: self.cfg.password_hash.is_some(),
@@ -357,7 +411,13 @@ impl LanShareSession {
     }
 
     pub fn set_approval_mode(&self, mode: ApprovalMode) {
+        if self.cfg.extended() {
+            return;
+        }
         if let Ok(mut s) = self.state.lock() {
+            if mode != s.approval_mode {
+                s.requests.retain(|r| !r.id.starts_with("ls-"));
+            }
             s.approval_mode = mode;
         }
     }
@@ -367,6 +427,9 @@ impl LanShareSession {
             && let Some(req) = s.requests.iter_mut().find(|r| r.id == req_id)
         {
             req.decision = decision;
+            if decision != RequestDecision::Approved {
+                s.end_media(req_id);
+            }
         }
     }
 
@@ -375,6 +438,7 @@ impl LanShareSession {
             && s.active
         {
             s.active = false;
+            s.media = None;
             s.status_note = "Share stopped.".into();
         }
         let _ = self.stop_tx.send(true);
@@ -385,6 +449,10 @@ impl Drop for LanShareSession {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+pub fn approval_code(id: &str) -> String {
+    meldhop_transfer::sha256_hex(id.as_bytes())[..6].to_ascii_uppercase()
 }
 
 fn hash_password(salt: &str, pw: &str) -> String {
@@ -473,7 +541,7 @@ fn summarize_client(ua: &str) -> String {
     format!("{browser} on {os}")
 }
 
-fn form_decode(raw: &str) -> String {
+pub(crate) fn form_decode(raw: &str) -> String {
     let mut bytes = Vec::with_capacity(raw.len());
     let src = raw.as_bytes();
     let mut i = 0;
@@ -531,7 +599,7 @@ fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
     crc
 }
 
-async fn file_crc32(path: &PathBuf) -> Result<u32> {
+async fn file_crc32(path: &PathBuf, authorized: &impl Fn() -> bool) -> Result<u32> {
     let mut f = File::open(path).await?;
     let mut buf = vec![0u8; CHUNK_SIZE];
     let mut crc = !0u32;
@@ -540,6 +608,7 @@ async fn file_crc32(path: &PathBuf) -> Result<u32> {
         if n == 0 {
             break;
         }
+        ensure!(authorized(), "Access ended");
         crc = crc32_update(crc, &buf[..n]);
     }
     Ok(!crc)
@@ -557,10 +626,14 @@ fn stored_zip_total_len(files: &[SharedFileItem]) -> Option<u64> {
     (total <= MAX_ZIP_TOTAL_BYTES).then_some(total)
 }
 
-async fn stream_stored_zip(stream: &mut TcpStream, files: &[SharedFileItem]) -> Result<()> {
+async fn stream_stored_zip(
+    stream: &mut TcpStream,
+    files: &[SharedFileItem],
+    authorized: &impl Fn() -> bool,
+) -> Result<()> {
     let mut crcs = Vec::with_capacity(files.len());
     for f in files {
-        crcs.push(file_crc32(&f.path).await?);
+        crcs.push(file_crc32(&f.path, authorized).await?);
     }
     let mut offset = 0u32;
     let mut central = Vec::new();
@@ -591,6 +664,7 @@ async fn stream_stored_zip(stream: &mut TcpStream, files: &[SharedFileItem]) -> 
             if n == 0 {
                 break;
             }
+            ensure!(authorized(), "Access ended");
             stream.write_all(&buf[..n]).await?;
         }
 
@@ -662,66 +736,49 @@ fn render_file_list_html(files: &[SharedFileItem], base: &str, req_suffix: &str)
     html
 }
 
-fn render_upload_panel_html(base: &str, req_suffix: &str) -> String {
-    let q = if req_suffix.is_empty() {
-        String::new()
-    } else {
-        format!("?{req_suffix}")
-    };
-    let sep = if req_suffix.is_empty() { "?" } else { "&" };
-    let note_action = format!("{base}/note{q}");
-    let upload_prefix = format!("{base}/upload{q}{sep}name=");
-    format!(
-        "<div class=\"section\"><div class=\"sec-title\">Send to host (no app needed)</div>\
-<label class=\"drop\" id=\"dz\"><input id=\"fp\" type=\"file\" multiple style=\"display:none\">\
-<div><strong>Tap or drop files here</strong><div class=\"sub\">Streams directly over your local Wi-Fi</div></div></label>\
-<div id=\"upstat\" class=\"sub\" style=\"margin-top:8px\"></div>\
-<div id=\"barwrap\" style=\"display:none;height:6px;background:#0d0e12;border-radius:99px;margin-top:6px;overflow:hidden\">\
-<div id=\"bar\" style=\"height:100%;width:0%;background:#3b82f6\"></div></div>\
-<form method=\"post\" action=\"{note_action}\" style=\"margin-top:12px\">\
-<input type=\"text\" name=\"text\" maxlength=\"8192\" placeholder=\"Send a text message or link…\" required>\
-<button class=\"btn btn-alt\" type=\"submit\">Send message</button></form></div>\
-<script>(function(){{var dz=document.getElementById('dz'),fp=document.getElementById('fp'),\
-st=document.getElementById('upstat'),bw=document.getElementById('barwrap'),bar=document.getElementById('bar');\
-function sendFiles(list){{if(!list||!list.length)return;var i=0;function next(){{if(i>=list.length){{\
-st.textContent='All '+list.length+' file(s) sent.';bw.style.display='none';return;}}\
-var f=list[i++];bw.style.display='block';bar.style.width='0%';st.textContent='Sending '+f.name+'…';\
-var x=new XMLHttpRequest();x.open('POST','{upload_prefix}'+encodeURIComponent(f.name));\
-x.upload.onprogress=function(e){{if(e.lengthComputable){{var p=Math.round(e.loaded*100/e.total);\
-bar.style.width=p+'%';st.textContent='Sending '+f.name+' ('+p+'%)';}}}};\
-x.onload=function(){{if(x.status===200){{next();}}else{{st.textContent='Failed: '+x.responseText;}};\
-}};x.onerror=function(){{st.textContent='Network error while sending '+f.name;}};x.send(f);}}next();}}\
-fp.addEventListener('change',function(){{sendFiles(fp.files);fp.value='';}});\
-dz.addEventListener('dragover',function(e){{e.preventDefault();dz.style.borderColor='#3b82f6';}});\
-dz.addEventListener('dragleave',function(){{dz.style.borderColor='#34353c';}});\
-dz.addEventListener('drop',function(e){{e.preventDefault();dz.style.borderColor='#34353c';sendFiles(e.dataTransfer.files);}});}})();</script>"
-    )
+fn share_contents(cfg: &ShareConfig, base: &str, suffix: &str) -> String {
+    let mut html = String::from("<h1>Shared with you</h1>");
+    if !cfg.host_note.is_empty() {
+        html.push_str(&format!(
+            "<div class=\"file host-text\">{}</div>",
+            html_escape(&cfg.host_note)
+        ));
+    }
+    if !cfg.files.is_empty() {
+        html.push_str(&render_file_list_html(&cfg.files, base, suffix));
+    }
+    if cfg.allow_upload {
+        let prefix = if suffix.is_empty() {
+            String::new()
+        } else {
+            format!("?{suffix}")
+        };
+        let sep = if suffix.is_empty() { '?' } else { '&' };
+        html.push_str(
+            &include_str!("../../web/portal/upload.html")
+                .replace("{{note}}", &format!("{base}/note{prefix}"))
+                .replace("{{upload}}", &format!("{base}/upload{prefix}{sep}name=")),
+        );
+    }
+    if cfg.extended() {
+        let visible = cfg.allow_upload || !cfg.files.is_empty() || !cfg.host_note.is_empty();
+        let hidden = if visible { "" } else { "hidden" };
+        return format!(
+            r#"<section id="exchange" {hidden}>{html}</section>{}"#,
+            portal::controls(cfg, base, suffix)
+        );
+    }
+    html
 }
 
 fn page_shell(title: &str, body_html: &str) -> String {
-    let safe_title = html_escape(title);
-    format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-<title>{safe_title}</title>\
-<style>body{{margin:0;background:#0d0e12;color:#f4f4f7;font-family:system-ui,-apple-system,sans-serif;\
-display:flex;align-items:center;justify-content:center;min-height:100vh;padding:16px}}\
-.card{{max-width:480px;width:100%;background:#191a20;border:1px solid #2b2c32;border-radius:16px;padding:22px;\
-box-sizing:border-box}}h1{{font-size:18px;margin:0 0 6px}}p,.sub{{color:#bab9c6;font-size:13px;line-height:1.45}}\
-.file{{background:#0d0e12;border:1px solid #2b2c32;border-radius:10px;padding:11px 12px;margin:8px 0;word-break:break-word;font-weight:600}}\
-.section{{margin-top:16px;padding-top:14px;border-top:1px solid #2b2c32}}\
-.sec-title{{font-size:12px;font-weight:600;color:#bab9c6;text-transform:uppercase;letter-spacing:.04em;margin-bottom:8px}}\
-.drop{{display:flex;align-items:center;justify-content:center;text-align:center;min-height:84px;padding:14px;\
-border:1.5px dashed #34353c;border-radius:12px;background:#1d1e24;cursor:pointer;color:#f4f4f7}}\
-.btn{{display:inline-block;width:100%;text-align:center;box-sizing:border-box;background:#2563eb;color:#fff;\
-border:0;border-radius:99px;padding:11px 16px;font-size:14px;font-weight:600;text-decoration:none;cursor:pointer;margin-top:8px}}\
-.btn-alt{{background:#2b2c32;color:#f4f4f7}}\
-.btn-sm{{display:inline-block;background:#2563eb;color:#fff;border-radius:99px;padding:7px 14px;\
-font-size:12px;font-weight:600;text-decoration:none;white-space:nowrap}}\
-input{{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid #34353c;\
-background:#0d0e12;color:#fff;font-size:14px;margin:4px 0}}.err{{color:#ffb4ab;font-size:13px}}</style>\
-</head><body><div class=\"card\">{body_html}</div></body></html>"
-    )
+    let (before, after) = include_str!("../../web/portal/shell.html")
+        .split_once("{{body}}")
+        .unwrap();
+    let head = before
+        .replace("{{version}}", env!("CARGO_PKG_VERSION"))
+        .replace("{{title}}", &html_escape(title));
+    format!("{head}{body_html}{after}")
 }
 
 async fn write_http_response(
@@ -798,6 +855,102 @@ async fn read_bounded_body(
     }
     body.truncate(content_len);
     Ok(body)
+}
+
+// Use the capability in the temporary Wi-Fi URL as the v2 PIN. Keep password
+// challenges in the browser, and bind each API grant to one share and IP.
+async fn prepare_download(
+    cfg: &ShareConfig,
+    state: &Mutex<ShareRuntimeState>,
+    peer: IpAddr,
+    query: &str,
+) -> std::result::Result<Vec<u8>, &'static str> {
+    let denied = "403 Forbidden";
+    let existing = query_param(query, "sessionId");
+    let id = if let Some(id) = existing {
+        id.to_owned()
+    } else {
+        let pin = query_param(query, "pin").unwrap_or_default();
+        if !meldhop_transfer::constant_time_eq_bytes(pin.as_bytes(), cfg.token.as_bytes()) {
+            return Err("401 Unauthorized");
+        }
+        let id = format!(
+            "ls-{}",
+            meldhop_transfer::random_token_hex(16).map_err(|_| denied)?
+        );
+        let mut s = state.lock().map_err(|_| denied)?;
+        if s.requests.len() >= MAX_PENDING_REQUESTS {
+            return Err("429 Too Many Requests");
+        }
+        let decision = if s.approval_mode == ApprovalMode::AllowEveryone {
+            RequestDecision::Approved
+        } else {
+            RequestDecision::Pending
+        };
+        s.requests.push(ShareRequestEntry {
+            id: id.clone(),
+            peer_ip: peer,
+            client_hint: "LocalSend download".into(),
+            decision,
+            media: None,
+        });
+        id
+    };
+    let start = Instant::now();
+    loop {
+        let decision = download_decision(cfg, state, peer, &id);
+        match decision {
+            RequestDecision::Approved => break,
+            RequestDecision::Pending
+                if existing.is_none() && start.elapsed() < Duration::from_secs(60) =>
+            {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+            _ => {
+                if existing.is_none()
+                    && let Ok(mut s) = state.lock()
+                {
+                    s.requests.retain(|r| r.id != id);
+                }
+                return Err(denied);
+            }
+        }
+    }
+    let files: serde_json::Map<_, _> = cfg
+        .files
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let key = i.to_string();
+            (
+                key.clone(),
+                serde_json::json!({"id": key, "fileName": f.display_name,
+        "size": f.size, "fileType": "application/octet-stream"}),
+            )
+        })
+        .collect();
+    let fingerprint = meldhop_transfer::sha256_hex(cfg.token.as_bytes());
+    serde_json::to_vec(&serde_json::json!({
+        "info": {"alias":"MeldHop", "version": "2.1", "deviceType":"desktop", "fingerprint":fingerprint, "download":true},
+        "sessionId": id, "files": files,
+    })).map_err(|_| denied)
+}
+
+fn download_decision(
+    cfg: &ShareConfig,
+    state: &Mutex<ShareRuntimeState>,
+    peer: IpAddr,
+    id: &str,
+) -> RequestDecision {
+    if id.starts_with("ls-")
+        && cfg.expires_at.is_none_or(|at| at > Instant::now())
+        && let Ok(s) = state.lock()
+        && s.active
+        && let Some(r) = s.requests.iter().find(|r| r.id == id && r.peer_ip == peer)
+    {
+        return r.decision;
+    }
+    RequestDecision::Denied
 }
 
 async fn handle_client(
@@ -879,6 +1032,30 @@ async fn handle_client(
 
     let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
     let base = format!("/s/{}", cfg.token);
+    let api = cfg.password_hash.is_none() && !cfg.files.is_empty();
+    if api && method == "POST" && path == "/api/localsend/v2/prepare-download" {
+        let (code, data) = match prepare_download(&cfg, &state, peer_addr.ip(), query).await {
+            Ok(data) => ("200 OK", data),
+            Err(code) => (code, Vec::new()),
+        };
+        return write_http_response(&mut stream, code, "application/json", &[], &data).await;
+    }
+    // Reuse the browser's streaming path, including one-time and expiry rules.
+    let mapped;
+    let (path, query) = if api && method == "GET" && path == "/api/localsend/v2/download" {
+        let id = query_param(query, "sessionId").unwrap_or_default();
+        let idx = query_param(query, "fileId").and_then(|s| s.parse::<usize>().ok());
+        if download_decision(&cfg, &state, peer_addr.ip(), id) != RequestDecision::Approved {
+            return write_http_response(&mut stream, "403 Forbidden", "text/plain", &[], b"").await;
+        }
+        let Some(idx) = idx else {
+            return write_http_response(&mut stream, "404 Not Found", "text/plain", &[], b"").await;
+        };
+        mapped = (format!("{base}/file"), format!("req={id}&i={idx}"));
+        (mapped.0.as_str(), mapped.1.as_str())
+    } else {
+        (path, query)
+    };
     if !path.starts_with(&base) {
         return write_http_response(
             &mut stream,
@@ -1035,33 +1212,48 @@ async fn handle_client(
         .await;
     }
 
-    let safe_summary = html_escape(&cfg.summary_name);
-    let size_text = crate::storage::format_bytes(cfg.total_size);
+    let request_id = query_param(query, "req").unwrap_or("");
+    let has_browser_cookie = |s: &ShareRuntimeState| {
+        !cfg.extended()
+            || s.browser_cookies.get(request_id).is_some_and(|expected| {
+                headers
+                    .get("cookie")
+                    .and_then(|h| extract_cookie(h, "meldhop_browser"))
+                    .is_some_and(|got| {
+                        meldhop_transfer::constant_time_eq_bytes(
+                            expected.as_bytes(),
+                            got.as_bytes(),
+                        )
+                    })
+            })
+    };
+    if cfg.extended()
+        && !matches!(subpath, "" | "/" | "/request")
+        && !request_id.starts_with("ls-")
+        && !state.lock().is_ok_and(|s| has_browser_cookie(&s))
+    {
+        return write_http_response(
+            &mut stream,
+            "403 Forbidden",
+            "text/plain",
+            &[],
+            b"Request access on this browser.",
+        )
+        .await;
+    }
 
     if subpath.is_empty() || subpath == "/" {
         let body_html = match approval_mode {
-            ApprovalMode::AllowEveryone => {
-                let mut h = String::from("<h1>MeldHop local portal</h1>");
-                if !cfg.files.is_empty() {
-                    h.push_str(&format!(
-                        "<p>{safe_summary} · {size_text}</p>{}",
-                        render_file_list_html(&cfg.files, &base, "")
-                    ));
-                }
-                if cfg.allow_upload {
-                    h.push_str(&render_upload_panel_html(&base, ""));
-                }
-                h
-            }
+            ApprovalMode::AllowEveryone => share_contents(&cfg, &base, ""),
             ApprovalMode::ManualApprove => format!(
                 "<h1>MeldHop local portal</h1>\
-<div class=\"file\">{safe_summary}<br><span class=\"sub\">{size_text}</span></div>\
+<div class=\"file\">Request access to this temporary share.</div>\
 <form method=\"post\" action=\"{base}/request\">\
 <button class=\"btn\" type=\"submit\">Request access</button></form>\
 <p>The host must approve your request before downloading or uploading starts.</p>"
             ),
         };
-        let html = page_shell(&cfg.summary_name, &body_html);
+        let html = page_shell("Local share", &body_html);
         return write_http_response(
             &mut stream,
             "200 OK",
@@ -1084,18 +1276,24 @@ async fn handle_client(
             .await;
         }
         let ua = headers.get("user-agent").map(String::as_str).unwrap_or("");
-        let req_id = meldhop_transfer::random_token_hex(8)?;
+        let req_id = meldhop_transfer::random_token_hex(16)?;
+        let browser_cookie = meldhop_transfer::random_token_hex(24)?;
         let queued = state
             .lock()
             .map(|mut s| {
                 if s.requests.len() >= MAX_PENDING_REQUESTS {
                     return false;
                 }
+                if cfg.extended() {
+                    s.browser_cookies
+                        .insert(req_id.clone(), browser_cookie.clone());
+                }
                 s.requests.push(ShareRequestEntry {
                     id: req_id.clone(),
                     peer_ip,
                     client_hint: summarize_client(ua),
                     decision: RequestDecision::Pending,
+                    media: None,
                 });
                 true
             })
@@ -1114,12 +1312,45 @@ async fn handle_client(
             &mut stream,
             "303 See Other",
             "text/plain; charset=utf-8",
-            &[format!("Location: {base}/wait?req={req_id}")],
+            &[
+                format!("Location: {base}/wait?req={req_id}"),
+                format!("Set-Cookie: meldhop_browser={browser_cookie}; Path={base}; HttpOnly; SameSite=Strict"),
+            ],
             b"",
         )
         .await;
     }
 
+    // A reverse-download grant never unlocks a browser session or its extra capabilities.
+    if request_id.starts_with("ls-")
+        && !(path == format!("{base}/file") && target.starts_with("/api/localsend/v2/download?"))
+    {
+        return write_http_response(
+            &mut stream,
+            "403 Forbidden",
+            "text/plain",
+            &[],
+            b"Browser access required",
+        )
+        .await;
+    }
+    if matches!(subpath, "/folder" | "/item" | "/media") {
+        return portal::route(
+            &mut stream,
+            &cfg,
+            &state,
+            portal::Request {
+                method: &method,
+                subpath,
+                query,
+                headers: &headers,
+                body: &body,
+                ip: peer_ip,
+                id: request_id,
+            },
+        )
+        .await;
+    }
     if subpath == "/wait" {
         let req_id = query_param(query, "req").unwrap_or("");
         let decision = if approval_mode == ApprovalMode::AllowEveryone {
@@ -1138,9 +1369,8 @@ async fn handle_client(
                 page_shell(
                     "Waiting for approval",
                     &format!(
-                        "<h1>Waiting for host approval…</h1>\
-<div class=\"file\">{safe_summary}</div>\
-<p>Approve this device on the host MeldHop window. This page updates automatically.</p>"
+                        "<h1>Waiting for approval</h1><div class=\"file\">Match this code on the PC <strong>{}</strong></div><p>Approve this browser in MeldHop. This page updates automatically.</p>",
+                        approval_code(req_id)
                     ),
                 ),
             ),
@@ -1150,13 +1380,7 @@ async fn handle_client(
                 } else {
                     String::new()
                 };
-                let mut h = String::from("<h1>Approved</h1>");
-                if !cfg.files.is_empty() {
-                    h.push_str(&render_file_list_html(&cfg.files, &base, &req_suffix));
-                }
-                if cfg.allow_upload {
-                    h.push_str(&render_upload_panel_html(&base, &req_suffix));
-                }
+                let h = share_contents(&cfg, &base, &req_suffix);
                 (Vec::new(), page_shell("Approved", &h))
             }
             _ => (
@@ -1177,6 +1401,32 @@ async fn handle_client(
         .await;
     }
 
+    // Re-evaluate live grants during transfers. An approval is never a blanket
+    // permission to continue streaming after the user revokes the browser.
+    let permitted = |s: &ShareRuntimeState| {
+        s.active
+            && cfg.expires_at.is_none_or(|at| Instant::now() < at)
+            && if s.approval_mode == ApprovalMode::AllowEveryone && !request_id.starts_with("ls-") {
+                true
+            } else {
+                s.requests.iter().any(|r| {
+                    r.id == request_id
+                        && r.peer_ip == peer_ip
+                        && r.decision == RequestDecision::Approved
+                })
+            }
+    };
+    let authorized = || state.lock().is_ok_and(|s| permitted(&s));
+    if !authorized() {
+        return write_http_response(
+            &mut stream,
+            "403 Forbidden",
+            "text/plain",
+            &[],
+            b"Host approval required",
+        )
+        .await;
+    }
     if subpath == "/note" && method == "POST" {
         if !cfg.allow_upload {
             return write_http_response(
@@ -1187,29 +1437,6 @@ async fn handle_client(
                 b"Uploads are disabled",
             )
             .await;
-        }
-        if approval_mode == ApprovalMode::ManualApprove {
-            let req_id = query_param(query, "req").unwrap_or("");
-            let allowed = state
-                .lock()
-                .map(|s| {
-                    s.requests.iter().any(|r| {
-                        r.id == req_id
-                            && r.peer_ip == peer_ip
-                            && r.decision == RequestDecision::Approved
-                    })
-                })
-                .unwrap_or(false);
-            if !allowed {
-                return write_http_response(
-                    &mut stream,
-                    "403 Forbidden",
-                    "text/plain; charset=utf-8",
-                    &[],
-                    b"Host approval required",
-                )
-                .await;
-            }
         }
         let body_str = String::from_utf8_lossy(&body);
         let text = parse_form_field(&body_str, "text")
@@ -1227,7 +1454,11 @@ async fn handle_client(
             .await;
         }
         let ua = headers.get("user-agent").map(String::as_str).unwrap_or("");
-        if let Ok(mut s) = state.lock() {
+        {
+            let mut s = state
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Share unavailable"))?;
+            ensure!(permitted(&s), "Access ended");
             s.uploads_completed += 1;
             s.received_queue.push(WebReceivedItem {
                 title: text.clone(),
@@ -1237,6 +1468,7 @@ async fn handle_client(
             });
         }
         let req_q = query_param(query, "req")
+            .filter(|r| r.len() == 32 && r.bytes().all(|c| c.is_ascii_hexdigit()))
             .map(|r| format!("/wait?req={r}"))
             .unwrap_or_default();
         let html = page_shell(
@@ -1251,7 +1483,7 @@ async fn handle_client(
             &mut stream,
             "200 OK",
             "text/html; charset=utf-8",
-            &[],
+            &["X-MeldHop-Accepted: note".into()],
             html.as_bytes(),
         )
         .await;
@@ -1268,30 +1500,12 @@ async fn handle_client(
             )
             .await;
         }
-        if approval_mode == ApprovalMode::ManualApprove {
-            let req_id = query_param(query, "req").unwrap_or("");
-            let allowed = state
-                .lock()
-                .map(|s| {
-                    s.requests.iter().any(|r| {
-                        r.id == req_id
-                            && r.peer_ip == peer_ip
-                            && r.decision == RequestDecision::Approved
-                    })
-                })
-                .unwrap_or(false);
-            if !allowed {
-                return write_http_response(
-                    &mut stream,
-                    "403 Forbidden",
-                    "text/plain; charset=utf-8",
-                    &[],
-                    b"Host approval required",
-                )
-                .await;
-            }
-        }
-        if content_len > meldhop_protocol::STREAM_LIMIT {
+        if headers
+            .get("content-length")
+            .and_then(|v| v.parse::<u64>().ok())
+            .is_none()
+            || content_len > meldhop_protocol::STREAM_LIMIT
+        {
             return write_http_response(
                 &mut stream,
                 "413 Payload Too Large",
@@ -1334,14 +1548,20 @@ async fn handle_client(
                 )
                 .await;
             }
+            ensure!(authorized(), "Upload access ended");
             out_file.write_all(&buf[..n]).await?;
             written += n as u64;
         }
         out_file.flush().await?;
+        out_file.sync_data().await?;
         drop(out_file);
-        let _ = dir.keep();
         let ua = headers.get("user-agent").map(String::as_str).unwrap_or("");
-        if let Ok(mut s) = state.lock() {
+        {
+            let mut s = state
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Share unavailable"))?;
+            ensure!(permitted(&s), "Share ended before upload completed");
+            let _ = dir.keep();
             s.uploads_completed += 1;
             s.received_queue.push(WebReceivedItem {
                 title: safe_name,
@@ -1361,29 +1581,6 @@ async fn handle_client(
     }
 
     if (subpath == "/file" || subpath == "/all.zip") && method == "GET" {
-        if approval_mode == ApprovalMode::ManualApprove {
-            let req_id = query_param(query, "req").unwrap_or("");
-            let allowed = state
-                .lock()
-                .map(|s| {
-                    s.requests.iter().any(|r| {
-                        r.id == req_id
-                            && r.peer_ip == peer_ip
-                            && r.decision == RequestDecision::Approved
-                    })
-                })
-                .unwrap_or(false);
-            if !allowed {
-                return write_http_response(
-                    &mut stream,
-                    "403 Forbidden",
-                    "text/plain; charset=utf-8",
-                    &[],
-                    b"Host approval required",
-                )
-                .await;
-            }
-        }
         if subpath == "/all.zip" {
             let Some(zip_len) = stored_zip_total_len(&cfg.files) else {
                 return write_http_response(
@@ -1402,7 +1599,7 @@ X-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\n\
 Referrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
             );
             stream.write_all(head.as_bytes()).await?;
-            stream_stored_zip(&mut stream, &cfg.files).await?;
+            stream_stored_zip(&mut stream, &cfg.files, &authorized).await?;
         } else {
             let idx = query_param(query, "i")
                 .and_then(|s| s.parse::<usize>().ok())
@@ -1432,6 +1629,7 @@ Referrer-Policy: no-referrer\r\nConnection: close\r\n\r\n",
                 if n == 0 {
                     break;
                 }
+                ensure!(authorized(), "Access ended");
                 stream.write_all(&buf[..n]).await?;
             }
             stream.flush().await?;
@@ -1460,6 +1658,9 @@ fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod portal_tests {
+        include!("lan_share/portal_tests.rs");
+    }
 
     async fn raw_http_bytes(addr: SocketAddr, req: &str) -> Vec<u8> {
         let mut stream = TcpStream::connect(addr).await.unwrap();
@@ -1492,6 +1693,47 @@ mod tests {
             make_unique_ascii_name("photo.jpg", &mut used),
             "photo (1).jpg"
         );
+    }
+
+    #[test]
+    fn reverse_api_requires_link_then_approval_and_scopes_files() {
+        let rt = Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("only.txt");
+        std::fs::write(&file, "verified").unwrap();
+        let share = LanShareSession::start_internal(
+            &rt,
+            Ipv4Addr::LOCALHOST,
+            vec![file],
+            None,
+            ApprovalMode::ManualApprove,
+            false,
+            Some(Duration::from_secs(90)),
+            ShareOptions::default(),
+        )
+        .unwrap();
+        let (addr, _) = addr_from_url(&share.cfg.url);
+        rt.block_on(async {
+            let prepare = |params: &str| format!("POST /api/localsend/v2/prepare-download?{params} HTTP/1.1\r\nHost: x\r\n\r\n");
+            let fetch = |id: &str, file: &str| format!("GET /api/localsend/v2/download?sessionId={id}&fileId={file} HTTP/1.1\r\nHost: x\r\n\r\n");
+            assert!(raw_http(addr, &prepare("pin=bad")).await.starts_with("HTTP/1.1 401"));
+            let request = prepare(&format!("pin={}",share.cfg.token));
+            let task = tokio::spawn(async move {raw_http(addr, &request).await});
+            let id = timeout(Duration::from_secs(3), async {
+                loop {
+                    if let Some(r) = share.snapshot().requests.first() { break r.id.clone(); }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }).await.unwrap();
+            assert!(raw_http(addr,&fetch(&id,"0")).await.starts_with("HTTP/1.1 403"));
+            share.set_decision(&id, RequestDecision::Approved);
+            assert!(task.await.unwrap().contains("only.txt"));
+            assert!(raw_http(addr, &prepare(&format!("sessionId={id}"))).await.contains("only.txt"));
+            assert!(raw_http(addr,&fetch(&id,"../file")).await.starts_with("HTTP/1.1 404"));
+            assert!(raw_http(addr,&fetch(&id,"0")).await.ends_with("verified"));
+            share.set_decision(&id, RequestDecision::Denied);
+            assert!(raw_http(addr,&fetch(&id,"0")).await.starts_with("HTTP/1.1 403"));
+        });
     }
 
     #[test]
@@ -1584,5 +1826,50 @@ mod tests {
             assert!(zip_body.windows(4).any(|w| w == [0x50, 0x4b, 0x05, 0x06]));
         });
         s2.stop();
+    }
+
+    #[test]
+    fn browser_note_and_upload_require_host_approval_and_return_receipts() {
+        let rt = Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let share = LanShareSession::start_internal(
+            &rt,
+            Ipv4Addr::LOCALHOST,
+            vec![],
+            None,
+            ApprovalMode::ManualApprove,
+            false,
+            None,
+            ShareOptions {
+                host_note: "https://example.org/?a=<private>&b=1".into(),
+                allow_upload: true,
+                receive_dir: Some(dir.path().to_owned()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (addr, base) = addr_from_url(&share.cfg.url);
+        rt.block_on(async {
+            let page = raw_http(addr,&format!("GET {base} HTTP/1.1\r\nHost: test\r\n\r\n")).await;
+            assert!(!page.contains("example.org"));
+            let request = raw_http(addr,&format!("POST {base}/request HTTP/1.1\r\nHost: test\r\nContent-Length: 0\r\n\r\n")).await;
+            let id = request.split("/wait?req=").nth(1).unwrap().lines().next().unwrap();
+            let note = "text=https%3A%2F%2Fexample.org";
+            let send = format!("POST {base}/note?req={id} HTTP/1.1\r\nHost: test\r\nContent-Length: {}\r\n\r\n{note}",note.len());
+            assert!(raw_http(addr,&send).await.starts_with("HTTP/1.1 403"));
+            share.set_decision(id,RequestDecision::Approved);
+            let page = raw_http(addr,&format!("GET {base}/wait?req={id} HTTP/1.1\r\nHost: test\r\n\r\n")).await;
+            assert!(page.contains("example.org/?a=&lt;private&gt;&amp;b=1"));
+            assert!(page.contains(&format!("/upload?req={id}&name=")));
+            assert!(raw_http(addr,&send).await.contains("X-MeldHop-Accepted: note"));
+            let upload = format!("POST {base}/upload?req={id}&name=test.txt HTTP/1.1\r\nHost: test\r\nContent-Length: 5\r\n\r\nhello");
+            assert!(raw_http(addr,&upload).await.ends_with("\r\n\r\nOK"));
+            let received=share.drain_received();
+            assert_eq!(received.len(),2);
+            assert_eq!(received[0].title,"https://example.org");
+            assert_eq!(std::fs::read(received[1].path.as_ref().unwrap()).unwrap(),b"hello");
+            share.set_decision(id,RequestDecision::Denied);
+            assert!(raw_http(addr,&upload).await.starts_with("HTTP/1.1 403"));
+        });
     }
 }

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="mhBg" x1="16" y1="12" x2="112" y2="118" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#1D4ED8"/>
+    </linearGradient>
+    <linearGradient id="mhLeft" x1="30" y1="34" x2="66" y2="82" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#EFF6FF"/>
+    </linearGradient>
+    <linearGradient id="mhRight" x1="62" y1="78" x2="98" y2="34" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#93C5FD"/>
+      <stop offset="100%" stop-color="#DBEAFE"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#mhBg)"/>
+  <rect x="9" y="9" width="110" height="110" rx="27" fill="none" stroke="#60A5FA" stroke-opacity="0.35" stroke-width="2"/>
+  <!-- Right interconnected shape forming the second half of M -->
+  <path d="M 64 73 L 94.5 41 L 94.5 87"
+        fill="none" stroke="url(#mhRight)" stroke-width="12.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Left interconnected shape melding into the center hop node -->
+  <path d="M 33.5 87 L 33.5 41 L 64 73"
+        fill="none" stroke="url(#mhLeft)" stroke-width="12.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Subtle bridge node highlight -->
+  <circle cx="64" cy="73" r="4.2" fill="#FFFFFF"/>
+</svg>

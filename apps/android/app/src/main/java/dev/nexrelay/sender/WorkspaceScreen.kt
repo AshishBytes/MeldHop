@@ -32,6 +32,8 @@ data class WorkspaceCallbacks(
     val onMessageActions: (InboxStore.InboxItem) -> Unit,
     val onChooseChat: () -> Unit,
     val onOpenDevices: () -> Unit,
+    val onOpenWebDrop: () -> Unit,
+    val onReviewClipboard: () -> Unit,
     val onSearchChanged: (String) -> Unit,
     val onCategoryChanged: (String) -> Unit
 )
@@ -45,6 +47,7 @@ class WorkspaceScreen(
         "All", "Saved", "File", "Screenshot", "Photo", "Video", "Document", "Link", "Note", "Clipboard"
     )
 
+    var section = 0
     var searchEdit: EditText? = null
         private set
     private var timelineHost: LinearLayout? = null
@@ -61,20 +64,23 @@ class WorkspaceScreen(
         container.removeAllViews()
         searchEdit = null
 
-        if (engine.peerJson == null) {
+        if (engine.peerJson == null && !searchExpanded && !filtersExpanded) {
             container.addView(UiKit.surfaceCard(activity, theme) {
                 addView(TextView(activity).apply {
-                    text = "Welcome to MeldHop"
+                    text = "Connect another device"
                     role(Type.TitleMd)
                     setTextColor(theme.onSurface)
                 })
                 addView(TextView(activity).apply {
-                    text = "Pair your Windows PC once under Devices to share notes, photos, files, clipboard, and remote controls offline."
+                    text = "Pair your Windows PC, or share with any browser on this Wi-Fi using Web drop."
                     role(Type.BodyMd)
                     setTextColor(theme.onSurfaceVariant)
                     setPadding(0, d(Dimen.sm), 0, d(Dimen.md))
                 })
-                addView(UiKit.primaryButton(activity, theme, "Add device") { cb.onOpenDevices() })
+                addView(UiFlowLayout(activity, d(Dimen.sm), d(Dimen.sm)).apply {
+                    addView(UiKit.primaryButton(activity, theme, "Add device") { cb.onOpenDevices() })
+                    addView(UiKit.tonalButton(activity, theme, "Web drop") { cb.onOpenWebDrop() })
+                })
             }, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = d(Dimen.md) })
@@ -131,7 +137,7 @@ class WorkspaceScreen(
                 )
             }
             if (filtersExpanded) {
-                for (cat in categories) {
+                for (cat in if (section == 1) listOf("All", "Saved") else categories) {
                     val chip = UiKit.filterPill(activity, theme, cat, selectedCategory == cat) {
                         cb.onCategoryChanged(cat)
                     }
@@ -146,6 +152,9 @@ class WorkspaceScreen(
             ).apply { bottomMargin = d(Dimen.sm) })
         }
 
+        if (section == 1 && engine.peerJson != null) {
+            container.addView(UiKit.tonalButton(activity, theme, "Review clipboard") { cb.onReviewClipboard() })
+        }
         val host = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         timelineHost = host
         container.addView(host)
@@ -161,6 +170,7 @@ class WorkspaceScreen(
         val allItems = engine.store.listInbox()
         val filtered = allItems.filter { item ->
             if (engine.store.getPref("hidden_${item.id}") == "true") return@filter false
+            if (section == 1 && item.category != "Clipboard" && item.kind != "clipboard") return@filter false
             val peer = item.sender.ifBlank { cb.peerDisplayName() }
             val dirText = if (item.direction == "sent") "to $peer" else "from $peer"
             val matchesQuery = q.isEmpty() ||
@@ -177,10 +187,11 @@ class WorkspaceScreen(
         if (filtered.isEmpty()) {
             host.addView(UiKit.surfaceCard(activity, theme) {
                 addView(TextView(activity).apply {
-                    text = if (allItems.isEmpty()) {
-                        "No messages yet. Write a note or choose a sharing option below."
-                    } else {
-                        "No messages match this filter."
+                    text = when {
+                        q.isNotEmpty() || selectedCategory != "All" -> "No messages match this filter."
+                        section == 1 -> "Clipboard items you share or receive appear here."
+                        section == 2 -> "Your most recent transfers will appear here."
+                        else -> "Write a message or use the paperclip to choose files."
                     }
                     role(Type.BodyMd)
                     setTextColor(theme.onSurfaceVariant)
@@ -215,7 +226,7 @@ class WorkspaceScreen(
         }
 
         // Chronological chat flow (oldest top -> newest near composer)
-        val chronological = filtered.sortedBy { it.id }
+        val chronological = if (section == 2) filtered.sortedByDescending { it.id } else filtered.sortedBy { it.id }
         val todayPrefix = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         var lastDateLabel: String? = null
         var lastDir: String? = null
@@ -262,25 +273,29 @@ class WorkspaceScreen(
         val thumbPath = localPath ?: engine.store.thumbFileFor(item.id).takeIf { it.exists() }?.absolutePath
         val peer = item.sender.ifBlank { cb.peerDisplayName() }
 
+        val fileCard = item.kind == "file" || item.category in setOf("Screenshot", "Photo", "Document", "Video")
         val bubbleBg = when {
             isFailed -> theme.errorContainer
+            fileCard -> theme.surfaceContainerLow
             isSent -> theme.primaryContainer
             else -> theme.surfaceContainerLow
         }
         val body = when {
             isFailed -> theme.onErrorContainer
+            fileCard -> theme.onSurface
             isSent -> theme.onPrimaryContainer
             else -> theme.onSurface
         }
-        val detail = if (isSent || isFailed) body else theme.onSurfaceVariant
+        val detail = if ((isSent && !fileCard) || isFailed) body else theme.onSurfaceVariant
         val link = if (isSent || isFailed) body else theme.primary
 
-        val maxBubbleWidth = (activity.resources.displayMetrics.widthPixels * 0.78f).toInt()
-            .coerceAtLeast(d(180))
+        val proportion = if (fileCard) .93f else .86f
         val bubble = object : LinearLayout(activity) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val mode = View.MeasureSpec.getMode(widthMeasureSpec)
                 val size = View.MeasureSpec.getSize(widthMeasureSpec)
+                val maxBubbleWidth = if (mode == View.MeasureSpec.UNSPECIFIED) d(520)
+                    else (size * proportion).toInt().coerceAtMost(d(520))
                 val capped = if (mode == View.MeasureSpec.UNSPECIFIED || size > maxBubbleWidth) {
                     View.MeasureSpec.makeMeasureSpec(maxBubbleWidth, View.MeasureSpec.AT_MOST)
                 } else {
@@ -291,7 +306,13 @@ class WorkspaceScreen(
         }.apply {
             orientation = LinearLayout.VERTICAL
             minimumWidth = d(104)
-            background = UiDraw.card(activity, bubbleBg, theme.outlineVariant, Dimen.bubble)
+            val stroke = when {
+                A11yState.current.highContrast -> theme.outline
+                isSent && fileCard -> theme.secondaryContainer
+                isSent -> null
+                else -> theme.hairline
+            }
+            background = UiDraw.card(activity, bubbleBg, stroke, 14)
             setPadding(d(Dimen.md), d(Dimen.sm), d(Dimen.md), d(Dimen.sm))
             setOnLongClickListener {
                 cb.onMessageActions(item)
@@ -323,7 +344,7 @@ class WorkspaceScreen(
             }
             bubble.addView(TextView(activity).apply {
                 text = item.title
-                role(Type.LabelLg)
+                role(Type.TitleSm)
                 setTextColor(body)
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
@@ -333,17 +354,15 @@ class WorkspaceScreen(
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            row.addView(TextView(activity).apply {
-                text = UiKit.fileTypeBadge(item.title, item.kind)
-                role(Type.LabelMd)
-                setTextColor(theme.primary)
-                gravity = Gravity.CENTER
-                background = UiDraw.card(activity, theme.surfaceContainerLow, theme.outlineVariant, Dimen.chip)
+            row.addView(ImageView(activity).apply {
+                setImageDrawable(VectorIconDrawable(AppIcon.FILE, theme.primary, d(22)))
+                scaleType = ImageView.ScaleType.CENTER
+                background = UiDraw.card(activity, theme.surfaceContainerHigh, null, Dimen.chip)
             }, LinearLayout.LayoutParams(d(Dimen.mark), d(Dimen.mark)).apply { rightMargin = d(Dimen.md) })
             val col = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
             col.addView(TextView(activity).apply {
                 text = item.title
-                role(Type.LabelLg)
+                role(Type.TitleSm)
                 setTextColor(body)
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
@@ -369,7 +388,6 @@ class WorkspaceScreen(
             bubble.addView(TextView(activity).apply {
                 role(Type.BodyMd)
                 setTextColor(if (isLink) link else body)
-                maxWidth = (maxBubbleWidth - d(Dimen.md) * 2).coerceAtLeast(d(120))
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                     breakStrategy = android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE
                 }
@@ -479,7 +497,7 @@ class WorkspaceScreen(
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        if (!isSending && !isAwaiting) {
+        if (!isSending && !isAwaiting && A11yState.current.alwaysShowActions) {
             metaRow.addView(View(activity), LinearLayout.LayoutParams(d(Dimen.sm), 1))
             metaRow.addView(TextView(activity).apply {
                 text = "···"
@@ -492,6 +510,10 @@ class WorkspaceScreen(
                 setOnClickListener { cb.onMessageActions(item) }
             })
         }
+        if (!isSending && !isAwaiting && !A11yState.current.alwaysShowActions) {
+            bubble.minimumHeight = d(Dimen.target)
+            bubble.setOnClickListener { cb.onMessageActions(item) }
+        }
         bubble.addView(metaRow)
 
         return LinearLayout(activity).apply {
@@ -500,7 +522,6 @@ class WorkspaceScreen(
             val lp = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                if (isSent) leftMargin = d(Dimen.mark) else rightMargin = d(Dimen.mark)
                 topMargin = if (groupedWithPrev) d(Dimen.xs) else d(Dimen.sm)
                 bottomMargin = d(Dimen.xs)
             }

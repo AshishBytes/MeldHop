@@ -83,8 +83,17 @@ impl MeldHopApp {
             || self.control_session_req.is_some()
             || self.control_power_confirm.is_some()
             || self.approval.is_some()
+            || self.localsend_pending_approval.is_some()
             || self.remote_client_session_id.is_some()
             || crate::device::active_session_info().is_some()
+            || self.active_lan_share.as_ref().is_some_and(|session| {
+                let snap = session.snapshot();
+                snap.active
+                    && snap
+                        .requests
+                        .iter()
+                        .any(|r| r.media == Some(crate::lan_share::RequestDecision::Approved))
+            })
             || self.lan_share_modal_open
             || self.lan_share_draft.is_some()
             || self.request_folder_modal.is_some()

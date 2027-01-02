@@ -254,7 +254,7 @@ public final class UpdateManifest {
         if (draft || prerelease) return null;
         String tag = rawTag == null ? "" : rawTag.trim();
         long[] parsed = parseVersion(tag);
-        if (parsed == null || !tag.startsWith("v")) {
+        if (parsed == null || !tag.equals("v" + parsed[0] + "." + parsed[1] + "." + parsed[2])) {
             throw new IOException("Release tag is not a valid semver version: " + tag);
         }
         if (!isNewer(tag, currentVersion)) return null;
@@ -279,18 +279,16 @@ public final class UpdateManifest {
         if (sums == null) {
             throw new IOException("Release " + tag + " is missing SHA256SUMS.txt");
         }
-        if (apk.size < 0 || apk.size > MAX_PAYLOAD_BYTES) {
+        String base = "https://github.com/AshishBytes/MeldHop/releases/download/" + tag + "/";
+        if (!apk.downloadUrl.equals(base + apkName) || !sums.downloadUrl.equals(base + "SHA256SUMS.txt")) {
+            throw new IOException("Update files must belong to this MeldHop release");
+        }
+        if (apk.size <= 0 || apk.size > MAX_PAYLOAD_BYTES) {
             throw new IOException("Release APK size is out of allowed bounds");
         }
         validateUpdateUrl(apk.downloadUrl, false);
         validateUpdateUrl(sums.downloadUrl, false);
-        String safeHtml;
-        try {
-            validateUpdateUrl(htmlUrl, false);
-            safeHtml = htmlUrl.trim();
-        } catch (IOException ignored) {
-            safeHtml = "https://github.com/AshishBytes/MeldHop/releases/tag/" + tag;
-        }
+        String safeHtml = "https://github.com/AshishBytes/MeldHop/releases/tag/" + tag;
         String version = parsed[0] + "." + parsed[1] + "." + parsed[2];
         return new UpdateInfo(
             tag,

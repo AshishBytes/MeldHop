@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="meldhop-version" content="0.5.0">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self' blob:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>MeldHop Web · Your devices. One workspace.</title>
+<link rel="icon" href="./mark.svg">
+<link rel="stylesheet" href="./web.css">
+<script defer src="./vendor/qrcode.js"></script>
+<script defer src="./web.js"></script>
+<script defer src="./temporary.js"></script>
+<script defer src="./transfer.js"></script>
+<script defer src="./workspace.js"></script>
+<script defer src="./screen.js"></script>
+</head>
+<body>
+<aside>
+  <div class="brand"><button id="collapse" aria-label="Toggle sidebar" data-icon="menu"></button><img src="./mark.svg" alt="" width="22" height="22"><strong>MeldHop</strong></div>
+  <nav aria-label="Main">
+    <button data-page="chat" data-icon="home">Workspace</button>
+    <button data-page="files" data-icon="folder">Files</button>
+    <button data-page="devices" data-icon="devices">Devices</button>
+    <button data-page="settings" data-icon="settings">Settings</button>
+  </nav>
+  <section class="chats">
+    <div class="row between"><strong>Chats</strong><button id="new" class="soft">+ New</button></div>
+    <button data-page="saved" data-icon="bookmark">Saved messages</button>
+    <button id="peer" data-page="chat" hidden><span id="avatar"></span><span id="peerName"></span></button>
+  </section>
+</aside>
+<main>
+<header>
+  <div class="row navHistory">
+    <button id="back" data-icon="left" aria-label="Back"></button>
+    <button id="next" data-icon="right" aria-label="Forward"></button>
+  </div>
+  <button id="finder" class="row" data-icon="search">Search pages and settings<kbd>Ctrl+K</kbd></button>
+  <button id="bookmarks" class="phone" data-page="saved" data-icon="bookmark" aria-label="Saved messages"></button>
+  <button id="mini" data-icon="mini" aria-label="Toggle mini window" hidden></button>
+  <a href="./index.html#downloads" data-icon="download" aria-label="Get the apps">Get the apps</a>
+</header>
+<div class="heading">
+  <div class="row"><img class="phone" src="./mark.svg" width="25" height="25" alt=""><h1 id="title">Workspace</h1>
+    <span class="badge" id="badge">Web</span>
+    <button id="miniRestore" data-icon="expand" aria-label="Restore workspace"></button>
+    <button id="leave" hidden>Disconnect</button>
+  </div>
+  <div id="tools" class="row" hidden>
+    <div class="segment row" role="group" aria-label="Workspace view">
+      <button data-section="chat">Chat</button><button data-section="clipboard">Clipboard</button><button data-section="history">History</button>
+    </div>
+    <button id="search" data-icon="search" aria-label="Search this session"></button>
+    <button id="filter" data-icon="filter" aria-label="Filter messages"></button>
+  </div>
+</div>
+<div id="offer" class="row notice" hidden><b id="fileName"></b><button id="accept" class="primary">Receive</button><button id="saveAs">Save as…</button><button id="reject">Decline</button></div>
+<div id="sharing" class="row notice" hidden><span id="sharingStatus"></span><button id="viewScreen">View</button><button id="stopScreen">Stop sharing</button></div>
+<div id="transfer" class="row"><span id="activity" role="status"></span><span id="meter"></span><progress id="progress" hidden></progress><button id="cancelTransfer" hidden></button></div>
+<div id="content">
+<section id="pair">
+<div class="intro">
+  <div class="art"><i data-icon="desktop"></i><i data-icon="phone"></i></div>
+  <h2>Connect another device</h2>
+  <p>Share files, messages and links on the same Wi-Fi or hotspot. Keep both tabs open.</p>
+</div>
+<div class="sheet">
+<div class="start" id="start">
+<div>
+<svg class="symbol" viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="5" width="27" height="18" rx="3"/><path d="M9 28h10m-5-5v5"/><rect x="20" y="14" width="10" height="16" rx="2"/><path d="M24 27h2"/></svg>
+<h2>Start a share</h2>
+<p>Create a private invitation for one other device. You choose what to send after connecting.</p>
+<button id="create" class="ts-button primary">Create invitation</button>
+</div>
+<form id="join">
+<label for="invite">Have an invitation?</label>
+<textarea id="invite" rows="3" placeholder="Paste an invitation link or code" required spellcheck="false" autocomplete="off"></textarea>
+<button class="soft" type="submit">Join a share</button>
+</form>
+</div>
+<div id="exchange" hidden>
+<div class="exchange">
+<div>
+<h2 id="step"></h2>
+<p id="how"></p>
+<label id="outLabel" for="out"></label>
+<input id="out" readonly>
+<div class="row"><button id="copy">Copy</button><button id="cancel" class="soft">Cancel</button></div>
+</div>
+<canvas id="qr" aria-label="Pairing QR code" hidden></canvas>
+</div>
+<form id="finish">
+<label for="reply">Reply code from the other device</label>
+<input id="reply" required autocomplete="off" placeholder="Paste the reply here" spellcheck="false">
+<div class="row"><button type="submit">Connect</button><button class="soft" type="button" id="scan" hidden>Scan reply</button></div>
+<video id="camera" muted playsinline hidden></video>
+</form>
+</div>
+<p id="status" role="status"></p>
+<noscript>Turn on JavaScript to create or join a browser share.</noscript>
+</div>
+<details>
+<summary>Already have a MeldHop app on one device?</summary>
+<p>On the PC, choose <b>Files → Web drop (no app)</b>. Add files, share a folder or offer the media remote. Choose <b>Start sharing</b>, then scan the QR code with your phone camera. Open that temporary link directly and request access. An Android host can share files and messages too. Use trusted Wi-Fi because these links use unencrypted HTTP.</p>
+</details>
+</section>
+<section id="workspace" hidden>
+<div class="row find"><input id="find" type="search" aria-label="Search this session" placeholder="Search this session…" hidden>
+<select id="kind" aria-label="Show items" hidden><option value="">All items</option><option value="file">Files</option><option value="link">Links</option><option value="message">Notes</option><option value="clipboard">Clipboard</option></select></div>
+<div id="clipIntro" hidden><button class="soft" id="review" data-icon="clipboard">Review clipboard</button></div>
+<p id="savedIntro" hidden>Saved messages stay in this browser. Anyone with access to this browser profile can read them.</p>
+<div id="timeline" role="log" aria-label="Conversation"></div>
+<p id="empty"></p>
+<button id="jump" hidden>↓ Latest</button>
+</section>
+<section id="filePage" class="stack" hidden>
+  <div class="row between"><h2>Shared files</h2><div class="row"><button id="folder" data-icon="folder" class="soft">Add folder</button><button id="pick" data-icon="plus" class="primary">Add files</button></div></div>
+  <p id="fileHint"></p>
+  <div class="row"><input id="fileSearch" type="search" aria-label="Find a file" placeholder="Search files…"><select id="direction" aria-label="Direction"><option value="">All files</option><option>Received</option><option>Sent</option></select></div>
+  <div id="fileList"></div>
+</section>
+<section id="devicePage" class="stack" hidden>
+  <div class="panel">
+    <h2 data-icon="devices">This browser</h2>
+    <label for="alias">Device name visible to your peer</label>
+    <form id="rename" class="row"><input id="alias" required maxlength="40"><button class="soft">Save</button></form>
+  </div>
+  <div class="panel"><h2 id="connection">Nearby device</h2><p id="deviceHint"></p>
+    <div class="row"><button id="connect" class="primary">Connect a device</button><button id="display" data-icon="desktop" class="soft" hidden>Share screen</button></div>
+  </div>
+  <div class="panel"><h2>Connect to a MeldHop app</h2><p>Choose Files → Web drop on the PC. Open the QR code with your phone camera or paste the link into the address bar. Folder sync and playback controls appear when the PC offers them. Use trusted Wi-Fi because this link uses HTTP.</p></div>
+</section>
+<section id="settingsPage" class="stack" hidden>
+  <input id="preferences" type="search" placeholder="Search settings…" aria-label="Search settings">
+  <div class="panel" data-keywords="display dark light appearance theme system color colour accent"><h2>Themes</h2>
+    <div class="row between"><label for="mode">Appearance</label><select id="mode"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div>
+    <div class="row between"><span>Accent color</span><div class="row" id="accents"></div></div>
+  </div>
+  <div class="panel" data-keywords="accessibility keyboard enter font size text layout motion">
+    <h2>Layout &amp; accessibility</h2>
+    <label class="row between">Larger text<input id="large" type="checkbox"></label>
+    <label class="row between">Reduce motion<input id="motion" type="checkbox"></label>
+    <label class="row between">Enter to send<input id="enter" type="checkbox"></label>
+  </div>
+  <div class="panel" data-keywords="saved messages local storage privacy history clipboard"><h2>Storage &amp; privacy</h2>
+    <p id="usage"></p><p>Received files are temporary. Download them before clearing your session. Choose Save as when available to stream directly to a file.</p>
+    <button id="clearSaved" class="soft">Clear saved messages</button>
+  </div>
+  <div class="panel" data-keywords="about updates version download windows android apk">
+<details id="updates">
+<summary>Updates · <span id="version"></span></summary>
+<p id="offline" hidden></p>
+<p id="latest" role="status">Check for a newer web version. Keep this tab open until your transfers finish.</p>
+<div class="row"><button id="check" class="soft">Check for updates</button><a href="./index.html#downloads">Windows &amp; Android downloads</a></div>
+</details>
+  </div>
+  <p id="noSettings" hidden>No matching settings.</p>
+</section>
+</div>
+<form id="compose" hidden>
+  <input type="file" hidden multiple id="files"><input type="file" hidden multiple webkitdirectory id="directory">
+  <div class="row" id="staged" hidden><button type="button" id="selection" aria-haspopup="dialog" data-icon="clip" title="Review files"><span id="selectionName"></span></button><button type="button" id="clear">Clear files</button></div>
+  <div class="row capsule">
+    <button type="button" id="recipient" data-page="devices"></button>
+    <button type="button" id="attach" data-icon="clip" aria-label="Attach files"></button>
+    <button type="button" id="paste" data-icon="clipboard" aria-label="Review clipboard"></button>
+    <textarea id="message" rows="1" aria-label="Message or link" maxlength="3000" placeholder="Message, paste a link or drop files…"></textarea>
+    <button type="button" id="history" data-icon="history" aria-label="Show history"></button>
+    <button type="submit" id="send" class="primary">Send</button>
+  </div>
+</form>
+</main>
+<dialog id="attachments" aria-labelledby="reviewTitle">
+  <form method="dialog" class="row between"><b id="reviewTitle">Review files</b><button aria-label="Close" data-icon="close"></button></form>
+  <div id="fileQueue"></div>
+  <form method="dialog" class="row between"><button type="button" class="soft" id="moreFiles">Add files</button><button class="primary">Done</button></form>
+</dialog>
+<dialog id="commands"><form method="dialog" class="row"><input type="search" id="lookup" placeholder="Search pages and settings…" aria-label="Find a page or setting"><button value="cancel" aria-label="Close" data-icon="close"></button></form><div id="matches"></div></dialog>
+<dialog id="viewer"><form method="dialog" class="row between"><b>Shared screen</b><button data-icon="close" aria-label="Close"></button></form><video id="remote" autoplay muted playsinline></video></dialog>
+</body></html>

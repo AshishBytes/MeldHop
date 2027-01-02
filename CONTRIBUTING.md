@@ -65,7 +65,7 @@ MeldHop/
 │       └── app/       Android Kotlin app, Share intents, SAF grants, QR scanner
 ├── docs/              Architecture, code signing, wire protocol, hotspot test procedure, roadmap
 ├── installer/         Windows Inno Setup installer script (`meldhop.iss`) and portable markers
-├── site/              GitHub Pages landing website (`index.html`)
+├── site/              GitHub Pages website (`index.html`) and browser workspace (`web.html`)
 └── scripts/           Android NDK cross-compile, link checker, and hotspot test automation
 ```
 
@@ -128,6 +128,30 @@ The script boots a temporary virtual device and runs the navigation and JNI test
 ### Transfer checks
 
 Use the [two-terminal example](README.md#building-from-source) for a local transfer. Compare both hashes and confirm receipt. A socket permission error indicates a blocked local test environment. Retry on a host that permits loopback UDP. For transport or pairing changes, follow the [physical hotspot](docs/hotspot-test.md) and [trusted sharing](docs/trusted-sharing.md) procedures with disposable files and consented devices. Never attach invitation files or real personal data.
+
+#### Browser sharing
+
+The optional [browser transfer check](scripts/automation/browser_share_test.py) uses isolated Playwright profiles and synthetic files. Install Playwright for Python and its Chromium, Firefox and WebKit engines in your development environment. From the repository root, run the following commands in PowerShell.
+
+```powershell
+$env:MELDHOP_BIG_TEST = "1"
+python -B scripts/automation/browser_share_test.py
+python -B scripts/automation/web_engines_test.py
+```
+
+The large test verifies a 132 MiB file plus a short tail by SHA-256 on localhost and from a downloaded copy. It also checks cancellation, a subsequent empty file and temporary storage cleanup. Omit the environment variable for the short run. The [engine checks](scripts/automation/web_engines_test.py) exercise desktop, tablet and phone widths. Record any unsupported WebRTC engines separately from passing transfers. Browser profiles and the screen pattern contain test data only.
+
+The Windows Web drop test uses the real HTTP server, a temporary local folder and a phone-sized browser. The harness supplies PC approvals and replaces system media input. Run it from a Windows development shell with Python Playwright available.
+
+```powershell
+$env:MELDHOP_BIG_TEST = "1"  # Optional 68 MiB folder transfer
+cargo test --locked -p meldhop-desktop live_phone_portal -- --ignored --nocapture
+$env:MELDHOP_PORTAL_BROWSER = "firefox"
+cargo test --locked -p meldhop-desktop live_phone_portal -- --ignored --nocapture
+Remove-Item Env:MELDHOP_BIG_TEST, Env:MELDHOP_PORTAL_BROWSER -ErrorAction SilentlyContinue
+```
+
+For a physical check, select a disposable folder, approve a phone by the matching code and verify a changed file after returning from a suspended tab. Check that revocation ends access from the browser. Test real playback with the host's permission. Never commit an active share QR or link.
 
 ### Send your change for review
 
@@ -220,7 +244,7 @@ Stable releases start with a [generated release PR](.github/workflows/release-pr
 
 1. Add user-facing notes under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) on main. Use Added, Changed, Fixed, Security, Deprecated, Removed or Known Issues. When empty, the generator uses first-parent commit subjects for review.
 2. Run **Maintain release PR** on main once after setup. Subsequent main pushes refresh `automation/release`. The first stable target is 1.0.0. Later targets increment the patch version. Change notes through normal main PRs. A non-bot tip blocks an automated rewrite.
-3. Check the proposed Cargo manifest and lockfile, both Windows version fields and strings, Android version name and code, and changelog. Review the required CI and CodeQL results, actual device checks and [signer continuity](docs/code-signing.md). From a full clone on the proposed branch, run the read-only validator.
+3. Check the proposed Cargo manifest and lockfile, both Windows version fields and strings, Android version name and code, the web version in [site/web.html](site/web.html), and the changelog. Review the required CI and CodeQL results, actual device checks and [signer continuity](docs/code-signing.md). From a full clone on the proposed branch, run the read-only validator.
 
 ```powershell
 $tag = Read-Host 'Intended release tag including v'

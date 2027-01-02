@@ -11,27 +11,36 @@
 [![Built with Rust & Kotlin](https://img.shields.io/badge/Rust%20%7C%20Kotlin-egui%20%2B%20QUIC-0f172a)](#architecture)
 [![Windows and Android](https://img.shields.io/badge/Windows%20%7C%20Android-no%20cloud-10b981)](#installation)
 
-**[Download](https://ashishbytes.github.io/MeldHop/#downloads)** · [All Releases](https://github.com/AshishBytes/MeldHop/releases) · [Quick Start](#quick-start) · [Security](SECURITY.md) · [Roadmap](docs/roadmap.md) · [Discussions](https://github.com/AshishBytes/MeldHop/discussions)
+**[Download](https://ashishbytes.github.io/MeldHop/#downloads)** · **[Open MeldHop Web](https://ashishbytes.github.io/MeldHop/web.html)** · [All Releases](https://github.com/AshishBytes/MeldHop/releases) · [Quick Start](#quick-start) · [Security](SECURITY.md) · [Roadmap](docs/roadmap.md) · [Discussions](https://github.com/AshishBytes/MeldHop/discussions)
 
 </div>
 
-> **AirDrop meets KDE Connect for Android and Windows** — built in Rust and Kotlin, running purely over local Wi-Fi or a phone hotspot with **no cloud relay, no account, no DNS, and no internet**.
+**Send a photo from your phone, pick it up on your PC, then send the edited file back.** MeldHop puts files, messages, links and device controls in one place. Pair your own devices for everyday use or share with someone who has only a browser.
 
 ## Why MeldHop?
 
-Most cross-device workflows either upload your personal files through someone else's server or drop transfers the moment a connection blinks. MeldHop pairs two devices once via QR code and keeps them connected directly over **mutually authenticated TLS 1.3 on QUIC**, with **SHA-256 verified storage receipts** so *Delivered* only appears after the other device actually commits the file.
+- **Keep working on a hotspot.** Pair Android and Windows once. Send a folder or paste an image without signing in or uploading a copy to a cloud drive. Mobile data can stay off.
+- **Know what arrived.** The paired Workspace keeps a searchable timeline. A queued item stays queued until the other device confirms storage. For paired files, **Delivered** means the receiver checked the bytes and saved the file.
+- **Choose what to share.** Grant access to one folder, approve a remote session or create a temporary browser link for a guest. You can stop sharing without giving a guest access to your paired history.
 
-| Capability | MeldHop | Cloud Drive | Bluetooth | Basic LAN Share |
-| --- | :---: | :---: | :---: | :---: |
-| Works completely offline (hotspot / LAN) | Yes | No | Yes | Yes |
-| No account, telemetry, or relay server | Yes | No | Yes | Varies |
-| Mutual TLS 1.3 + pinned certs after QR pairing | Yes | N/A | Pairing | Varies |
-| SHA-256 verified, no-clobber delivery receipts | Yes | No | No | Rare |
-| Persistent timeline, notes & offline send queue | Yes | No | No | No |
-| Resumable streams up to 64 GiB (`resume_v1`) | Yes | Yes | No | Rare |
-| Explicit SAF folder browse, sync & download handoff | Yes | Partial | No | No |
-| Opt-in clipboard review & approved remote controls | Yes | No | No | No |
-| Portable Windows mode + open-source MIT license | Yes | No | N/A | Rare |
+## Sharing options
+
+| What you have | Where to start | What you get |
+| --- | --- | --- |
+| Windows PC and a phone with a browser | [Files → Web drop (no app)](#use-a-phone-without-installing-meldhop) | Share a QR link, exchange files and messages, browse a shared PC folder, sync copies to the tab and control playback. Use trusted Wi-Fi. |
+| Android app and a browser | **Files → Web drop** or **Share Wi-Fi link** | Offer files, download a ZIP or let a guest send files and messages over local HTTP. |
+| Two browsers, no installs | [Open MeldHop Web](https://ashishbytes.github.io/MeldHop/web.html) on each device | Send notes, links and files directly. Share a screen in supported browsers. File size depends on available storage. |
+| Android and Windows apps | [Install the apps](#installation), then **Devices → Add device** | Encrypted pairing, verified file receipts, offline queue, history, folder permissions, clipboard review and approved controls. |
+| A nearby LocalSend user | **Devices → Nearby LAN & LocalSend** | Discover peers and offer files, text and links. [Check compatibility](#localsend-and-wi-fi-links) before sending. |
+
+## How does MeldHop compare?
+
+| If you use… | A good fit for… | When to choose MeldHop |
+| --- | --- | --- |
+| [Apple AirDrop](https://support.apple.com/en-us/119857) | Nearby photos and documents between Apple devices | You work between Android and Windows and want to find the file later in a conversation. |
+| [LocalSend](https://localsend.org/) | Local sharing across Windows, macOS, Linux, Android and iOS, with HTTPS and optional PIN verification | You also want a paired timeline, an offline queue, granted folders and remote controls. LocalSend offers a wider range of native platforms. |
+| [Google Quick Share](https://support.google.com/android/answer/9286773?hl=en) | Nearby sharing on Android, Chromebooks and supported Windows PCs | You want to share through a browser, then use the same product for recurring transfers between your own devices. |
+| [Microsoft Phone Link](https://www.microsoft.com/en-us/windows/sync-across-your-devices) | Calls, texts and notifications from a supported phone on Windows | Your priority is file handoff, offline transfers and folder access. For calls or sending SMS from a PC, choose Phone Link. |
 
 ## Highlights
 
@@ -44,9 +53,19 @@ Most cross-device workflows either upload your personal files through someone el
 
 ## Screenshots
 
+| Windows Web drop | Shared PC folder on a phone | Browser media remote |
+| --- | --- | --- |
+| <img src="docs/readme/pc-link.png" alt="Windows Web drop with file, folder and media options" width="485"> | <img src="docs/readme/pc-folder.png" alt="Phone browser showing files and temporary synced copies" width="195"> | <img src="docs/readme/pc-remote.png" alt="Playback and volume buttons in the phone browser" width="195"> |
+
+| Browser invitation | Browser workspace on a phone |
+| --- | --- |
+| <a href="#share-without-installing-an-app"><img src="docs/readme/web-start.png" alt="MeldHop Web in a desktop browser with options to create or join a share" width="620"></a> | <a href="#share-without-installing-an-app"><img src="docs/readme/web-workspace.png" alt="Mobile web workspace with a shared link and a received archive ready to save" width="184"></a> |
+
 | Windows workspace | Windows shared folders |
 | --- | --- |
 | <a href="#usage"><img src="docs/readme/windows-workspace-dark.png" alt="MeldHop Windows workspace showing paired Android device, delivered link, and received note in dark theme" width="460"></a> | <a href="#highlights"><img src="docs/readme/windows-files-dark.png" alt="MeldHop Windows Files view showing a granted shared folder with revoke control" width="460"></a> |
+
+*The native screenshots below show an earlier Android build. The latest mobile layout is awaiting device screenshots.*
 
 | Android workspace | Android files | Android devices & permissions |
 | --- | --- | --- |
@@ -71,6 +90,64 @@ Most cross-device workflows either upload your personal files through someone el
 4. Share any photo or file from Android (**Share → MeldHop**) or drop a file into the Windows composer and press **Send**. Wait for **Delivered** — that means the receiver verified the SHA-256 digest and stored the file.
 
 To browse phone folders from Windows, grant a folder first under **Files** on Android.
+
+### Share without installing an app
+
+#### Use a phone without installing MeldHop
+
+1. Connect the phone and PC to the same Wi-Fi or hotspot. In **MeldHop on Windows**, open **Files → Web drop (no app)** or **Share a link** on the welcome screen.
+2. Select **Add files**, **Share a folder** or **Offer a media remote for this PC**. You can also start with just **Receive files and messages**. Expand the network row to choose Wi-Fi, a PIN and when the link expires.
+3. Select **Start sharing**. Scan the QR code with the phone camera or send the private link to the phone. Open the link directly in the browser. No public website, second invitation or APK is required.
+4. Tap **Request access**. Match the code on both screens and approve the browser on the PC. With **Allow everyone with link**, basic shares open directly. Folder and remote links always require approval.
+
+| On the phone | What happens |
+| --- | --- |
+| **Share** | Download the files on offer or send files, notes and links to the PC if enabled. Uploads go to the PC’s receive folder. |
+| **Folder** | Browse and search within a folder approved by the PC. Tap a file to download it. The browser has read-only access to this folder and its subfolders. |
+| **Start sync** | Copy all files in the current folder to this tab. It checks every 10 seconds while the page can run and checks again on return. Download copies to keep them. Pause, resume or clear them at any time. |
+| **Remote** | Tap **Request remote** and approve it separately on the PC. Control play, pause, track selection, volume and mute. Leaving the tab disconnects controls. The PC ends an unresponsive remote after 15 seconds. |
+
+Sync checks file sizes and modification times. Changes replace temporary copies after a complete transfer. Deleted originals leave their previous copies available in the tab. Subfolders are browsable individually. Sync works on one folder at a time. A directory can list up to 2,000 items. Browser storage and [tab suspension](https://developer.chrome.com/docs/web-platform/page-lifecycle-api) can limit copying. For unattended two-way sync or keyboard and mouse control, use paired apps.
+
+Select **Files → Manage Wi-Fi link** to revoke a browser or stop sharing. Keep the link private and use trusted Wi-Fi. A PIN and host approval restrict access. The temporary link uses **unencrypted HTTP**. Already downloaded files remain with the recipient.
+
+An **Android host** can also create a temporary Web drop link for files, messages and ZIP downloads. The folder and media options described above require a Windows host.
+
+#### Use two browsers
+
+Open [MeldHop Web](https://ashishbytes.github.io/MeldHop/web.html) on both devices. Select **Create invitation** on one. Open its QR link on the other, or paste the invitation and choose **Join a share**. Copy the reply code back to the first tab or use **Scan reply** where supported. Choose **Connect**. Invitations expire after five minutes. Exchange codes privately with the intended person.
+
+**Going offline?** Open the page once on each device and check **Settings → Updates** for “Ready to reopen offline”. Bookmark the page before switching to a hotspot. Compatible browsers cache just the web app. Clearing site data removes this offline copy.
+
+**Using a downloaded copy?** Keep the extracted web folder together and open `web.html` in both browsers. Paste the invitation code into **Join a share** and return the reply code. The invitation leaves out your local file path.
+
+**Send a file.** Keep both tabs open. Select the paperclip or use **Files → Add files**. **Add folder** sends individual files. Select the attachment list to review or remove items, then press **Send**. Your recipient can accept or decline each file.
+
+**Choose where it lands.** The browser app has no fixed file or session size limit. It writes incoming files in small chunks. Available disk space and browser storage quotas still apply.
+
+- **Save as** writes directly to a destination you choose, where supported. The sender sees **Saved** after the browser finishes writing and checks the size.
+- **Receive** uses temporary browser storage. **Received in tab** means you still need to select the file name or use **Files → Download** before clearing the session or closing the tab. Check **Settings → Storage & privacy** for a space estimate.
+
+**Find things again.** In Workspace, switch between **Chat**, **Clipboard** and **History**. Review clipboard text before sending. Use **Save** on a message to keep it in **Saved messages** on this browser profile. Other people who use this profile can read saved messages. On larger screens, press **Ctrl+K** to find pages and settings or **Ctrl+M** for the mini window.
+
+**Share your screen.** Where supported, open **Devices → Share screen** and choose what to show. The other person can view it until you stop sharing or disconnect. Screen sharing sends video only.
+
+The two browsers use an [encrypted WebRTC data channel](https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API/Using_data_channels) without a signaling service, STUN server or relay. Network permissions and isolated Wi-Fi can prevent a direct connection. Use paired apps for persistent device history, unattended folder sync and remote input.
+
+### LocalSend and Wi-Fi links
+
+1. On the same trusted Wi-Fi, open **Devices → Nearby LAN & LocalSend**, then **Scan**. Discovery uses UDP multicast on port 53317 by default. If two apps on the same device need the same port, close the other listener or change the port.
+2. Choose a recipient and send files, a note or a URL. Check the device name and address. Select several recipients with **Multiple** on Windows or **Multiple devices** on Android. Choose **Via link (Web)** on Windows to create a browser share. Android can offer APK files where the source app permits it.
+3. The receiver can accept or decline. For a PIN-protected receiver, enter the recipient’s PIN on Windows or follow the Android prompt. Favorites help identify devices in the list. They do not establish a trusted MeldHop pairing.
+
+MeldHop implements a subset of the [LocalSend v2 protocol](https://github.com/localsend/protocol). It can send to HTTP peers or check an HTTPS peer’s certificate against the fingerprint advertised during discovery. New profiles receive over HTTPS. Existing LocalSend profiles keep their HTTP setting for compatibility. Enable **Settings → Receive & LocalSend → Encrypt incoming LocalSend transfers** on both devices to switch. Older clients may need HTTP on a trusted network. Browser guest links remain HTTP. Discovery itself is unauthenticated. Keep **Ask first** on and use paired MeldHop for sensitive material. A temporary MeldHop Wi-Fi link opens in a browser and does not require the LocalSend app.
+
+<details>
+<summary>For integrations with the LocalSend download API</summary>
+
+A temporary Wi-Fi link offering files also supports LocalSend v2 reverse downloads. Use the link’s origin for the API, with its private token after `/s/` as the `pin` for `POST /api/localsend/v2/prepare-download`. Keep this token private. After approval, use the returned `sessionId` and the selected file’s `id` as `fileId` with `GET /api/localsend/v2/download`. The grant is tied to the requester’s IP and the active share. Links with an additional password use the browser flow only. Android files without a known size are available through the browser. Test with your client before relying on interoperability.
+
+</details>
 
 ### Windows navigation and appearance
 
@@ -109,7 +186,7 @@ See [docs/architecture.md](docs/architecture.md) and [docs/protocol.md](docs/pro
 
 ## Installation
 
-Grab both apps from the [latest stable release](https://ashishbytes.github.io/MeldHop/#downloads) and check **SHA256SUMS.txt** before installing.
+Get both apps from the [same stable release](https://ashishbytes.github.io/MeldHop/#downloads) and check **SHA256SUMS.txt** before installing. If installation is restricted or you prefer to skip it, [share in your browser](#share-without-installing-an-app). Google is [rolling out Android developer verification](https://developer.android.com/developer-verification) in stages. Availability can depend on region, device and distribution channel.
 
 | Device | Package |
 | --- | --- |
@@ -152,14 +229,22 @@ See [docs/code-signing.md](docs/code-signing.md) for the Android signing certifi
 
 </details>
 
+## Updates
+
+- **Windows and Android** — Find **Updates** in Settings and choose **Check for updates**. On Windows it is under **About & updates**. Both apps check the latest stable GitHub release. Review the version, package and notes before downloading. The Android updater also checks the package identity and signing certificate. Keep the existing app and its data when upgrading.
+- **Portable Windows** — Extract the verified ZIP into a separate folder first. Close the old app, keep your existing `data` folder and `portable.txt`, then replace only the program files.
+- **Web** — Open **Settings → Updates** to check the version served by the site. A downloaded copy needs a fresh web folder to update. Finish transfers and save received files before refreshing. The local Wi-Fi portal ships with the hosting app and updates with it.
+
+Installing on one device does not install software on another. [Downloads and release notes](https://ashishbytes.github.io/MeldHop/#downloads) show the Windows and Android packages together.
+
 ## Privacy & security
 
-- **Offline-first:** no accounts, analytics, relay servers, or DNS lookups for device-to-device sharing.
-- **Strong transport & identity:** mutually authenticated TLS 1.3 over QUIC (`rustls` + `ring`), 256-bit constant-time pairing secrets, and pinned peer certificates in OS key storage.
+- **Offline-first:** paired app transfers work without accounts, analytics, relay servers or public DNS. To start a browser session offline, cache the web app first or open a downloaded copy on both devices.
+- **Paired app transport and identity** — mutually authenticated TLS 1.3 over QUIC (`rustls` + `ring`), 256-bit constant-time pairing secrets, and pinned peer certificates in OS key storage.
 - **Strict containment:** remote fields never pick local paths; writes use no-clobber semantics; Android folder browsing requires explicit SAF grants.
 - **Consent by default:** auto clipboard sync is off by default; remote sessions require host approval; power actions require separate confirmation.
 
-**Update checks are manual.** On Android and Windows, MeldHop contacts GitHub for release information only when you ask it to check for updates in **Settings**. There are no automatic startup or background checks. Local sharing works without internet access.
+**Native update checks are manual.** On Android and Windows, MeldHop contacts GitHub for release information only when you ask it to check for updates in **Settings**. There are no automatic startup or background checks. Local sharing works without internet access.
 
 External download handoffs contact the selected HTTPS origin directly. Report vulnerabilities privately via [SECURITY.md](SECURITY.md).
 

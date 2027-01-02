@@ -38,19 +38,27 @@ function previewLink(records) {
 
 async function refreshDownloads() {
   const status = document.getElementById("release-status");
+  const button = document.getElementById("refresh-releases");
+  if (button.disabled) return;
+  button.disabled = true;
+  button.textContent = "Checking…";
+  const notes = document.getElementById("release-notes");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
     const response = await fetch("https://api.github.com/repos/" + repository + "/releases/latest",
-      { credentials: "omit", signal: controller.signal });
+      { credentials: "omit", cache: "no-store", signal: controller.signal });
     if (!response.ok) throw new Error("Release metadata unavailable");
     const release = await response.json();
     const links = resolveDownloads(release);
     for (const anchor of document.querySelectorAll("[data-asset]")) {
       anchor.href = links[anchor.dataset.asset] || releases;
     }
-    status.textContent = "Latest stable release · " + release.tag_name;
+    notes.href = releases + "/tag/" + release.tag_name;
+    status.textContent = "Latest stable release · " + release.tag_name + " · Windows and Android";
   } catch {
+    for (const anchor of document.querySelectorAll("[data-asset]")) anchor.href = releases;
+    notes.href = releases;
     status.textContent = "Direct downloads unavailable. Choose your file on GitHub Releases.";
   }
   try {
@@ -61,8 +69,13 @@ async function refreshDownloads() {
     // The normal release history remains available with no script or no API access.
   } finally {
     clearTimeout(timer);
+    button.disabled = false;
+    button.textContent = "Check again";
   }
 }
 
 if (typeof module !== "undefined") module.exports = { resolveDownloads, previewLink };
-if (typeof document !== "undefined") refreshDownloads();
+if (typeof document !== "undefined") {
+  document.getElementById("refresh-releases").addEventListener("click", refreshDownloads);
+  refreshDownloads();
+}

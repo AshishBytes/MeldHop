@@ -54,14 +54,12 @@ impl MeldHopApp {
             ui,
             &p,
             "Updates",
-            Some(
-                "Manual GitHub Releases check. MeldHop never connects to the internet automatically.",
-            ),
+            Some("Windows and Android use the same stable release. Check GitHub when you choose."),
         );
         ui.add_space(SM);
         ui.label(
             RichText::new(format!(
-                "Current version: v{}  ·  {}",
+                "Installed · v{}  ·  Windows {}",
                 env!("CARGO_PKG_VERSION"),
                 if portable { "Portable" } else { "Installer" }
             ))
@@ -70,6 +68,13 @@ impl MeldHopApp {
         );
         ui.add_space(SM);
 
+        if ui.link("Windows, Android & web downloads").clicked()
+            && let Err(e) =
+                storage::open_validated_url("https://ashishbytes.github.io/MeldHop/#downloads")
+        {
+            self.error_banner = e.to_string();
+        }
+        ui.add_space(SM);
         let snapshot = self.update_state.clone();
         match snapshot {
             state::UpdateState::Idle => {
@@ -679,10 +684,9 @@ impl MeldHopApp {
                     &p,
                     spacious,
                     "Share Wi-Fi link",
-                    "Browser download on LAN",
-                ) && let Some(files) = rfd::FileDialog::new().pick_files()
-                {
-                    self.open_lan_share_files(files);
+                    "Open on a phone without the app",
+                ) {
+                    self.open_web_drop_portal();
                 }
                 cols[0].add_space(SM);
                 if Self::hub_quick_tile(

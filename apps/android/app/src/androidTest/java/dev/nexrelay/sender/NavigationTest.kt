@@ -4,6 +4,8 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.action.ViewActions.replaceText
+import androidx.test.espresso.action.ViewActions.closeSoftKeyboard
 import androidx.test.espresso.action.ViewActions.scrollTo
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.*
@@ -33,12 +35,21 @@ class NavigationTest {
         check(engine.peerJson == null && engine.chats().isEmpty())
         val peer = JSONObject(RelayBridge.createIdentity("Test PC")).getJSONObject("peer").toString()
         ActivityScenario.launch(SenderActivity::class.java).use { scenario ->
-            visible("Welcome to MeldHop")
+            visible("Connect another device")
+            onView(withText("Clipboard")).perform(click())
+            visible("Clipboard items you share or receive appear here.")
+            onView(withText("History")).perform(click())
+            visible("Your most recent transfers will appear here.")
+            onView(withText("Chat")).perform(click())
+            onView(withContentDescription("Attach files, media, or clipboard")).check(matches(isDisplayed()))
             tab("Files")
             onView(withText("Paired PC")).perform(click())
             onView(withText("Browse PC folders")).check(matches(not(isEnabled())))
             tab("Settings")
+            onView(withHint("Search settings")).perform(replaceText("dark theme"), closeSoftKeyboard())
             visible("Appearance")
+            onView(withHint("Search settings")).perform(replaceText("localsent PIN"), closeSoftKeyboard())
+            onView(withHint("Receive PIN (optional)")).perform(scrollTo()).check(matches(isDisplayed()))
             tab("Devices")
             visible("Pair a computer")
             onView(withText("Remote control")).perform(scrollTo(), click())

@@ -38,6 +38,7 @@ enum class AppIcon {
     SEARCH,
     FILTER,
     PLUS,
+    ATTACH,
     CLIPBOARD,
     SEND,
     FOLDER,
@@ -131,12 +132,30 @@ class VectorIconDrawable(
 
         when (icon) {
             AppIcon.WORKSPACE -> {
-                val r = RectF(sx(0.14f), sy(0.16f), sx(0.86f), sy(0.72f))
-                canvas.drawRoundRect(r, w * 0.14f, h * 0.14f, paint)
-                canvas.drawLine(sx(0.28f), sy(0.38f), sx(0.72f), sy(0.38f), paint)
-                canvas.drawLine(sx(0.28f), sy(0.54f), sx(0.56f), sy(0.54f), paint)
-                canvas.drawLine(sx(0.28f), sy(0.72f), sx(0.24f), sy(0.86f), paint)
-                canvas.drawLine(sx(0.24f), sy(0.86f), sx(0.44f), sy(0.72f), paint)
+                canvas.drawPath(Path().apply {
+                    moveTo(sx(.12f), sy(.42f))
+                    lineTo(sx(.5f), sy(.12f))
+                    lineTo(sx(.88f), sy(.42f))
+                    lineTo(sx(.88f), sy(.88f))
+                    lineTo(sx(.62f), sy(.88f))
+                    lineTo(sx(.62f), sy(.55f))
+                    lineTo(sx(.38f), sy(.55f))
+                    lineTo(sx(.38f), sy(.88f))
+                    lineTo(sx(.12f), sy(.88f))
+                    close()
+                }, paint)
+            }
+            AppIcon.ATTACH -> {
+                canvas.drawPath(Path().apply {
+                    moveTo(sx(.88f), sy(.48f))
+                    lineTo(sx(.47f), sy(.89f))
+                    cubicTo(sx(.20f),sy(1.10f),sx(-.06f),sy(.76f),sx(.14f),sy(.54f))
+                    lineTo(sx(.58f),sy(.10f))
+                    cubicTo(sx(.76f),sy(-.06f),sx(1.02f),sy(.18f),sx(.83f),sy(.36f))
+                    lineTo(sx(.39f),sy(.80f))
+                    cubicTo(sx(.31f),sy(.88f),sx(.19f),sy(.75f),sx(.27f),sy(.66f))
+                    lineTo(sx(.67f),sy(.26f))
+                },paint)
             }
             AppIcon.FILES, AppIcon.FOLDER -> {
                 val body = RectF(sx(0.12f), sy(0.28f), sx(0.88f), sy(0.82f))
@@ -162,25 +181,28 @@ class VectorIconDrawable(
                 canvas.drawRoundRect(phone, w * 0.08f, h * 0.08f, paint)
             }
             AppIcon.SETTINGS -> {
-                val c = w * 0.5f
-                canvas.drawCircle(ox + c, oy + c, w * 0.22f, paint)
-                val r1 = w * 0.31f
-                val r2 = w * 0.42f
-                for (i in 0 until 8) {
-                    val ang = Math.PI * 2.0 * i / 8.0
-                    val cos = kotlin.math.cos(ang).toFloat()
-                    val sin = kotlin.math.sin(ang).toFloat()
-                    canvas.drawLine(ox + c + r1 * cos, oy + c + r1 * sin, ox + c + r2 * cos, oy + c + r2 * sin, paint)
+                val gear = Path()
+                for (i in 0 until 24) {
+                    val a = Math.PI * i / 12.0
+                    val r = if (i % 3 == 0) .32f else .44f
+                    val x = sx(.5f + r * kotlin.math.cos(a).toFloat())
+                    val y = sy(.5f + r * kotlin.math.sin(a).toFloat())
+                    if (i == 0) gear.moveTo(x,y) else gear.lineTo(x,y)
                 }
+                gear.close()
+                canvas.drawPath(gear, paint)
+                canvas.drawCircle(sx(.5f), sy(.5f), w * .16f, paint)
             }
             AppIcon.SEARCH -> {
                 canvas.drawCircle(sx(0.44f), sy(0.44f), w * 0.26f, paint)
                 canvas.drawLine(sx(0.63f), sy(0.63f), sx(0.85f), sy(0.85f), paint)
             }
             AppIcon.FILTER -> {
-                canvas.drawLine(sx(0.16f), sy(0.30f), sx(0.84f), sy(0.30f), paint)
-                canvas.drawLine(sx(0.26f), sy(0.50f), sx(0.74f), sy(0.50f), paint)
-                canvas.drawLine(sx(0.38f), sy(0.70f), sx(0.62f), sy(0.70f), paint)
+                for ((x, y) in listOf(.64f to .2f, .36f to .5f, .69f to .8f)) {
+                    canvas.drawLine(sx(.08f), sy(y), sx(x-.11f), sy(y), paint)
+                    canvas.drawCircle(sx(x), sy(y), w*.11f, paint)
+                    canvas.drawLine(sx(x+.11f), sy(y), sx(.92f), sy(y), paint)
+                }
             }
             AppIcon.PLUS -> {
                 canvas.drawLine(sx(0.50f), sy(0.22f), sx(0.50f), sy(0.78f), paint)
@@ -291,7 +313,7 @@ object UiKit {
         ctx: Context,
         theme: ColorScheme,
         bg: Int = theme.surfaceContainerLow,
-        stroke: Int? = if (A11yState.current.highContrast) theme.outline else theme.outlineVariant,
+        stroke: Int? = theme.hairline,
         radiusDp: Int = Dimen.card,
         padH: Int = Dimen.page,
         padV: Int = Dimen.md,
@@ -304,6 +326,46 @@ object UiKit {
             setPadding(d(padH), d(padV), d(padH), d(padV))
             block()
         }
+    }
+
+    // The visible segment sits inside a full-height touch target. Small phones
+    // can scroll long labels horizontally at larger accessibility text sizes.
+    fun segments(ctx: Context, theme: ColorScheme, labels: List<String>, selected: Int, pick: (Int) -> Unit): View {
+        val d = { n: Int -> UiDraw.dp(ctx, n) }
+        val row = LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(d(3), d(2), d(3), d(2))
+            background = UiDraw.pill(ctx, theme.surfaceContainerLow, Dimen.full,
+                if (A11yState.current.highContrast) theme.outline else null)
+        }
+        val scroller = android.widget.HorizontalScrollView(ctx).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = true
+            addView(row)
+        }
+        labels.forEachIndexed { i, title ->
+            val chosen = i == selected
+            val item = TextView(ctx).apply {
+                role(if (chosen) Type.TitleSm else Type.LabelLg)
+                text = title
+                gravity = Gravity.CENTER
+                setTextColor(if (chosen) theme.onSurface else theme.onSurfaceVariant)
+                isSelected = chosen
+                isFocusable = true
+                minimumHeight = d(targetDp())
+                setPadding(d(12), d(4), d(12), d(4))
+                if (chosen) background = android.graphics.drawable.InsetDrawable(
+                    UiDraw.pill(ctx, theme.selected, Dimen.full), 0, d(5), 0, d(5))
+                Motion.press(this)
+                setOnClickListener { if (!chosen) pick(i) }
+            }
+            row.addView(item, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            if (chosen) item.post {
+                scroller.scrollTo((item.left - (scroller.width - item.width) / 2).coerceAtLeast(0), 0)
+            }
+        }
+        return scroller
     }
 
     fun sectionHeader(ctx: Context, theme: ColorScheme, title: String, subtitle: String? = null): View {

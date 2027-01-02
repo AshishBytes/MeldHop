@@ -8,18 +8,14 @@ import android.view.View
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.ImageView
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 
 class ComposerBar(
     private val activity: Activity,
-    private val engine: RelayEngine,
     private val onDraftChanged: (String) -> Unit,
     private val onClearStaged: () -> Unit,
     private val onOpenAttachmentMenu: () -> Unit,
-    private val onPickFiles: () -> Unit,
-    private val onOpenDownloads: () -> Unit,
     private val onOpenClipboardModal: () -> Unit,
     private val onSendNote: (String) -> Unit
 ) {
@@ -28,19 +24,21 @@ class ComposerBar(
     private lateinit var feedbackView: TextView
     private lateinit var stagedRow: LinearLayout
     private lateinit var stagedLabel: TextView
+    private lateinit var capsule: LinearLayout
+    private lateinit var pasteBtn: ImageButton
     private lateinit var attachBtn: ImageButton
     lateinit var editText: EditText
         private set
     private lateinit var sendBtn: ImageButton
     private lateinit var currentTheme: ColorScheme
+    private var waitingForReceipt = false
 
     fun build(theme: ColorScheme, initialDraft: String): LinearLayout {
         currentTheme = theme
         val d = { v: Int -> UiDraw.dp(activity, v) }
         rootView = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = UiDraw.topBorder(activity, theme.surface, theme.outlineVariant)
-            setPadding(d(Dimen.page), d(Dimen.sm), d(Dimen.page), d(Dimen.sm))
+            setPadding(d(Dimen.sm), d(Dimen.xs), d(Dimen.sm), d(Dimen.sm))
         }
 
         feedbackView = TextView(activity).apply {
@@ -62,7 +60,8 @@ class ComposerBar(
         stagedRow.addView(UiKit.compactChip(activity, theme, "Clear") { onClearStaged() })
         rootView.addView(stagedRow)
 
-        val row = LinearLayout(activity).apply {
+        capsule = LinearLayout(activity).apply {
+            setPadding(d(3), d(3), d(3), d(3))
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
@@ -76,13 +75,14 @@ class ComposerBar(
             setOnClickListener { onOpenAttachmentMenu() }
         }
         editText = EditText(activity).apply {
-            hint = engine.peerName.takeIf { it.isNotBlank() }?.let { "Message $it…" } ?: "Message…"
+            hint = "Message or link…"
+            background = null
             setText(initialDraft)
             minLines = 1
             maxLines = 4
             minimumHeight = d(Dimen.target)
             role(Type.BodyMd)
-            setPadding(d(Dimen.lg), d(Dimen.sm), d(Dimen.lg), d(Dimen.sm))
+            setPadding(d(Dimen.xs), d(Dimen.sm), d(Dimen.xs), d(Dimen.sm))
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
                 override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
@@ -93,20 +93,9 @@ class ComposerBar(
                 }
             })
         }
-        val shortcuts = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
-        for ((title, action) in listOf(
-            "Files" to onPickFiles, "Clipboard" to onOpenClipboardModal,
-            "Photos" to onPickFiles, "Link" to onOpenDownloads
-        )) {
-            shortcuts.addView(UiKit.compactChip(activity, theme, title, onClick = action),
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                    .apply { marginEnd = d(Dimen.sm) })
+        pasteBtn = UiKit.iconButton(activity, theme, AppIcon.CLIPBOARD, "Review clipboard") {
+            onOpenClipboardModal()
         }
-        rootView.addView(HorizontalScrollView(activity).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(shortcuts)
-            setPadding(0, 0, 0, d(Dimen.sm))
-        })
         sendBtn = ImageButton(activity).apply {
             Motion.press(this)
             contentDescription = "Send message"
@@ -121,12 +110,17 @@ class ComposerBar(
             }
         }
 
-        row.addView(attachBtn, LinearLayout.LayoutParams(d(Dimen.target), d(Dimen.target)).apply { rightMargin = d(Dimen.xs) })
-        row.addView(editText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            rightMargin = d(Dimen.xs)
-        })
-        row.addView(sendBtn, LinearLayout.LayoutParams(d(Dimen.target), d(Dimen.target)))
-        rootView.addView(row)
+        val target = d(if (A11yState.current.spaciousControls) 56 else Dimen.target)
+        capsule.addView(attachBtn, LinearLayout.LayoutParams(target, target))
+        capsule.addView(pasteBtn, LinearLayout.LayoutParams(target, target))
+        capsule.addView(editText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        capsule.addView(sendBtn, LinearLayout.LayoutParams(target, target))
+        // On very narrow displays the attachment menu still provides clipboard review.
+        capsule.addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
+            val show = right - left >= target * 3 + d(132)
+            pasteBtn.visibility = if (show) View.VISIBLE else View.GONE
+        }
+        rootView.addView(capsule)
 
         applyTheme(theme, initialDraft)
         return rootView
@@ -135,18 +129,19 @@ class ComposerBar(
     fun applyTheme(theme: ColorScheme, currentDraft: String) {
         currentTheme = theme
         val d = { v: Int -> UiDraw.dp(activity, v) }
-        rootView.background = UiDraw.topBorder(activity, theme.surface, theme.outlineVariant)
-        attachBtn.setImageDrawable(VectorIconDrawable(AppIcon.PLUS, theme.onSurfaceVariant, d(Dimen.icon)))
-        attachBtn.background = UiDraw.pill(activity, theme.surfaceContainer, Dimen.full, theme.outlineVariant)
+        capsule.background = UiDraw.card(activity, theme.surfaceContainerHigh, theme.hairline, 28)
+        attachBtn.setImageDrawable(VectorIconDrawable(AppIcon.ATTACH, theme.onSurfaceVariant, d(Dimen.icon)))
+        attachBtn.background = null
+        pasteBtn.setImageDrawable(VectorIconDrawable(AppIcon.CLIPBOARD, theme.onSurfaceVariant, d(Dimen.icon)))
         editText.setTextColor(theme.onSurface)
         editText.setHintTextColor(theme.onSurfaceVariant)
-        editText.background = UiDraw.field(activity, theme, theme.surfaceContainerLow, Dimen.full)
         updateSendStyle(currentDraft)
     }
 
     fun updateSendStyle(draft: String) {
         val d = { v: Int -> UiDraw.dp(activity, v) }
-        val enabled = draft.trim().isNotEmpty()
+        val enabled = !waitingForReceipt && draft.isNotBlank()
+        sendBtn.isEnabled = enabled
         sendBtn.background = UiDraw.pill(
             activity,
             if (enabled) currentTheme.primaryContainer else currentTheme.surfaceContainerHighest,
@@ -168,6 +163,10 @@ class ComposerBar(
         awaitingNoteConfirm: Boolean,
         clipboardSubmittedUntilMs: Long
     ) {
+        if (waitingForReceipt != awaitingNoteConfirm) {
+            waitingForReceipt = awaitingNoteConfirm
+            updateSendStyle(editText.text.toString())
+        }
         rootView.visibility = if (visible) View.VISIBLE else View.GONE
         stagedRow.visibility = if (hasStagedShare) View.VISIBLE else View.GONE
         when {

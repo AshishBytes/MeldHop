@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
+import org.json.JSONObject
 import com.google.zxing.BarcodeFormat
 import com.journeyapps.barcodescanner.BarcodeEncoder
 import java.io.BufferedInputStream
@@ -74,6 +75,7 @@ class LanShareServer(appContext: Context) {
     private var shareUrl = ""
     private var files: List<SharedUriItem> = emptyList()
     private var summaryName = ""
+    private var hostNote = ""
     private var totalBytes = 0L
     private var approvalMode = ApprovalMode.MANUAL_APPROVE
     private var passwordSalt: String? = null
@@ -120,7 +122,10 @@ class LanShareServer(appContext: Context) {
     }
 
     fun setApprovalMode(mode: ApprovalMode) {
-        synchronized(lock) { approvalMode = mode }
+        synchronized(lock) {
+            if (approvalMode != mode) requests.removeAll { it.id.startsWith("ls-") }
+            approvalMode = mode
+        }
         notifyChanged()
     }
 
@@ -136,6 +141,7 @@ class LanShareServer(appContext: Context) {
         synchronized(lock) {
             if (active) statusNote = "Share stopped."
             active = false
+            hostNote = ""
             sock = serverSocket
             serverSocket = null
         }
@@ -150,9 +156,11 @@ class LanShareServer(appContext: Context) {
         initialMode: ApprovalMode,
         oneTimeDownload: Boolean,
         ttlMinutes: Int?,
-        allowBrowserUpload: Boolean = true
+        allowBrowserUpload: Boolean = true,
+        message: String = ""
     ): Result<String> {
-        if (uris.isEmpty() && !allowBrowserUpload) return Result.failure(IllegalArgumentException("Choose at least one file or enable browser uploads."))
+        if (message.length > 3000) return Result.failure(IllegalArgumentException("Shorten the message to 3,000 characters."))
+        if (uris.isEmpty() && !allowBrowserUpload && message.isBlank()) return Result.failure(IllegalArgumentException("Choose at least one file or enable browser uploads."))
         val trimmedIp = bindIp.substringBefore(" ").trim()
         val inet = runCatching { InetAddress.getByName(trimmedIp) }.getOrNull()
             ?: return Result.failure(IllegalArgumentException("No local Wi-Fi IPv4 address available."))
@@ -192,7 +200,9 @@ class LanShareServer(appContext: Context) {
                 token = tok
                 shareUrl = url
                 files = resolved
+                hostNote = message.trim()
                 summaryName = when {
+                    resolved.isEmpty() && hostNote.isNotEmpty() -> "Message or link"
                     resolved.isEmpty() -> "Web drop (receive files & notes)"
                     resolved.size == 1 -> resolved[0].displayName
                     else -> "${resolved.size} files"
@@ -279,6 +289,62 @@ class LanShareServer(appContext: Context) {
         }
     }
 
+    private fun downloadDecision(expectedToken: String, peer: String, id: String): Decision = synchronized(lock) {
+        if (!active || token != expectedToken || !id.startsWith("ls-") ||
+            passwordHash != null || expiresAtMs?.let { it <= System.currentTimeMillis() } == true) Decision.DENIED
+        else requests.firstOrNull { it.peerIp == peer && it.id == id }?.decision ?: Decision.DENIED
+    }
+
+    // LocalSend v2 clients use the private link token as the PIN. Never expose
+    // a password-protected share, a SAF URI or a path in this response.
+    private fun prepareDownload(out: OutputStream, peer: String, query: String, expectedToken: String) {
+        fun reject(status: String) = writeResponse(out, status, "text/plain", emptyList(), ByteArray(0))
+        val existing = LanSharePolicy.queryParam(query, "sessionId")
+        val id = existing ?: run {
+            if (!LanSharePolicy.constantTimeEquals(LanSharePolicy.queryParam(query, "pin"), expectedToken)) {
+                return reject("401 Unauthorized")
+            }
+            val key = "ls-" + LanSharePolicy.randomTokenHex(16)
+            val added = synchronized(lock) {
+                if (token != expectedToken || !active || requests.size >= 32) false
+                else {
+                    val decision = if (approvalMode == ApprovalMode.ALLOW_EVERYONE) Decision.APPROVED else Decision.PENDING
+                    requests.add(RequestEntry(key, peer, "LocalSend download", decision))
+                }
+            }
+            if (!added) return reject("429 Too Many Requests")
+            notifyChanged()
+            key
+        }
+        val started = android.os.SystemClock.elapsedRealtime()
+        while (existing == null && downloadDecision(expectedToken, peer, id) == Decision.PENDING &&
+            android.os.SystemClock.elapsedRealtime() - started < 60_000) {
+            Thread.sleep(150)
+        }
+        val granted = synchronized(lock) {
+            if (downloadDecision(expectedToken, peer, id) == Decision.APPROVED) files else null
+        }
+        if (granted == null) {
+            if (existing == null) {
+                synchronized(lock) { requests.removeAll { it.id == id } }
+                notifyChanged()
+            }
+            return reject("403 Forbidden")
+        }
+        val metadata = JSONObject()
+        granted.forEachIndexed { index, item ->
+            if (item.sizeBytes >= 0) {
+                metadata.put(index.toString(), JSONObject().put("id", index.toString())
+                    .put("fileName", item.displayName).put("size", item.sizeBytes)
+                    .put("fileType", "application/octet-stream"))
+            }
+        }
+        val info = JSONObject().put("alias", "MeldHop").put("version", "2.1").put("deviceType", "mobile")
+            .put("fingerprint", LanSharePolicy.sha256Hex(expectedToken.toByteArray())).put("download", true)
+        val body = JSONObject().put("info", info).put("sessionId", id).put("files", metadata)
+        writeResponse(out, "200 OK", "application/json", emptyList(), body.toString().toByteArray())
+    }
+
     private fun handleClient(socket: Socket) {
         socket.soTimeout = 5000
         val input = BufferedInputStream(socket.getInputStream())
@@ -291,8 +357,7 @@ class LanShareServer(appContext: Context) {
             writeResponse(out, "405 Method Not Allowed", "text/plain; charset=utf-8", emptyList(), "Method not allowed".toByteArray())
             return
         }
-        val stateSnap = snapshot()
-        val curToken = synchronized(lock) { token }
+        val (stateSnap, curToken) = synchronized(lock) { snapshot() to token }
         val base = "/s/$curToken"
         if (!stateSnap.active || (stateSnap.expiresInSecs != null && stateSnap.expiresInSecs <= 0L)) {
             writeResponse(out, "410 Gone", "text/html; charset=utf-8", emptyList(),
@@ -300,8 +365,26 @@ class LanShareServer(appContext: Context) {
             return
         }
         val qIdx = req.target.indexOf('?')
-        val path = if (qIdx >= 0) req.target.substring(0, qIdx) else req.target
-        val query = if (qIdx >= 0) req.target.substring(qIdx + 1) else ""
+        var path = if (qIdx >= 0) req.target.substring(0, qIdx) else req.target
+        var query = if (qIdx >= 0) req.target.substring(qIdx + 1) else ""
+        val peerIp = socket.inetAddress?.hostAddress ?: return
+        val api = !stateSnap.passwordEnabled && stateSnap.fileCount > 0
+        if (api && path == "/api/localsend/v2/prepare-download" && req.method == "POST") {
+            return prepareDownload(out, peerIp, query, curToken)
+        }
+        val apiDownload = api && path == "/api/localsend/v2/download" && req.method == "GET"
+        if (apiDownload) {
+            val id = LanSharePolicy.queryParam(query, "sessionId").orEmpty()
+            val index = LanSharePolicy.queryParam(query, "fileId")?.toIntOrNull()
+            if (downloadDecision(curToken, peerIp, id) != Decision.APPROVED) {
+                return writeResponse(out, "403 Forbidden", "text/plain", emptyList(), ByteArray(0))
+            }
+            if (index == null || index !in 0 until stateSnap.fileCount) {
+                return writeResponse(out, "404 Not Found", "text/plain", emptyList(), ByteArray(0))
+            }
+            path = "$base/file"
+            query = "req=$id&i=$index"
+        }
         if (!path.startsWith(base)) {
             writeResponse(out, "404 Not Found", "text/plain; charset=utf-8", emptyList(), "Not found".toByteArray())
             return
@@ -312,7 +395,6 @@ class LanShareServer(appContext: Context) {
             return
         }
         val subpath = path.removePrefix(base)
-        val peerIp = socket.inetAddress?.hostAddress ?: "unknown"
         val authed = synchronized(lock) {
             if (passwordHash == null) true
             else {
@@ -335,25 +417,15 @@ class LanShareServer(appContext: Context) {
             return
         }
 
-        val safeSummary = LanSharePolicy.htmlEscape(stateSnap.summaryName)
-        val sizeText = if (stateSnap.totalBytes > 0L) LanSharePolicy.formatBytes(stateSnap.totalBytes) else "Unknown size"
-
         if (subpath.isEmpty() || subpath == "/") {
             val body = if (stateSnap.approvalMode == ApprovalMode.ALLOW_EVERYONE) {
-                buildString {
-                    append("<h1>MeldHop local portal</h1>")
-                    if (stateSnap.fileCount > 0) {
-                        append("<p>$safeSummary · $sizeText</p>")
-                        append(fileListHtml(base, ""))
-                    }
-                    if (stateSnap.allowUpload) append(uploadPanelHtml(base, ""))
-                }
+                shareContents(base, "", stateSnap, curToken)
             } else {
-                "<h1>MeldHop local portal</h1><div class=\"file\">$safeSummary<br><span class=\"sub\">$sizeText</span></div>" +
+                "<h1>MeldHop local portal</h1><p>Request access to this temporary share.</p>" +
                     "<form method=\"post\" action=\"$base/request\"><button class=\"btn\" type=\"submit\">Request access</button></form>" +
-                    "<p>The host must approve your request before downloading or uploading starts.</p>"
+                    "<p>The host must approve your request before sharing starts.</p>"
             }
-            writeResponse(out, "200 OK", "text/html; charset=utf-8", emptyList(), pageShell(stateSnap.summaryName, body).toByteArray())
+            writeResponse(out, "200 OK", "text/html; charset=utf-8", emptyList(), pageShell("Local share", body).toByteArray())
             return
         }
 
@@ -392,16 +464,12 @@ class LanShareServer(appContext: Context) {
                     out, "200 OK", "text/html; charset=utf-8",
                     listOf("Refresh: 2; url=$base/wait?req=$reqId"),
                     pageShell("Waiting for approval",
-                        "<h1>Waiting for host approval…</h1><div class=\"file\">$safeSummary</div>" +
+                        "<h1>Waiting for host approval…</h1>" +
                             "<p>Approve this device in MeldHop on Android. This page updates automatically.</p>").toByteArray()
                 )
                 Decision.APPROVED -> {
                     val suffix = if (stateSnap.approvalMode == ApprovalMode.MANUAL_APPROVE) "req=$reqId" else ""
-                    val html = buildString {
-                        append("<h1>Approved</h1>")
-                        if (stateSnap.fileCount > 0) append(fileListHtml(base, suffix))
-                        if (stateSnap.allowUpload) append(uploadPanelHtml(base, suffix))
-                    }
+                    val html = shareContents(base, suffix, stateSnap, curToken)
                     writeResponse(out, "200 OK", "text/html; charset=utf-8", emptyList(),
                         pageShell("Approved", html).toByteArray())
                 }
@@ -433,8 +501,8 @@ class LanShareServer(appContext: Context) {
             synchronized(lock) { uploadsCompleted += 1 }
             mainHandler.post { onReceivedFromWeb?.invoke(WebReceived(sender, text, text.toByteArray().size.toLong(), false)) }
             notifyChanged()
-            val reqQ = LanSharePolicy.queryParam(query, "req")?.let { "/wait?req=$it" } ?: ""
-            writeResponse(out, "200 OK", "text/html; charset=utf-8", emptyList(),
+            val reqQ = LanSharePolicy.queryParam(query, "req")?.takeIf { it.matches(Regex("[a-f0-9]{16}")) }?.let { "/wait?req=$it" } ?: ""
+            writeResponse(out, "200 OK", "text/html; charset=utf-8", listOf("X-MeldHop-Accepted: note"),
                 pageShell("Sent", "<h1>Message sent</h1><div class=\"file\">${LanSharePolicy.htmlEscape(text)}</div><a class=\"btn\" href=\"$base$reqQ\">Back to portal</a>").toByteArray())
             return
         }
@@ -452,8 +520,8 @@ class LanShareServer(appContext: Context) {
                     return
                 }
             }
-            val contentLen = req.headers["content-length"]?.toLongOrNull() ?: 0L
-            if (contentLen <= 0L || contentLen > 1024L * 1024L * 1024L) {
+            val contentLen = req.headers["content-length"]?.toLongOrNull() ?: -1L
+            if (contentLen < 0L || contentLen > 1024L * 1024L * 1024L) {
                 writeResponse(out, "413 Payload Too Large", "text/plain; charset=utf-8", emptyList(), "Invalid file size".toByteArray())
                 return
             }
@@ -480,7 +548,12 @@ class LanShareServer(appContext: Context) {
                     return
                 }
             }
-            val sharedList = synchronized(lock) { files }
+            val sharedList = synchronized(lock) {
+                if (!active || curToken != token) return
+                if (apiDownload && downloadDecision(curToken, peerIp,
+                        LanSharePolicy.queryParam(query, "req").orEmpty()) != Decision.APPROVED) return
+                files
+            }
             if (subpath == "/all.zip") {
                 val head = "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\n" +
                     "Content-Disposition: attachment; filename=\"meldhop-share.zip\"\r\n" +
@@ -508,6 +581,9 @@ class LanShareServer(appContext: Context) {
                     writeResponse(out, "404 Not Found", "text/plain; charset=utf-8", emptyList(), "File not found".toByteArray())
                     return
                 }
+                if (apiDownload && item.sizeBytes < 0) {
+                    return writeResponse(out, "404 Not Found", "text/plain", emptyList(), ByteArray(0))
+                }
                 val lenHeader = if (item.sizeBytes >= 0L) "Content-Length: ${item.sizeBytes}\r\n" else ""
                 val head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n$lenHeader" +
                     "Content-Disposition: attachment; filename=\"${item.asciiName}\"\r\n" +
@@ -526,6 +602,7 @@ class LanShareServer(appContext: Context) {
             }
             var shouldClose: ServerSocket? = null
             synchronized(lock) {
+                if (curToken != token) return
                 downloadsCompleted += 1
                 if (oneTime) {
                     active = false
@@ -657,6 +734,7 @@ class LanShareServer(appContext: Context) {
             if (n < 0) break
             read += n
         }
+        if (read != contentLen) return null
         return HttpRequest(first[0], first[1], headers, String(bodyBytes, 0, read, StandardCharsets.UTF_8))
     }
 
@@ -683,50 +761,27 @@ class LanShareServer(appContext: Context) {
         out.flush()
     }
 
-    private fun uploadPanelHtml(base: String, reqSuffix: String): String {
-        val q = if (reqSuffix.isEmpty()) "" else "?$reqSuffix"
-        val sep = if (reqSuffix.isEmpty()) "?" else "&"
-        return "<div class=\"section\"><div class=\"sec-title\">Send to host (no app needed)</div>" +
-            "<label class=\"drop\" id=\"dz\"><input id=\"fp\" type=\"file\" multiple style=\"display:none\">" +
-            "<div><strong>Tap or drop files here</strong><div class=\"sub\">Saves to phone Downloads/MeldHop (or Gallery)</div></div></label>" +
-            "<div id=\"upstat\" class=\"sub\" style=\"margin-top:8px\"></div>" +
-            "<div id=\"barwrap\" style=\"display:none;height:6px;background:#0d0e12;border-radius:99px;margin-top:6px;overflow:hidden\">" +
-            "<div id=\"bar\" style=\"height:100%;width:0%;background:#3b82f6\"></div></div>" +
-            "<form method=\"post\" action=\"$base/note$q\" style=\"margin-top:12px\">" +
-            "<input type=\"text\" name=\"text\" maxlength=\"8192\" placeholder=\"Send a text message or link…\" required>" +
-            "<button class=\"btn btn-alt\" type=\"submit\">Send message</button></form></div>" +
-            "<script>(function(){var dz=document.getElementById('dz'),fp=document.getElementById('fp')," +
-            "st=document.getElementById('upstat'),bw=document.getElementById('barwrap'),bar=document.getElementById('bar');" +
-            "function sendFiles(list){if(!list||!list.length)return;var i=0;function next(){if(i>=list.length){" +
-            "st.textContent='All '+list.length+' file(s) sent.';bw.style.display='none';return;}" +
-            "var f=list[i++];bw.style.display='block';bar.style.width='0%';st.textContent='Sending '+f.name+'…';" +
-            "var x=new XMLHttpRequest();x.open('POST','$base/upload$q${sep}name='+encodeURIComponent(f.name));" +
-            "x.upload.onprogress=function(e){if(e.lengthComputable){var p=Math.round(e.loaded*100/e.total);" +
-            "bar.style.width=p+'%';st.textContent='Sending '+f.name+' ('+p+'%)';}};" +
-            "x.onload=function(){if(x.status===200){next();}else{st.textContent='Failed: '+x.responseText;}};" +
-            "x.onerror=function(){st.textContent='Network error while sending '+f.name;};x.send(f);}next();}" +
-            "fp.addEventListener('change',function(){sendFiles(fp.files);fp.value='';});" +
-            "dz.addEventListener('dragover',function(e){e.preventDefault();dz.style.borderColor='#3b82f6';});" +
-            "dz.addEventListener('dragleave',function(){dz.style.borderColor='#34353c';});" +
-            "dz.addEventListener('drop',function(e){e.preventDefault();dz.style.borderColor='#34353c';sendFiles(e.dataTransfer.files);});})();</script>"
-    }
+    private fun template(name: String) = ctx.assets.open("portal/$name.html").bufferedReader().use { it.readText() }
+    private val shell by lazy { template("shell").split("{{body}}", limit = 2) }
+    private val panel by lazy { template("upload") }
 
-    private fun pageShell(title: String, bodyHtml: String): String {
-        val t = LanSharePolicy.htmlEscape(title)
-        return "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">" +
-            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>$t</title>" +
-            "<style>body{margin:0;background:#0d0e12;color:#f4f4f7;font-family:system-ui,-apple-system,sans-serif;" +
-            "display:flex;align-items:center;justify-content:center;min-height:100vh;padding:16px}" +
-            ".card{max-width:480px;width:100%;background:#191a20;border:1px solid #2b2c32;border-radius:16px;padding:22px;box-sizing:border-box}" +
-            "h1{font-size:18px;margin:0 0 6px}p,.sub{color:#bab9c6;font-size:13px;line-height:1.45}" +
-            ".file{background:#0d0e12;border:1px solid #2b2c32;border-radius:10px;padding:11px 12px;margin:8px 0;word-break:break-word;font-weight:600}" +
-            ".section{margin-top:16px;padding-top:14px;border-top:1px solid #2b2c32}" +
-            ".sec-title{font-size:12px;font-weight:600;color:#bab9c6;text-transform:uppercase;letter-spacing:.04em;margin-bottom:8px}" +
-            ".drop{display:flex;align-items:center;justify-content:center;text-align:center;min-height:84px;padding:14px;border:1.5px dashed #34353c;border-radius:12px;background:#1d1e24;cursor:pointer;color:#f4f4f7}" +
-            ".btn{display:inline-block;width:100%;text-align:center;box-sizing:border-box;background:#2563eb;color:#fff;border:0;border-radius:99px;padding:11px 16px;font-size:14px;font-weight:600;text-decoration:none;cursor:pointer;margin-top:8px}" +
-            ".btn-alt{background:#2b2c32;color:#f4f4f7}" +
-            ".btn-sm{display:inline-block;background:#2563eb;color:#fff;border-radius:99px;padding:7px 14px;font-size:12px;font-weight:600;text-decoration:none;white-space:nowrap}" +
-            "input{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid #34353c;background:#0d0e12;color:#fff;font-size:14px;margin:4px 0}.err{color:#ffb4ab;font-size:13px}</style>" +
-            "</head><body><div class=\"card\">$bodyHtml</div></body></html>"
-    }
+    private fun shareContents(base: String, suffix: String, snap: Snapshot, expectedToken: String): String =
+        synchronized(lock) {
+            check(active && token == expectedToken)
+            buildString {
+                append("<h1>Shared with you</h1>")
+                if (hostNote.isNotEmpty()) append("<div class=\"file host-text\">${LanSharePolicy.htmlEscape(hostNote)}</div>")
+                if (snap.fileCount > 0) append(fileListHtml(base, suffix))
+                if (snap.allowUpload) {
+                    val query = if (suffix.isEmpty()) "" else "?$suffix"
+                    val sep = if (suffix.isEmpty()) "?" else "&"
+                    append(panel.replace("{{note}}", "$base/note$query")
+                        .replace("{{upload}}", "$base/upload$query${sep}name="))
+                }
+            }
+        }
+
+    private fun pageShell(title: String, bodyHtml: String): String =
+        shell[0].replace("{{version}}", BuildConfig.VERSION_NAME)
+            .replace("{{title}}", LanSharePolicy.htmlEscape(title)) + bodyHtml + shell[1]
 }
