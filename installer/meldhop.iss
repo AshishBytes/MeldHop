@@ -1,17 +1,17 @@
 ; Original Inno Setup installer script for MeldHop (MIT License)
 ; Required defines via /D:
-;   AppVersion - semantic version without leading 'v' (e.g. 0.4.0)
-;   Tag        - git tag including leading 'v' (e.g. v0.4.0)
+;   AppVersion - semantic version without leading 'v' (e.g. 0.5.0)
+;   Tag        - git tag including leading 'v' (e.g. v0.5.0)
 ;   Arch       - target architecture ("x64" or "arm64")
 ;   BinDir     - directory containing meldhop.exe and meldhop-desktop.exe
 ;   RepoRoot   - repository root containing README.md and LICENSE
 ;   OutDir     - output directory for setup executable
 
 #ifndef AppVersion
-  #define AppVersion "0.4.0"
+  #define AppVersion "0.5.0"
 #endif
 #ifndef Tag
-  #define Tag "v0.4.0"
+  #define Tag "v0.5.0"
 #endif
 #ifndef Arch
   #define Arch "x64"

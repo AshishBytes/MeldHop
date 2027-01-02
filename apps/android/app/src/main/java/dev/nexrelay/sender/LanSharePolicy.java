@@ -1,5 +1,9 @@
 package dev.nexrelay.sender;
 
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -12,6 +16,35 @@ public final class LanSharePolicy {
     private static final SecureRandom RNG = new SecureRandom();
 
     private LanSharePolicy() {}
+
+    /** The caller publishes the temporary destination only after this succeeds. */
+    static void copyPayload(InputStream src, OutputStream dest, long length, String checksum)
+            throws IOException {
+        if (length < 0) throw new IOException("Invalid size");
+        MessageDigest digest = null;
+        if (checksum != null) {
+            if (!checksum.matches("[0-9a-fA-F]{64}")) throw new IOException("Invalid checksum");
+            try {
+                digest = MessageDigest.getInstance("SHA-256");
+            } catch (java.security.NoSuchAlgorithmException e) {
+                throw new IOException(e);
+            }
+        }
+        byte[] buffer = new byte[64 * 1024];
+        for (long remaining = length; remaining > 0;) {
+            int n = src.read(buffer, 0, (int) Math.min(remaining, buffer.length));
+            if (n <= 0) throw new EOFException("Incomplete transfer");
+            if (digest != null) digest.update(buffer, 0, n);
+            dest.write(buffer, 0, n);
+            remaining -= n;
+        }
+        if (digest != null) {
+            StringBuilder hex = new StringBuilder(64);
+            for (byte b : digest.digest()) hex.append(String.format(Locale.ROOT, "%02x", b & 255));
+            if (!hex.toString().equalsIgnoreCase(checksum)) throw new IOException("Checksum mismatch");
+        }
+        dest.flush();
+    }
 
     public static String randomTokenHex(int byteLen) {
         byte[] buf = new byte[byteLen];

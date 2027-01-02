@@ -431,8 +431,12 @@ pub fn get_file_theme() -> Option<FileTheme> {
 
 /// Returns `Some(theme)` only when `path` exists and its modification timestamp changed.
 pub fn check_theme_file_changes(path: &Path) -> Option<FileTheme> {
-    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
     let mut last = LAST_MODIFIED.lock().ok()?;
+    load_if_changed(path, &mut last)
+}
+
+fn load_if_changed(path: &Path, last: &mut Option<(PathBuf, SystemTime)>) -> Option<FileTheme> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
     if last
         .as_ref()
         .is_some_and(|(p, t)| p == path && *t == modified)
@@ -505,9 +509,16 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = default_theme_path(dir.path());
         std::fs::write(&path, "accent = #2563eb\n")?;
-        reset_watcher();
-        assert!(check_theme_file_changes(&path).is_some());
-        assert!(check_theme_file_changes(&path).is_none());
+        // Rendering another test profile can reset the process-wide watcher.
+        let mut last = None;
+        assert!(load_if_changed(&path, &mut last).is_some());
+        assert!(load_if_changed(&path, &mut last).is_none());
+        let later = last.as_ref().unwrap().1 + std::time::Duration::from_secs(2);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(later)?;
+        assert!(load_if_changed(&path, &mut last).is_some());
         Ok(())
     }
 

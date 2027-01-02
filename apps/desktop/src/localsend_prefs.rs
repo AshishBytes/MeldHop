@@ -86,6 +86,9 @@ pub struct LocalSendPrefs {
     pub window_pos: Option<[i32; 2]>,
     pub window_size: Option<[f32; 2]>,
     pub discovery_enabled: bool,
+    // Existing profiles keep the original HTTP listener until explicitly switched.
+    #[serde(default)]
+    pub receive_https: bool,
     pub port: u16,
     pub multicast_group: String,
     pub interface_whitelist: Vec<String>,
@@ -112,6 +115,7 @@ impl Default for LocalSendPrefs {
             window_pos: None,
             window_size: None,
             discovery_enabled: true,
+            receive_https: true,
             port: DEFAULT_PORT,
             multicast_group: DEFAULT_MULTICAST_GROUP.to_string(),
             interface_whitelist: Vec::new(),
@@ -122,6 +126,10 @@ impl Default for LocalSendPrefs {
 }
 
 impl LocalSendPrefs {
+    pub fn protocol(&self) -> &'static str {
+        if self.receive_https { "https" } else { "http" }
+    }
+
     pub fn load(db: &Connection) -> Result<Self> {
         let Some(raw) = storage::get_setting(db, PREFS_KEY)? else {
             return Ok(Self::default());
@@ -303,6 +311,21 @@ mod tests {
         prefs.set_whitelist_csv("192.168.1.*");
         assert!(prefs.interface_allowed("Wi-Fi", wifi));
         assert!(!prefs.interface_allowed("Ethernet", Ipv4Addr::new(192, 168, 2, 5)));
+    }
+
+    #[test]
+    fn existing_http_profiles_can_opt_in_to_https() {
+        assert_eq!(LocalSendPrefs::default().protocol(), "https");
+        let mut existing: LocalSendPrefs = serde_json::from_str(r#"{"alias":"Phone"}"#).unwrap();
+        assert_eq!(existing.protocol(), "http");
+        existing.receive_https = true;
+        let saved = serde_json::to_string(&existing).unwrap();
+        assert_eq!(
+            serde_json::from_str::<LocalSendPrefs>(&saved)
+                .unwrap()
+                .protocol(),
+            "https"
+        );
     }
 
     #[test]

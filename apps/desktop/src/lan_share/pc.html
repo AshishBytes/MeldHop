@@ -1,0 +1,316 @@
+<style>
+main{min-width:0}
+#pages{display:flex;background:var(--soft);padding:4px;gap:3px;border-radius:30px;margin-bottom:22px}
+#pages button{background:none;color:var(--muted);padding:8px;flex:1;font-size:14px;min-width:0}
+#pages [aria-pressed=true]{background:var(--paper);color:var(--ink);box-shadow:0 2px 4px #0001}
+.pc-heading{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px}
+.pc-heading h1{margin:0;overflow-wrap:anywhere}
+#crumbs{display:flex;align-items:center;flex-wrap:wrap}
+#crumbs button{font-size:14px;min-height:44px;padding:6px 5px;background:none;color:inherit;overflow-wrap:anywhere}
+#crumbs button:last-child{font-weight:700;text-decoration:underline;text-underline-offset:4px}
+.listing{max-height:44vh;max-height:44dvh;overflow:auto;margin-bottom:12px}
+.listing a,.listing button{border-bottom:1px solid var(--line);padding:12px 0;display:flex;align-items:center;gap:10px;min-height:56px;width:100%;background:none;color:inherit;text-decoration:none;border-radius:0;font-weight:500;text-align:left}
+.listing span{flex:1;min-width:0;overflow-wrap:anywhere}
+.listing small{color:var(--muted);font-size:12px}
+.listing svg,.remote-grid svg{width:23px;height:23px;flex-shrink:0;stroke:currentColor;stroke-width:1.75;fill:none;stroke-linecap:round;stroke-linejoin:round}
+#syncBox{padding:16px;background:var(--soft);border-radius:16px;margin-top:16px}
+#syncBox h2{margin:0}
+#syncBox .btn-alt{background:var(--paper)}
+#syncBox p{margin:8px 0 14px}
+#syncBox .row{gap:8px}
+#syncBox button{font-size:14px;padding:10px 13px}
+.remote-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:16px 0 24px}
+.remote-grid button{background:var(--soft);color:var(--ink);min-height:88px;flex-direction:column;gap:8px;border-radius:18px;font-size:13px;padding:6px;touch-action:manipulation}
+.remote-grid [data-action=play]{background:var(--accent);color:white}
+.remote-grid button:active,.listing button:active,.listing a:active{transform:scale(.97)}
+@media(max-width:380px){main{padding:14px}.remote-grid{gap:6px}.remote-grid button{font-size:12px}}
+</style>
+<nav id="pages" aria-label="Share tools" data-folder="{{folder}}" data-media="{{media}}">
+  <button data-view="exchange">Share</button>
+  <button data-view="browse">Folder</button>
+  <button data-view="remote">Remote</button>
+</nav>
+<section id="browse" hidden>
+  <div class="pc-heading"><h1>Shared folder</h1><button id="refresh" class="btn-alt">Refresh</button></div>
+  <div id="crumbs" aria-label="Current folder"><button>{{name}}</button></div>
+  <input type="search" id="query" aria-label="Search this folder" placeholder="Search this folder">
+  <p id="listingStatus" role="status"></p>
+  <div class="listing" id="entries"></div>
+  <div id="syncBox">
+    <h2>Sync to this tab</h2>
+    <p id="syncHint">Keep a temporary copy of the files in this folder, including changes. Subfolders are separate. Save files you want to keep before closing this tab.</p>
+    <div class="row">
+      <button id="sync">Start sync</button>
+      <button class="btn-alt" id="now" hidden>Check now</button>
+      <button class="btn-alt" id="forget" hidden>Clear copies</button>
+    </div>
+    <p id="syncStatus" role="status"></p>
+    <progress id="syncProgress" hidden></progress>
+    <div id="copies" class="listing"></div>
+  </div>
+</section>
+<section id="remote" hidden>
+  <h1>PC media remote</h1>
+  <p>Control playback and volume on this PC. The person at the PC must approve the remote separately.</p>
+  <p id="remoteStatus" role="status">Remote off</p>
+  <button id="requestMedia">Request remote</button>
+  <div class="remote-grid" hidden id="keys">
+    <button data-action="previous">Previous</button>
+    <button data-action="play">Play / pause</button>
+    <button data-action="next">Next</button>
+    <button data-action="quieter">Quieter</button>
+    <button data-action="mute">Mute</button>
+    <button data-action="louder">Louder</button>
+  </div>
+  <button class="btn-alt" id="endMedia" hidden>Disconnect remote</button>
+</section>
+<script>
+(()=>{
+"use strict";
+{{storage}}
+const $=id=>document.getElementById(id);
+const base="{{base}}", key="{{query}}", pages=$("pages");
+const endpoint=(route,node)=>base+"/"+route+"?"+key+(node?"&node="+encodeURIComponent(node):"");
+const glyphs={
+  folder:"M3 20h17a1 1 0 0 0 1-1V8H11L9 5H3ZM3 10h18",
+  file:"M6 3h8l5 5v13H6ZM14 3v6h5M9 13h6M9 17h4",
+  download:"M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5",
+  previous:"M5 4v16m14-16L7 12l12 8Z", next:"M19 4v16M5 4l12 8-12 8Z",
+  play:"M4 4v16l10-8ZM17 5v14m4-14v14", quieter:"M5 12h14",
+  louder:"M5 12h14M12 5v14",mute:"M11 4 5 9H2v6h3l6 5Zm5 5 6 6m0-6-6 6"
+};
+function icon(name){
+  const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+  svg.setAttribute("viewBox","0 0 24 24");svg.setAttribute("aria-hidden","true");
+  const path=document.createElementNS(svg.namespaceURI,"path");
+  path.setAttribute("d",glyphs[name]);svg.append(path);return svg;
+}
+function size(n){
+  const units=["B","KiB","MiB","GiB","TiB"];let i=0;
+  while(n>=1024&&i<4){n/=1024;i++}
+  return (i?n.toFixed(1):n)+" "+units[i];
+}
+function row(entry,href){
+  const el=document.createElement(href?"a":"button");
+  const name=document.createElement("span"),info=document.createElement("small");
+  name.textContent=entry.name;info.textContent=href?size(entry.size):"Open";
+  if(href){el.href=href;el.download=entry.name}
+  el.append(icon(href?"file":"folder"),name,info);
+  if(href)el.append(icon("download"));
+  return el;
+}
+const crumbs=[{name:$("crumbs").textContent.trim(),id:""}];
+let entries=[],loadId=0;
+const current=()=>crumbs[crumbs.length-1];
+function render(){
+  const view=$("entries"),filter=$("query").value.trim().toLowerCase();
+  view.replaceChildren();
+  for(const entry of entries){
+    if(!entry.name.toLowerCase().includes(filter))continue;
+    const el=row(entry,entry.is_dir?null:endpoint("item",entry.id));
+    if(entry.is_dir)el.onclick=()=>{crumbs.push(entry);loadFolder(true)};
+    view.append(el);
+  }
+  $("listingStatus").textContent=view.childElementCount?view.childElementCount+" items · Read only":filter?"No matching items.":"This folder is empty.";
+}
+async function listing(folder,signal){
+  const response=await fetch(endpoint("folder",folder.id),{signal,cache:"no-store"});
+  if(!response.ok||!response.headers.get("Content-Type")?.startsWith("application/json"))throw Error("Folder access ended or the folder is unavailable.");
+  return response.json();
+}
+async function loadFolder(reset=false){
+  const id=++loadId;
+  if(reset)$("query").value="";
+  $("crumbs").replaceChildren();
+  crumbs.forEach((folder,i)=>{
+    const b=document.createElement("button");
+    b.textContent=folder.name;
+    b.onclick=()=>{crumbs.length=i+1;loadFolder(true)};
+    if(i)$("crumbs").append(" / ");
+    $("crumbs").append(b);
+  });
+  $("listingStatus").textContent="Opening folder…";
+  $("entries").replaceChildren();entries=[];$("query").disabled=true;
+  try{
+    const list=await listing(current());
+    if(id!==loadId)return;
+    entries=list;render();$("query").disabled=false;
+  }catch{$("listingStatus").textContent="Folder unavailable. Check Wi-Fi or ask the PC to share again."}
+}
+$("refresh").onclick=()=>loadFolder();
+$("query").oninput=render;
+
+// Copies stay local to this page. An incoming revision replaces a previous
+// download only after the response and stored byte counts both match.
+const copies=new Map();
+let source=null,cycle=null,timer=null,watching=false;
+function syncState(text){
+  $("sync").textContent=watching?"Pause":source?"Resume":"Start sync";
+  $("now").hidden=!watching;$("now").disabled=!!cycle;
+  $("forget").hidden=!source;
+  $("syncStatus").textContent=text;
+  $("syncHint").textContent=source
+    ?"PC → this tab · "+source.name+" · "+copies.size+(copies.size===1?" copy":" copies")+". Keep this page open. If the phone suspends it, sync catches up on return. Download to keep a copy."
+    :"Copy new and changed files in this folder to this tab. Subfolders are separate. Download to keep a copy before closing.";
+}
+async function receive(entry,signal){
+  const res=await fetch(endpoint("item",entry.id),{signal,cache:"no-store"});
+  if(!res.ok || !res.body || res.headers.get("X-MeldHop-Modified")!==String(entry.modified_ms) ||
+      res.headers.get("Content-Length")!==String(entry.size)){
+    await res.body?.cancel();throw Error("File changed or access ended. Refresh and resume.");
+  }
+  const reader=res.body.getReader();
+  let sink,received=0,parts=[],pending=0;
+  try{
+    sink=await temporaryFiles.indexedDestination();
+    const progress=$("syncProgress");progress.hidden=false;progress.max=entry.size||1;progress.value=0;
+    for(;;){
+      const {done,value}=await reader.read();
+      if(done)break;
+      received+=value.byteLength;
+      if(received>entry.size)throw Error("File size changed.");
+      parts.push(value);pending+=value.byteLength;
+      if(pending>=262144){await sink.write(new Blob(parts));parts=[];pending=0;progress.value=received}
+    }
+    if(received!==entry.size)throw Error("Incomplete transfer.");
+    if(pending)await sink.write(new Blob(parts));
+    const blob=await sink.commit();
+    if(blob.size!==entry.size||signal.aborted)throw Error("Incomplete copy.");
+    const url=URL.createObjectURL(blob),old=copies.get(entry.id);
+    const link=row(entry,url);
+    if(old){URL.revokeObjectURL(old.url);old.release();old.link.replaceWith(link)}
+    else $("copies").prepend(link);
+    copies.set(entry.id,{...entry,url,link,release:sink.release});
+    sink=null;
+  }finally{
+    sink?.abort();reader.cancel().catch(()=>{});
+  }
+}
+async function check(){
+  if(cycle||!watching)return;
+  clearTimeout(timer);
+  const controller=cycle=new AbortController(),signal=controller.signal;
+  try{
+    syncState("Checking for changes…");
+    const list=await listing(source,signal);
+    if(signal.aborted)return;
+    if(current().id===source.id){entries=list;render()}
+    const changes=list.filter(item=>{
+      const old=copies.get(item.id);
+      return !item.is_dir && (!old || old.modified_ms!==item.modified_ms || old.size!==item.size);
+    });
+    for(const [index,item] of changes.entries()){
+      if(signal.aborted)return;
+      syncState("Copying "+(index+1)+" of "+changes.length+" · "+item.name);
+      await receive(item,signal);
+    }
+    if(!signal.aborted)syncState("Up to date · "+new Date().toLocaleTimeString());
+  }catch(e){
+    if(!signal.aborted){
+      if(e instanceof TypeError && navigator.onLine!==false){
+        syncState("PC unavailable. Retrying while the page is open.");
+      }else if(e instanceof TypeError){
+        syncState("Offline. Waiting for Wi-Fi.");
+      }else{
+        watching=false;
+        syncState(e instanceof DOMException?"Paused. Check browser storage and permissions.":"Paused. "+e.message);
+      }
+    }
+  }finally{
+    if(cycle===controller){
+      cycle=null;$("now").disabled=false;$("syncProgress").hidden=true;
+      if(watching)timer=setTimeout(check,10000);
+    }
+  }
+}
+function pause(){
+  clearTimeout(timer);watching=false;cycle?.abort();cycle=null;
+  $("syncProgress").hidden=true;syncState("Paused. Your copies are still available.");
+}
+function clear(){
+  pause();
+  for(const item of copies.values()){URL.revokeObjectURL(item.url);item.release()}
+  copies.clear();source=null;$("copies").replaceChildren();syncState("");
+}
+$("sync").onclick=()=>{
+  if(watching)return pause();
+  if(!source){
+    if($("query").disabled)return;
+    const files=entries.filter(e=>!e.is_dir),bytes=files.reduce((sum,e)=>sum+e.size,0);
+    if(!confirm("Copy all "+files.length+" files ("+size(bytes)+") from "+current().name+" and sync future changes to this tab? Subfolders are separate."))return;
+    source=current();
+  }
+  watching=true;check();
+};
+$("forget").onclick=()=>{if(!copies.size||confirm("Remove temporary copies from this tab? Files on the PC and saved downloads stay unchanged."))clear()};
+$("now").onclick=check;
+window.addEventListener("online",()=>check());
+
+let remote=false,pulse,epoch=0;
+async function command(action,keepalive=false){
+  const res=await fetch(endpoint("media"),{method:"POST",headers:{"X-MeldHop-Remote":"media"},body:action,keepalive,cache:"no-store"});
+  return res.headers.get("Content-Type")?.startsWith("text/plain")?res.text():"denied";
+}
+function end(reason,release=true){
+  epoch++;clearTimeout(pulse);
+  if(release&&remote)command("release",true).catch(()=>{});
+  remote=false;$("keys").hidden=$("endMedia").hidden=true;
+  $("requestMedia").hidden=false;$("remoteStatus").textContent=reason;
+}
+async function heartbeat(action){
+  const generation=epoch;
+  try{
+    const status=await command(action);
+    if(generation!==epoch)return;
+    if(status!=="active"&&status!=="pending"){
+      end(status==="busy"?"Another browser is using the remote.":"Remote denied or ended by the PC.",false);return;
+    }
+    $("remoteStatus").textContent=status==="active"?"Connected · Playback and volume only":"Waiting for approval on the PC…";
+    $("keys").hidden=status!=="active";
+    pulse=setTimeout(()=>heartbeat("status"),status==="active"?3500:1200);
+  }catch{if(generation===epoch)end("Connection lost. Request the remote again.")}
+}
+$("requestMedia").onclick=()=>{
+  if(remote)return;
+  remote=true;$("requestMedia").hidden=true;$("endMedia").hidden=false;
+  $("remoteStatus").textContent="Contacting the PC…";heartbeat("request");
+};
+$("endMedia").onclick=()=>end("Remote off");
+for(const b of $("keys").children){
+  const action=b.dataset.action;b.prepend(icon(action));
+  b.onclick=async()=>{
+    if(!remote)return;
+    const generation=epoch;
+    try{
+      const result=await command(action);
+      if(epoch!==generation)return;
+      if(result==="sent")$("remoteStatus").textContent="Sent · "+b.textContent;
+      else if(result==="slow")$("remoteStatus").textContent="Wait a moment between taps.";
+      else if(result==="unavailable")$("remoteStatus").textContent="The PC couldn’t apply this action.";
+      else end("Remote ended by the PC.",false);
+    }catch{if(epoch===generation)end("Connection lost. Request the remote again.")}
+  };
+}
+function show(view){
+  if(view!=="remote"&&remote)end("Remote off");
+  for(const b of pages.children){
+    const selected=b.dataset.view===view;
+    b.setAttribute("aria-pressed",String(selected));$(b.dataset.view).hidden=!selected;
+  }
+  if(view==="browse")loadFolder();
+}
+document.querySelector("main").prepend(pages);
+const available=[!$("exchange").hidden,pages.dataset.folder==="yes",pages.dataset.media==="yes"];
+Array.from(pages.children).forEach((b,i)=>{
+  b.hidden=!available[i];b.onclick=()=>show(b.dataset.view);
+});
+pages.hidden=available.filter(Boolean).length<2;
+show(pages.children[available.indexOf(true)].dataset.view);
+document.addEventListener("visibilitychange",()=>{
+  if(document.hidden&&remote)end("Remote stopped when you left this tab.");
+  if(!document.hidden)check();
+});
+window.addEventListener("online",check);
+window.addEventListener("pagehide",()=>{end("Remote off");clear()});
+})();
+</script>

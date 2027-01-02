@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+import tomllib
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -104,6 +105,16 @@ def live(releases, latest):
 def links():
     readme = Path("README.md").read_text(encoding="utf-8")
     site = Path("site/index.html").read_text(encoding="utf-8")
+    web = Path("site/web.html").read_text(encoding="utf-8")
+    package = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]
+    require(f'<meta name="meldhop-version" content="{package["version"]}">' in web,
+            "Update the web version in site/web.html alongside the native apps")
+    for asset in ("web.js", "web.css", "vendor/qrcode.js", "transfer.js", "workspace.js", "screen.js", "mark.svg"):
+        require((Path("site") / asset).is_file() and f'"./{asset}"' in web, f"Missing web asset {asset}")
+    offline = Path("site/offline.js").read_text(encoding="utf-8")
+    for asset in ("web.html", "web.js", "web.css", "workspace.js", "temporary.js", "transfer.js", "screen.js", "vendor/qrcode.js", "mark.svg", "fonts/Geist_400Regular.ttf", "fonts/Geist_600SemiBold.ttf"):
+        require((Path("site") / asset).is_file(), f"Missing offline file {asset}")
+        require(f'"{asset}"' in offline, f"Missing offline asset {asset}")
     anchors = {re.sub(r"[^\w -]", "", x.lower()).replace(" ", "-")
                for x in re.findall(r"^#{1,6} (.+)$", readme, re.M)}
     ids = set(re.findall(r'\bid="([^"]+)"', site))
@@ -118,7 +129,9 @@ def links():
                 require(parsed.scheme == "https" and parsed.hostname in {
                     "github.com", "ashishbytes.github.io", "img.shields.io", "fonts.googleapis.com",
                     "fonts.gstatic.com", "docs.github.com", "rustup.rs", "developer.android.com",
-                    "learn.microsoft.com", "jrsoftware.org"}, f"Unexpected {doc} URL {url}")
+                    "learn.microsoft.com", "jrsoftware.org", "localsend.org", "support.apple.com",
+                    "www.microsoft.com", "support.google.com", "developer.chrome.com",
+                    "developer.mozilla.org"}, f"Unexpected {doc} URL {url}")
                 if url.startswith(f"https://github.com/{REPO}#"):
                     require(parsed.fragment in anchors, f"Missing README heading {url}")
                 if url.startswith(f"https://ashishbytes.github.io/MeldHop/#"):

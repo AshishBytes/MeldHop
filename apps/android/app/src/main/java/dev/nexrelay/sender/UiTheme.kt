@@ -227,16 +227,30 @@ class ColorScheme(val dark: Boolean, private val accent: String) {
     val onSecondary = ink(secondary)
     val secondaryContainer = if (dark) roles[6] else roles[5]
     val onSecondaryContainer = pick(0x191b23, 0xeeefff)
-    val surfaceContainerLowest = pick(0xffffff, 0x0c0e16)
-    val surface = pick(0xfaf8ff, 0x11131b)
-    val surfaceContainerLow = pick(0xf3f3fe, 0x191b23)
-    val surfaceContainer = pick(0xededf9, 0x1d1f27)
-    val surfaceContainerHigh = pick(0xe7e7f3, 0x282a32)
-    val surfaceContainerHighest = pick(0xe1e2ed, 0x32343d)
-    val onSurface = pick(0x191b23, 0xe1e2ed)
-    val onSurfaceVariant = pick(0x434655, 0xc3c6d7)
+    val surfaceContainerLowest = pick(0xffffff, 0x08090d)
+    val surface = pick(0xfaf8ff, 0x0d0e12)
+    val surfaceContainerLow = pick(0xf3f3fe, 0x191a20)
+    val surfaceContainer = pick(0xededf9, 0x1d1e24)
+    val surfaceContainerHigh = pick(0xe7e7f3, 0x2b2c32)
+    val surfaceContainerHighest = pick(0xe1e2ed, 0x34353c)
+    val onSurface = pick(0x191b23, 0xf4f4f7)
+    val onSurfaceVariant = pick(0x434655, 0xbab9c6)
     val outline = pick(0x737686, 0x8d90a0)
     val outlineVariant = pick(0xc3c6d7, 0x434655)
+    val hairline = if (A11yState.current.highContrast) outline else pick(0xd8dbe9, 0x34353c)
+    val selected = pick(0xdde1ed, 0x2b3140)
+    fun workspaceBackground(): Drawable {
+        if (A11yState.current.highContrast) return android.graphics.drawable.ColorDrawable(surface)
+        val edge = pick(0xf6f4f8, 0x0c0a0e)
+        fun tint(c: Int, weight: Float): Int {
+            fun part(shift: Int) = (channel(c, shift) * (1f - weight) + channel(primaryContainer, shift) * weight).roundToInt()
+            return android.graphics.Color.rgb(part(16), part(8), part(0))
+        }
+        return GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(
+            tint(pick(0xe4eaf5, 0x17243b), 0.06f),
+            tint(pick(0xf2f1fa, 0x1d2132), 0.075f), edge
+        ))
+    }
     val success = rgb(0x34d399)
     val successContainer = rgb(0x064e3b)
     val warning = rgb(0xfbbf24)

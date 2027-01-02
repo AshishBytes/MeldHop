@@ -185,6 +185,7 @@ mod layout_tests {
     fn navigate_all_views_with_offline_peer_and_keep_draft() -> Result<()> {
         use egui_kittest::{Harness, kittest::Queryable};
 
+        let _session = crate::device::CONTROL_SESSION_TEST.lock().unwrap();
         let dir = tempfile::tempdir()?;
         let phone = Identity::create("Offline phone".into())?.peer;
         let mut app = MeldHopApp::from_profile(

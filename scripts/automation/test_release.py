@@ -61,7 +61,7 @@ class ReleaseTests(unittest.TestCase):
     def test_workspace(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for name in ("Cargo.toml", "Cargo.lock", release.ANDROID,
+            for name in ("Cargo.toml", "Cargo.lock", release.ANDROID, release.WEB,
                          "apps/desktop/meldhop.rc", "installer/meldhop.iss", "CHANGELOG.md"):
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(name, root / name)
@@ -69,6 +69,7 @@ class ReleaseTests(unittest.TestCase):
             tag = "v" + tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
             release.source(root, tag)
             for name, old in [("Cargo.toml", "version ="), ("Cargo.lock", 'name = "meldhop"'),
+                              (release.WEB, "meldhop-version"),
                               (release.ANDROID, "versionName"), (release.ANDROID, "versionCode"),
                               ("apps/desktop/meldhop.rc", "FILEVERSION"), ("installer/meldhop.iss", "AppVersion={#AppVersion}")]:
                 orig = (root / name).read_bytes()

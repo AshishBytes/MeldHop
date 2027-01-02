@@ -170,16 +170,20 @@ pub(crate) fn set_round_region(frame: &eframe::Frame, region_spec: Option<RoundR
 
 /// Returns true when the native HWND currently has a non-empty window clipping region.
 pub(crate) fn has_window_region(frame: &eframe::Frame) -> bool {
+    window_region_bounds(frame).is_some()
+}
+
+/// Bounds of the visible native region in client pixels, excluding transparent padding.
+pub(crate) fn window_region_bounds(frame: &eframe::Frame) -> Option<[i32; 4]> {
     use wgpu::rwh::{HasWindowHandle, RawWindowHandle};
-    let Ok(handle) = frame.window_handle() else {
-        return false;
-    };
+    let handle = frame.window_handle().ok()?;
     let RawWindowHandle::Win32(window) = handle.as_raw() else {
-        return false;
+        return None;
     };
     let mut bounds = WinRect::default();
     // SAFETY: Our live HWND and a valid repr(C) RECT.
-    unsafe { GetWindowRgnBox(window.hwnd.get() as Hwnd, &raw mut bounds) > 1 }
+    let kind = unsafe { GetWindowRgnBox(window.hwnd.get() as Hwnd, &raw mut bounds) };
+    (kind > 1).then_some([bounds.left, bounds.top, bounds.right, bounds.bottom])
 }
 
 /// Applies Windows 11 native window styling via runtime `dwmapi.dll` lookup.

@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>MeldHop — Your devices, one workspace</title>
-  <meta name="description" content="Private, offline-first personal device ecosystem connecting Android and Windows over hotspot or local Wi-Fi — no cloud, no internet, no account." />
+  <meta name="description" content="Share files, notes and links on Android, Windows or in a browser. Pair your devices for offline transfers and folder access." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
@@ -808,18 +808,18 @@
       <div class="hero-copy reveal">
         <div class="hero-meta">
           <span class="status-dot" aria-hidden="true"></span>
-          <span>mTLS 1.3 · QUIC · Local link only</span>
+          <span>Paired apps · mTLS 1.3 over QUIC</span>
         </div>
         <h1>Your devices, one workspace</h1>
         <p class="hero-subhead">
-          Move files, screenshots, notes, links, and folders directly between your Android phone and Windows PC over hotspot or local Wi-Fi — no cloud, no internet, no accounts.
+          Send photos, files and links over Wi-Fi or a hotspot. Use two browsers for a quick handoff, or pair Android and Windows for offline history, folders and controls.
         </p>
         <div class="actions">
           <a class="btn btn-primary" href="#downloads">
             Choose a download
           </a>
-          <a class="btn btn-secondary" href="https://github.com/AshishBytes/MeldHop#quick-start">
-            Quick start guide
+          <a class="btn btn-secondary" href="./web.html">
+            Use in browser
           </a>
         </div>
         <div class="hero-specs">
@@ -947,7 +947,7 @@
     <section id="features">
       <div class="section-head reveal">
         <h2>Built for private local devices</h2>
-        <p class="section-sub">Every transfer stays on your local network with mutual authentication and verified storage receipts.</p>
+        <p class="section-sub">Paired transfers use mutual authentication and storage receipts. For a quick handoff, open MeldHop Web on both devices.</p>
       </div>
       <div class="feature-grid">
         <article class="card span-7 reveal d1" data-spotlight>
@@ -1000,12 +1000,27 @@
       </div>
     </section>
 
+    <section id="browser">
+      <div class="section-head">
+        <h2>Share without installing an app</h2>
+        <p class="section-sub"><strong>Have MeldHop on your PC?</strong> Go to Files → Web drop, choose what to share and select Start sharing. Scan the QR code with your phone camera. Request access, then approve the matching code on your PC. The phone needs only a browser.</p>
+        <p class="section-sub">Send files and links, browse a folder the PC has shared or request playback and volume controls. Sync new and edited files while the page is running. This temporary link works offline over unencrypted HTTP. Use trusted Wi-Fi.</p>
+        <p class="section-sub"><strong>Two browsers?</strong> Open MeldHop Web on both devices, create an invitation and return the reply code. Save received files before closing the tab.</p>
+        <div class="actions"><a class="btn btn-primary" href="./web.html">Open MeldHop Web</a>
+          <a class="btn btn-secondary" href="https://github.com/AshishBytes/MeldHop#sharing-options">Compare sharing options</a></div>
+      </div>
+    </section>
+
     <section id="downloads">
       <div class="section-head">
-        <h2>Downloads</h2>
+        <h2>Downloads &amp; updates</h2>
         <p class="section-sub"><span id="release-status" aria-live="polite">Choose a package on GitHub Releases.</span></p>
       </div>
 
+      <div class="actions" style="margin:0 0 24px">
+        <button id="refresh-releases" type="button" class="btn btn-primary">Check for updates</button>
+        <a id="release-notes" href="https://github.com/AshishBytes/MeldHop/releases" class="btn btn-secondary">Release notes</a>
+      </div>
       <div class="downloads-panel">
         <div class="downloads-bar">
           <div class="filter-group" role="group" aria-label="Filter downloads by platform">
@@ -1026,6 +1041,12 @@
             </tr>
           </thead>
           <tbody>
+            <tr data-platform="all">
+              <td class="platform-name">MeldHop Web</td>
+              <td>Browser</td>
+              <td>No installation needed</td>
+              <td><a href="./web.html">Open web</a></td>
+            </tr>
             <tr data-platform="windows">
               <td class="platform-name">Windows x64</td>
               <td>Installer</td>

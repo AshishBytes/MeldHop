@@ -460,7 +460,10 @@ pub fn app_root() -> Result<PathBuf> {
 }
 
 pub fn open_db(root: &Path) -> Result<Connection> {
-    let db = Connection::open(root.join("inbox.sqlite3"))?;
+    initialize_db(Connection::open(root.join("inbox.sqlite3"))?)
+}
+
+pub(crate) fn initialize_db(db: Connection) -> Result<Connection> {
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS clip_pins(clip INTEGER PRIMARY KEY);

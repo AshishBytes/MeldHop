@@ -4,6 +4,9 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -29,6 +32,63 @@ class SettingsScreen(
     }
 
     var accessibilityOpen: Boolean = false
+    private var query = ""
+    private var searchField: EditText? = null
+
+    fun clearSearch(): Boolean {
+        if (query.isEmpty()) return false
+        query = ""
+        searchField?.setText("")
+        return true
+    }
+
+    // Index labels and input hints only. Never use a PIN, draft or other
+    // editable content as search text.
+    private fun labels(view: View): String = when (view) {
+        is EditText -> view.hint?.toString().orEmpty()
+        is TextView -> view.text.toString()
+        is ViewGroup -> (0 until view.childCount).joinToString(" ") { labels(view.getChildAt(it)) }
+        else -> view.contentDescription?.toString().orEmpty()
+    }
+
+    private fun addSearch(container: LinearLayout, theme: ColorScheme) {
+        val cards = (0 until container.childCount).associate { i ->
+            val card = container.getChildAt(i)
+            card to SettingsIndex.terms(labels(card))
+        }
+        val empty = TextView(activity).apply {
+            role(Type.BodyMd)
+            setTextColor(theme.onSurfaceVariant)
+            text = "No matching settings. Try theme, PIN or updates."
+        }
+        fun filter(value: String) {
+            query = value
+            var any = false
+            for ((card, terms) in cards) {
+                val show = SettingsIndex.matches(terms, value)
+                card.visibility = if (show) View.VISIBLE else View.GONE
+                any = any || show
+            }
+            empty.visibility = if (any) View.GONE else View.VISIBLE
+        }
+        val d = { n: Int -> UiDraw.dp(activity, n) }
+        val field = UiKit.inputField(activity, theme, "Search settings", query, bg = theme.surfaceContainerLow) {
+            filter(it)
+        }.apply {
+            setSingleLine()
+            setSelection(text.length)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(
+                VectorIconDrawable(AppIcon.SEARCH, theme.onSurfaceVariant, d(Dimen.icon)), null, null, null)
+            compoundDrawablePadding = d(Dimen.sm)
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+        }
+        searchField = field
+        container.addView(field, 0, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = d(Dimen.md) })
+        container.addView(empty)
+        filter(query)
+    }
 
     private fun statusChip(theme: ColorScheme, label: String, glyph: String, bg: Int, fg: Int): TextView {
         val text = if (A11yState.current.statusLabelsAndShapes) "$glyph $label" else "● $label"
@@ -208,7 +268,7 @@ class SettingsScreen(
                 text = if (a.alwaysShowActions) {
                     "Action menus stay visible on every row and message."
                 } else {
-                    "Mobile menus are always tappable via ···; setting syncs your preference."
+                    "Tap a message or hold it to open its actions."
                 }
                 role(Type.BodySm)
                 setTextColor(theme.onSurfaceVariant)
@@ -227,6 +287,7 @@ class SettingsScreen(
                 "Updates & About" to "Manual check"
             )) {
                 addView(UiKit.secondaryButton(activity, theme, "$title  ·  $detail") {
+                    query = title.substringBefore(" &")
                     accessibilityOpen = false
                     onOpenAccessibilityChanged(false)
                 }.apply {
@@ -296,6 +357,7 @@ class SettingsScreen(
 
     fun render(container: LinearLayout, theme: ColorScheme, prefs: Appearance) {
         if (accessibilityOpen) {
+            searchField = null
             renderAccessibilityView(container, theme, prefs)
             return
         }
@@ -436,13 +498,20 @@ class SettingsScreen(
                 addView(UiKit.sectionHeader(
                     activity, theme,
                     "Updates",
-                    "Manual GitHub Releases check. MeldHop never connects to the internet automatically."
+                    "Windows and Android use the same stable release. Check GitHub when you choose."
                 ))
                 addView(TextView(activity).apply {
-                    text = "Current version: v${updater.currentVersionName}"
+                    text = "Installed · v${updater.currentVersionName} · Android APK"
                     role(Type.BodySm)
                     setTextColor(theme.onSurfaceVariant)
                     setPadding(0, 0, 0, d(Dimen.sm))
+                })
+                addView(UiKit.tonalButton(activity, theme, "Windows, Android & web downloads") {
+                    runCatching {
+                        activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://ashishbytes.github.io/MeldHop/#downloads")))
+                    }.onFailure {
+                        android.widget.Toast.makeText(activity, "No browser available", android.widget.Toast.LENGTH_SHORT).show()
+                    }
                 })
                 if (updater.isDebugBuild) {
                     addView(TextView(activity).apply {
@@ -483,6 +552,11 @@ class SettingsScreen(
                             role(Type.TitleSm)
                             setTextColor(theme.primary)
                             setPadding(0, 0, 0, d(Dimen.xs))
+                        })
+                        addView(TextView(activity).apply {
+                            text = "Package: " + s.info.assetName
+                            role(Type.BodySm)
+                            setTextColor(theme.onSurfaceVariant)
                         })
                         if (s.info.releaseNotes.isNotBlank()) {
                             addView(TextView(activity).apply {
@@ -620,6 +694,7 @@ class SettingsScreen(
                 setPadding(0, d(Dimen.md), 0, 0)
             })
         })
+        addSearch(container, theme)
     }
 
     private fun renderLocalSendSettingsCard(container: LinearLayout, theme: ColorScheme) {
@@ -750,6 +825,15 @@ class SettingsScreen(
                 LocalSendPrefs.discoveryEnabled(activity)
             ) {
                 LocalSendPrefs.setDiscoveryEnabled(activity, it)
+                onLocalSendChanged()
+            })
+            addView(UiKit.switchRow(
+                activity, theme,
+                "Encrypt incoming LocalSend transfers",
+                "Use HTTPS. Turn off only for older HTTP devices on trusted Wi-Fi. Browser links use HTTP.",
+                LocalSendPrefs.receiveHttps(activity)
+            ) {
+                LocalSendPrefs.setReceiveHttps(activity, it)
                 onLocalSendChanged()
             })
 

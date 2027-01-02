@@ -6,11 +6,11 @@ import re
 import tomllib
 from pathlib import Path
 
-from release import ANDROID, REPO, code, git_code, history, policy, require, run, source, version
+from release import ANDROID, REPO, WEB, code, git_code, history, policy, require, run, source, version
 
 BRANCH = "automation/release"
 RC = "apps/desktop/meldhop.rc"
-FILES = ("Cargo.toml", "Cargo.lock", ANDROID, RC, "CHANGELOG.md")
+FILES = ("Cargo.toml", "Cargo.lock", ANDROID, RC, WEB, "CHANGELOG.md")
 OWNER = REPO.split("/")[0]
 
 
@@ -63,6 +63,7 @@ def render(files, tag, floor, date, changes):
     rc = replace(files[RC], r"^((?:FILE|PRODUCT)VERSION +)[\d,]+($)",
                  ",".join(map(str, (*numeric[:3], 0))), 2)
     result[RC] = replace(rc, r'^( +VALUE "(?:File|Product)Version", ")[^"]+("$)', value, 2)
+    result[WEB] = replace(files[WEB], r'^(<meta name="meldhop-version" content=")[^"]+(">)$', value)
     result["CHANGELOG.md"] = notes(files["CHANGELOG.md"], tag, date, changes)
     return result
 

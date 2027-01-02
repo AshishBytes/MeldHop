@@ -23,7 +23,7 @@ data class DevicesCallbacks(
     val onManualIpDraftChanged: (String) -> Unit,
     val onOpenWebDrop: () -> Unit = {},
     val onLocalSendScan: () -> Unit = {},
-    val onLocalSendSendFiles: (LocalSendService.PeerDevice) -> Unit = {},
+    val onLocalSendSendFiles: (List<LocalSendService.PeerDevice>) -> Unit = {},
     val onLocalSendSendApk: (LocalSendService.PeerDevice) -> Unit = {},
     val onLocalSendSendText: (LocalSendService.PeerDevice, String) -> Unit = { _, _ -> },
     val getLocalSendDevices: () -> List<LocalSendService.PeerDevice> = { emptyList() },
@@ -542,6 +542,24 @@ class DevicesScreen(
             ))
             val actionRow = UiFlowLayout(activity, d(Dimen.sm), d(Dimen.xs))
             actionRow.addView(UiKit.tonalButton(activity, theme, "Scan") { cb.onLocalSendScan() })
+            if (peers.size > 1) {
+                actionRow.addView(UiKit.tonalButton(activity, theme, "Multiple devices…") {
+                    val chosen = BooleanArray(peers.size)
+                    val labels = peers.map { it.alias + " · " + it.ip + " · " + it.protocol.uppercase() }.toTypedArray()
+                    fun selection() = peers.filterIndexed { index, _ -> chosen[index] }
+                    UiDraw.themedAlertBuilder(activity, theme)
+                        .setTitle("Choose recipients")
+                        .setMultiChoiceItems(labels, chosen) { _, index, checked -> chosen[index] = checked }
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Files") { _, _ ->
+                            selection().takeIf { it.isNotEmpty() }?.let { cb.onLocalSendSendFiles(it) }
+                        }
+                        .setNeutralButton("Note or link") { _, _ ->
+                            selection().takeIf { it.isNotEmpty() }?.let { showLocalSendNoteDialog(theme, it) }
+                        }
+                        .show()
+                })
+            }
             actionRow.addView(UiKit.secondaryButton(activity, theme, "Web drop (no app)") { cb.onOpenWebDrop() })
             addView(actionRow, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
@@ -567,15 +585,15 @@ class DevicesScreen(
                         setTextColor(theme.onSurface)
                     })
                     card.addView(TextView(activity).apply {
-                        text = "${dev.model} · ${dev.ip}:${dev.port}"
+                        text = "${dev.model} · ${dev.ip}:${dev.port} · ${dev.protocol.uppercase()}"
                         role(Type.MonoSm)
                         setTextColor(theme.onSurfaceVariant)
                         setPadding(0, d(Dimen.xs), 0, d(Dimen.xs))
                     })
                     val btns = UiFlowLayout(activity, d(Dimen.sm), d(Dimen.xs))
-                    btns.addView(UiKit.compactChip(activity, theme, "Send files…") { cb.onLocalSendSendFiles(dev) })
+                    btns.addView(UiKit.compactChip(activity, theme, "Send files…") { cb.onLocalSendSendFiles(listOf(dev)) })
                     btns.addView(UiKit.compactChip(activity, theme, "Send APK…") { cb.onLocalSendSendApk(dev) })
-                    btns.addView(UiKit.compactChip(activity, theme, "Send note…") { showLocalSendNoteDialog(theme, dev) })
+                    btns.addView(UiKit.compactChip(activity, theme, "Send note or link…") { showLocalSendNoteDialog(theme, listOf(dev)) })
                     btns.addView(UiKit.compactChip(activity, theme, if (fav) "Unstar" else "Star") {
                         LocalSendPrefs.toggleFavorite(activity, dev.fingerprint)
                         cb.requestReRender()
@@ -612,7 +630,7 @@ class DevicesScreen(
         ).apply { bottomMargin = d(Dimen.md) })
     }
 
-    private fun showLocalSendNoteDialog(theme: ColorScheme, dev: LocalSendService.PeerDevice) {
+    private fun showLocalSendNoteDialog(theme: ColorScheme, targets: List<LocalSendService.PeerDevice>) {
         val d = { v: Int -> UiDraw.dp(activity, v) }
         var text = ""
         val input = UiKit.inputField(activity, theme, "Text message or link…", "") { text = it }
@@ -622,12 +640,12 @@ class DevicesScreen(
             addView(input)
         }
         UiDraw.themedAlertBuilder(activity, theme)
-            .setTitle("Send note to ${dev.alias}")
+            .setTitle("Send to " + targets.joinToString { it.alias })
             .setView(box)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Send") { _, _ ->
                 val clean = text.trim()
-                if (clean.isNotEmpty()) cb.onLocalSendSendText(dev, clean)
+                if (clean.isNotEmpty()) targets.forEach { cb.onLocalSendSendText(it, clean) }
             }
             .show()
     }

@@ -10,6 +10,7 @@ from pathlib import Path
 
 REPO = "AshishBytes/MeldHop"
 ANDROID = "apps/android/app/build.gradle"
+WEB = "site/web.html"
 NUMBER = r"(?:0|[1-9][0-9]*)"
 BASE = rf"({NUMBER})\.({NUMBER})\.({NUMBER})"
 TAG = re.compile(rf"v{BASE}(?:-(alpha|beta|rc)\.({NUMBER})|-nightly\.([0-9]{{8}}))?")
@@ -98,6 +99,8 @@ def source(root, tag):
     packages = {p["name"]: p["version"] for p in tomllib.loads(read("Cargo.lock"))["package"]
                 if "source" not in p and p["name"].startswith("meldhop")}
     require(len(packages) >= 5 and set(packages.values()) == {value}, "Stale workspace lockfile")
+    require(one(r'^<meta name="meldhop-version" content="([^"]+)">$',
+                read(WEB), "web version") == value, "Web version mismatch")
     gradle = read(ANDROID)
     require(one(r"""^\s*versionName\s+['"]([^'"]+)['"]\s*$""", gradle, "versionName") == value,
             "Android versionName mismatch")

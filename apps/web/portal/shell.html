@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'">
+<title>MeldHop · {{title}}</title>
+<style>
+:root{color-scheme:light dark;--bg:#f6f4f8;--ink:#191b23;--muted:#434655;--paper:#f3f3fe;--soft:#e7e7f3;--line:#d8dbe9;--accent:#2563eb;--tint:#ccd9f2}
+@media(prefers-color-scheme:dark){:root{--bg:#0c0a0e;--paper:#191a20;--soft:#2b2c32;--ink:#f4f4f7;--muted:#bab9c6;--line:#40414b;--accent:#2563eb;--tint:#233967}}
+*{box-sizing:border-box}body{margin:auto;padding:clamp(16px,5vw,52px) 16px;max-width:660px;color:var(--ink);background:radial-gradient(ellipse at 34% 45%,var(--tint),transparent 84%),var(--bg);min-height:100vh;font:15px/1.45 system-ui,sans-serif}
+header,footer,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{margin:0 4px 20px;font-weight:700;font-size:20px}
+header span{margin-left:auto;font:500 14px system-ui}main{background:var(--paper);padding:clamp(18px,4vw,34px);border:1px solid var(--line);border-radius:16px}
+h1,h2{letter-spacing:-.03em;font-size:24px;line-height:1.2;margin:0 0 16px}h2{font-size:18px}
+footer,p,.sub{color:var(--muted);font-size:14px;overflow-wrap:anywhere}footer{margin:16px 6px}
+.file,.drop{background:var(--soft);padding:14px;border-radius:14px;margin-bottom:12px;overflow-wrap:anywhere}
+.drop{border:1px dashed var(--line);display:flex;gap:14px;align-items:center;cursor:pointer;min-height:100px}
+.drop.over,.drop:focus-within,:focus-visible{outline:3px solid #5884ff;outline-offset:3px}
+.section{margin-top:24px;border-top:1px solid var(--line);padding-top:20px}
+a{color:inherit}button,.btn,.btn-sm{border:0;border-radius:40px;display:inline-flex;align-items:center;justify-content:center;background:var(--accent);color:white;min-height:48px;padding:10px 18px;text-decoration:none;font:600 15px system-ui;cursor:pointer}
+button:disabled{opacity:.6;cursor:wait}.btn-sm{font-size:14px;padding:8px 14px}.btn-alt{background:var(--soft);color:var(--ink)}
+input,textarea{width:100%;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--paper);color:inherit;font:inherit;margin:8px 0 12px}
+textarea{resize:vertical}progress{width:100%;accent-color:var(--accent)}[hidden]{display:none!important}
+.host-text{white-space:pre-wrap;user-select:all}.err{color:#df5454}
+</style></head><body>
+<header><svg aria-hidden="true" width="32" height="32" viewBox="0 0 32 32" fill="none"><rect width="32" height="32" rx="9" fill="#2563eb"/><path d="M16 18 24 10v12" stroke="#93c5fd" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M8 22V10l8 8" stroke="white" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/></svg>MeldHop<span>Local share · {{version}}</span></header>
+<main>{{body}}</main>
+<footer>Direct over local Wi-Fi · Unencrypted HTTP. Use only on a network you trust.</footer>
+<script>
+for(const note of document.querySelectorAll('.host-text')){
+  const value=note.textContent.trim();
+  try {
+    const url=new URL(value);
+    if(['https:','http:'].includes(url.protocol)&&!url.username&&!url.password&&!/\s/.test(value)){
+      const link=document.createElement('a');
+      link.textContent=value;link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';
+      note.replaceChildren(link);
+    }
+  }catch{}
+  const copy=document.createElement('button');
+  copy.textContent='Copy text';copy.className='btn-alt';
+  copy.onclick=async()=>{
+    try{await navigator.clipboard.writeText(value);copy.textContent='Copied'}
+    catch{
+      const range=document.createRange();range.selectNodeContents(note);
+      const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);
+      copy.textContent=document.execCommand('copy')?'Copied':'Select Copy on your device';
+    }
+  };
+  note.after(copy);
+}
+</script>
+</body></html>

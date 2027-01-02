@@ -144,33 +144,26 @@ impl MeldHopApp {
                                 self.maybe_fetch_phone_roots(ctx);
                             }
                         }
-                        if let Some(session) = &self.active_lan_share {
-                            let snap = session.snapshot();
-                            if snap.active {
-                                let pending = snap
-                                    .requests
-                                    .iter()
-                                    .filter(|r| {
-                                        r.decision == crate::lan_share::RequestDecision::Pending
-                                    })
-                                    .count();
-                                let lbl = if pending > 0 {
-                                    format!("Wi-Fi link ({pending} pending)")
-                                } else {
-                                    "Wi-Fi link active".to_string()
-                                };
-                                if components::soft_button(ui, &p, true, &lbl).clicked() {
-                                    self.lan_share_modal_open = true;
-                                }
-                            }
-                        }
-                        if components::secondary_button(ui, &p, "Web drop (no app)").clicked() {
-                            self.open_web_drop_portal();
-                        }
-                        if components::secondary_button(ui, &p, "Share Wi-Fi link…").clicked()
-                            && let Some(files) = rfd::FileDialog::new().pick_files()
+                        let active = self
+                            .active_lan_share
+                            .as_ref()
+                            .is_some_and(|session| session.snapshot().active);
+                        if components::secondary_button(
+                            ui,
+                            &p,
+                            if active {
+                                "Manage Wi-Fi link"
+                            } else {
+                                "Web drop (no app)"
+                            },
+                        )
+                        .clicked()
                         {
-                            self.open_lan_share_files(files);
+                            if active {
+                                self.lan_share_modal_open = true;
+                            } else {
+                                self.open_web_drop_portal();
+                            }
                         }
                     });
                 });
@@ -1793,8 +1786,16 @@ impl MeldHopApp {
                                             }
                                             ui.close();
                                         }
-                                        if !is_dir && ui.button("Share Wi-Fi link…").clicked() {
-                                            self.open_lan_share_picker(path.clone());
+                                        if ui.button("Share Wi-Fi link…").clicked() {
+                                            if is_dir {
+                                                self.open_web_drop_portal();
+                                                if let Some(draft) = &mut self.lan_share_draft {
+                                                    draft.folder = Some(path.clone());
+                                                    draft.allow_upload = false;
+                                                }
+                                            } else {
+                                                self.open_lan_share_picker(path.clone());
+                                            }
                                             ui.close();
                                         }
                                         if !is_dir

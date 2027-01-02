@@ -8,6 +8,14 @@ use crate::localsend_prefs::{QuickSaveMode, SendMode};
 
 impl MeldHopApp {
     pub(super) fn ensure_localsend(&mut self, ctx: &egui::Context) {
+        // Wait for both sockets to be released without blocking the UI on a restart.
+        if let Some(stop) = &self.stopping_localsend {
+            if !stop.is_closed() {
+                ctx.request_repaint_after(Duration::from_millis(20));
+                return;
+            }
+            self.stopping_localsend = None;
+        }
         if self.localsend_svc.is_none() && self.localsend_prefs.discovery_enabled {
             let svc = crate::localsend::LocalSendService::start(
                 &self.runtime,
@@ -24,8 +32,11 @@ impl MeldHopApp {
     }
 
     pub(super) fn restart_localsend(&mut self, ctx: &egui::Context) {
+        self.ls_outbound_pin = None;
         if let Some(svc) = self.localsend_svc.take() {
-            svc.stop();
+            self.stopping_localsend = Some(svc.stop());
+            self.localsend_http_ok = false;
+            self.localsend_mcast_ok = false;
         }
         self.nearby_devices.clear();
         self.selected_nearby_fps.clear();
@@ -47,6 +58,9 @@ impl MeldHopApp {
     }
 
     pub(super) fn poll_localsend_events(&mut self, ctx: &egui::Context) {
+        if self.stopping_localsend.is_some() {
+            self.ensure_localsend(ctx);
+        }
         let mut inbox_dirty = false;
         while let Ok(ev) = self.localsend_rx.try_recv() {
             match ev {
@@ -196,9 +210,9 @@ impl MeldHopApp {
                             self.localsend_prefs.alias,
                             self.localsend_prefs.port,
                             if self.localsend_http_ok && self.localsend_mcast_ok {
-                                "HTTP + multicast ready"
+                                if self.localsend_prefs.receive_https { "HTTPS + multicast ready" } else { "HTTP + multicast ready" }
                             } else if self.localsend_http_ok {
-                                "HTTP ready (multicast unavailable)"
+                                if self.localsend_prefs.receive_https { "HTTPS ready (multicast unavailable)" } else { "HTTP ready (multicast unavailable)" }
                             } else {
                                 "Paused or port busy"
                             }
@@ -232,10 +246,9 @@ impl MeldHopApp {
                     if components::filter_pill(ui, &p, self.localsend_prefs.send_mode == mode, mode.label())
                         .clicked()
                     {
+                        self.ls_outbound_pin = None;
                         self.localsend_prefs.send_mode = mode;
-                        if mode != SendMode::Multiple {
-                            self.selected_nearby_fps.clear();
-                        }
+                        self.selected_nearby_fps.clear();
                         self.save_localsend_prefs();
                     }
                 }
@@ -251,7 +264,18 @@ impl MeldHopApp {
                 ui.add_space(XS);
             }
 
-            if self.nearby_devices.is_empty() {
+            let via_link = self.localsend_prefs.send_mode == SendMode::ViaLink;
+            if via_link {
+                ui.label("Share files, a message or a link in a browser on the same Wi-Fi.");
+                if components::secondary_button(ui, &p, "Choose files to share…").clicked()
+                    && let Some(files) = rfd::FileDialog::new().pick_files()
+                {
+                    self.open_lan_share_files(files);
+                    if let Some(draft) = &mut self.lan_share_draft {
+                        draft.host_note.clone_from(&self.ls_text_draft);
+                    }
+                }
+            } else if self.nearby_devices.is_empty() {
                 ui.label(
                     RichText::new(
                         "No LocalSend devices found yet. Open LocalSend on another device on the same Wi-Fi and press Scan, or click Web drop (no app).",
@@ -268,6 +292,10 @@ impl MeldHopApp {
                     components::elevated_card(&p).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal_wrapped(|ui| {
+                            if !multi && ui.radio(is_sel, "Recipient").clicked() {
+                                self.selected_nearby_fps.clear();
+                                self.selected_nearby_fps.insert(dev.fingerprint.clone());
+                            }
                             if multi {
                                 let mut checked = is_sel;
                                 if ui.checkbox(&mut checked, "").changed() {
@@ -294,7 +322,7 @@ impl MeldHopApp {
                                     .unwrap_or_else(|| format!(":{}", dev.port));
                                 let model = dev.device_model.as_deref().unwrap_or("LocalSend");
                                 ui.label(
-                                    RichText::new(format!("{model} · {ip_txt} · v{}", dev.version))
+                                    RichText::new(format!("{model} · {ip_txt} · {}", dev.protocol.to_uppercase()))
                                         .role(Type::BodySm)
                                         .color(p.on_surface_variant),
                                 );
@@ -309,6 +337,7 @@ impl MeldHopApp {
                                         vec![dev.clone()],
                                         files,
                                         None,
+                                        self.ls_outbound_pin.take(),
                                     );
                                 }
                                 if components::secondary_button(
@@ -322,6 +351,17 @@ impl MeldHopApp {
                                     self.save_localsend_prefs();
                                 }
                             });
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            if self.ls_outbound_pin.as_ref().is_some_and(|(fp,_)| fp == &dev.fingerprint) {
+                                if let Some((_, pin)) = &mut self.ls_outbound_pin {
+                                    ui.add(egui::TextEdit::singleline(pin).hint_text("Recipient PIN").password(true).char_limit(32).desired_width(140.));
+                                }
+                                if ui.button("Clear PIN").clicked() { self.ls_outbound_pin = None; }
+                            } else if ui.link("Enter recipient PIN").clicked() {
+                                self.ls_outbound_pin = Some((dev.fingerprint.clone(),String::new()));
+                            }
+                            if dev.protocol == "http" { ui.weak("Unencrypted · trusted Wi-Fi only"); }
                         });
                     });
                     ui.add_space(XS);
@@ -345,46 +385,35 @@ impl MeldHopApp {
                             && let Some(files) = rfd::FileDialog::new().pick_files()
                             && let Some(svc) = &self.localsend_svc
                         {
-                            svc.send_files_to_targets(&self.runtime, targets, files, None);
+                            svc.send_files_to_targets(&self.runtime, targets, files, None,self.ls_outbound_pin.take());
                         }
                     });
                 }
             }
 
-            // Quick text/link sender to selected or discovered devices (or Via Link).
-            if !self.nearby_devices.is_empty() || self.localsend_prefs.send_mode == SendMode::ViaLink
-            {
+            // Never send a private draft to whichever device happened to answer first.
+            if via_link || !self.nearby_devices.is_empty() {
                 ui.add_space(SM);
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.ls_text_draft)
-                            .hint_text("Send text note to nearby LocalSend device…")
-                            .desired_width((ui.available_width() - 104.).max(140.)),
-                    );
-                    let can_send = !self.ls_text_draft.trim().is_empty()
-                        && (self.localsend_prefs.send_mode == SendMode::ViaLink
-                            || !self.nearby_devices.is_empty());
-                    if components::soft_button(ui, &p, can_send, "Send note").clicked() {
-                        if self.localsend_prefs.send_mode == SendMode::ViaLink {
-                            self.open_web_drop_portal();
-                        } else if let Some(svc) = &self.localsend_svc {
-                            let targets: Vec<_> = if self.localsend_prefs.send_mode
-                                == SendMode::Multiple
-                                && !self.selected_nearby_fps.is_empty()
-                            {
-                                self.nearby_devices
-                                    .iter()
-                                    .filter(|d| self.selected_nearby_fps.contains(&d.fingerprint))
-                                    .cloned()
-                                    .collect()
-                            } else {
-                                self.nearby_devices.iter().take(1).cloned().collect()
-                            };
-                            let note = std::mem::take(&mut self.ls_text_draft);
-                            svc.send_files_to_targets(&self.runtime, targets, Vec::new(), Some(note));
+                let targets: Vec<_> = self.nearby_devices.iter()
+                    .filter(|dev| self.selected_nearby_fps.contains(&dev.fingerprint))
+                    .cloned().collect();
+                ui.add(egui::TextEdit::singleline(&mut self.ls_text_draft)
+                    .hint_text("Message or link").char_limit(3000).desired_width(f32::INFINITY));
+                let label = if via_link { "Create Wi-Fi link".to_owned() }
+                    else if targets.is_empty() { "Choose a recipient above".to_owned() }
+                    else if targets.len() == 1 { format!("Send to {}", targets[0].alias) }
+                    else { format!("Send to {} devices", targets.len()) };
+                let enabled = !self.ls_text_draft.trim().is_empty() && (via_link || !targets.is_empty());
+                if components::soft_button(ui, &p, enabled, &label).clicked() {
+                    if via_link {
+                        self.open_web_drop_portal();
+                        if let Some(draft) = &mut self.lan_share_draft {
+                            draft.host_note.clone_from(&self.ls_text_draft);
                         }
+                    } else if let Some(svc) = &self.localsend_svc {
+                        svc.send_files_to_targets(&self.runtime, targets, Vec::new(), Some(self.ls_text_draft.clone()), self.ls_outbound_pin.take());
                     }
-                });
+                }
             }
 
             // Collapsible Troubleshoot & Network Logs
@@ -453,7 +482,8 @@ impl MeldHopApp {
         ctx: &egui::Context,
     ) {
         let p = self.palette;
-        ui.label(RichText::new("Receive & LocalSend").role(Type::TitleMd));
+        let row = ui.label(RichText::new("Receive & LocalSend").role(Type::TitleMd));
+        search::mark(ui, "Receive & LocalSend", &row);
         components::surface_card(&p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             // Alias
@@ -479,7 +509,8 @@ impl MeldHopApp {
             setting_divider(ui);
 
             // Quick Save modes
-            ui.label(RichText::new("Quick Save").role(Type::TitleSm));
+            let row = ui.label(RichText::new("Quick Save").role(Type::TitleSm));
+            search::mark(ui, "Quick Save", &row);
             ui.horizontal_wrapped(|ui| {
                 for mode in QuickSaveMode::ALL {
                     if components::filter_pill(
@@ -504,7 +535,8 @@ impl MeldHopApp {
 
             // Receive PIN
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Receive PIN").role(Type::TitleSm));
+                let row = ui.label(RichText::new("Receive PIN").role(Type::TitleSm));
+                search::mark(ui, "Receive PIN", &row);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.ls_pin_draft)
                         .password(true)
@@ -531,7 +563,8 @@ impl MeldHopApp {
             let dest = self.localsend_prefs.effective_receive_dir(&self.root);
             ui.horizontal_wrapped(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Save destination").role(Type::TitleSm));
+                    let row = ui.label(RichText::new("Save destination").role(Type::TitleSm));
+                    search::mark(ui, "Save destination", &row);
                     ui.label(
                         RichText::new(dest.display().to_string())
                             .role(Type::MonoSm)
@@ -591,7 +624,7 @@ impl MeldHopApp {
                 &p,
                 &mut self.localsend_prefs.create_checksums,
                 "Create SHA-256 checksums when sending",
-                Some("Compute file digests before offering them over LocalSend HTTP."),
+                Some("Compute file digests before offering them over LocalSend."),
             ) {
                 self.save_localsend_prefs();
             }
@@ -655,6 +688,17 @@ impl MeldHopApp {
                 &mut self.localsend_prefs.discovery_enabled,
                 "Enable LocalSend v2 discovery",
                 Some("Listen on UDP/TCP port 53317 for nearby LocalSend devices."),
+            ) {
+                self.save_localsend_prefs();
+                self.restart_localsend(ctx);
+            }
+            setting_divider(ui);
+            if components::toggle_switch(
+                ui,
+                &p,
+                &mut self.localsend_prefs.receive_https,
+                "Encrypt incoming LocalSend transfers",
+                Some("Use HTTPS. Turn off only for older HTTP devices on trusted Wi-Fi. Browser links use HTTP."),
             ) {
                 self.save_localsend_prefs();
                 self.restart_localsend(ctx);
