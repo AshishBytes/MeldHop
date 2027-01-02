@@ -171,9 +171,12 @@ class DevicesScreen(
             ).apply { bottomMargin = d(Dimen.md) })
         }
 
-        container.addView(UiKit.tonalButton(activity, theme, "Remote control") { cb.onOpenRemote() },
+        container.addView(
+            if (engine.peerJson != null) UiKit.tonalButton(activity, theme, "Remote control") { cb.onOpenRemote() }
+            else UiKit.secondaryButton(activity, theme, "Remote control") { cb.onOpenRemote() },
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                .apply { bottomMargin = d(Dimen.md) })
+                .apply { bottomMargin = d(Dimen.md) }
+        )
 
         renderLocalSendCard(container, theme)
 
@@ -531,17 +534,16 @@ class DevicesScreen(
         val d = { v: Int -> UiDraw.dp(activity, v) }
         val peers = cb.getLocalSendDevices()
         val enabled = LocalSendPrefs.discoveryEnabled(activity)
-        val port = LocalSendPrefs.port(activity)
         val alias = LocalSendPrefs.alias(activity)
 
         container.addView(UiKit.surfaceCard(activity, theme) {
             addView(UiKit.sectionHeader(
                 activity, theme,
-                "Nearby LAN & LocalSend",
-                "Alias: $alias · Port $port · ${if (enabled) "Discovery on" else "Paused"}"
+                "Share with nearby devices",
+                "LocalSend or browser · ${alias}${if (enabled) "" else " · Discovery paused"}"
             ))
             val actionRow = UiFlowLayout(activity, d(Dimen.sm), d(Dimen.xs))
-            actionRow.addView(UiKit.tonalButton(activity, theme, "Scan") { cb.onLocalSendScan() })
+            actionRow.addView(UiKit.tonalButton(activity, theme, "Find nearby") { cb.onLocalSendScan() })
             if (peers.size > 1) {
                 actionRow.addView(UiKit.tonalButton(activity, theme, "Multiple devices…") {
                     val chosen = BooleanArray(peers.size)
@@ -560,14 +562,14 @@ class DevicesScreen(
                         .show()
                 })
             }
-            actionRow.addView(UiKit.secondaryButton(activity, theme, "Web drop (no app)") { cb.onOpenWebDrop() })
+            actionRow.addView(UiKit.secondaryButton(activity, theme, "Browser link (no app)") { cb.onOpenWebDrop() })
             addView(actionRow, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = d(Dimen.sm) })
 
             if (peers.isEmpty()) {
                 addView(TextView(activity).apply {
-                    text = "No LocalSend devices found yet. Open LocalSend on another device on the same Wi-Fi and tap Scan, or open Web drop (no app)."
+                    text = "Open LocalSend on another device on the same Wi-Fi and tap Find nearby, or tap Browser link (no app)."
                     role(Type.BodySm)
                     setTextColor(theme.onSurfaceVariant)
                 })

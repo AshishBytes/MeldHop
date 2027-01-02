@@ -334,7 +334,7 @@ object UiKit {
         val d = { n: Int -> UiDraw.dp(ctx, n) }
         val row = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(d(3), d(2), d(3), d(2))
+            setPadding(d(5), d(3), d(5), d(3))
             background = UiDraw.pill(ctx, theme.surfaceContainerLow, Dimen.full,
                 if (A11yState.current.highContrast) theme.outline else null)
         }
@@ -353,9 +353,9 @@ object UiKit {
                 isSelected = chosen
                 isFocusable = true
                 minimumHeight = d(targetDp())
-                setPadding(d(12), d(4), d(12), d(4))
+                setPadding(d(14), d(4), d(14), d(4))
                 if (chosen) background = android.graphics.drawable.InsetDrawable(
-                    UiDraw.pill(ctx, theme.selected, Dimen.full), 0, d(5), 0, d(5))
+                    UiDraw.pill(ctx, theme.selected, Dimen.full), d(2), d(5), d(2), d(5))
                 Motion.press(this)
                 setOnClickListener { if (!chosen) pick(i) }
             }

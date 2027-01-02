@@ -32,6 +32,9 @@ class SettingsScreen(
     }
 
     var accessibilityOpen: Boolean = false
+    private var advancedLocalSendExpanded = false
+    private var advancedLocalSendSection: LinearLayout? = null
+    private var advancedLocalSendToggle: View? = null
     private var query = ""
     private var searchField: EditText? = null
 
@@ -63,6 +66,9 @@ class SettingsScreen(
         }
         fun filter(value: String) {
             query = value
+            val searching = value.isNotBlank()
+            advancedLocalSendSection?.visibility = if (searching || advancedLocalSendExpanded) View.VISIBLE else View.GONE
+            advancedLocalSendToggle?.visibility = if (searching) View.GONE else View.VISIBLE
             var any = false
             for ((card, terms) in cards) {
                 val show = SettingsIndex.matches(terms, value)
@@ -408,12 +414,12 @@ class SettingsScreen(
                 setTextColor(theme.onSurface)
                 setPadding(0, d(Dimen.md), 0, d(Dimen.xs))
             })
-            val swatches = LinearLayout(activity)
+            val swatches = UiFlowLayout(activity, d(Dimen.xs), d(Dimen.xs))
             for (name in Accents.presets) {
                 val colors = Accents.roles(name)
                 val button = TextView(activity).apply {
                     Motion.press(this)
-                contentDescription = name
+                    contentDescription = name
                     isSelected = prefs.accent == name
                     role(Type.TitleSm)
                     text = if (isSelected) "✓" else ""
@@ -426,17 +432,15 @@ class SettingsScreen(
                     isFocusable = true
                     setOnClickListener { onThemeSelected(prefs.copy(accent = name)) }
                 }
-                swatches.addView(button, LinearLayout.LayoutParams(d(Dimen.target), d(Dimen.target)))
+                swatches.addView(button, ViewGroup.LayoutParams(d(Dimen.target), d(Dimen.target)))
             }
             swatches.addView(UiKit.filterPill(activity, theme, "Custom", prefs.accent.startsWith("#")) {
                 val initial = prefs.accent.takeIf { it.startsWith("#") }.orEmpty()
                 edit(theme, "Hex color · adjusted for contrast", initial) { prefs.copy(accent = Accents.custom(it)) }
             })
-            addView(HorizontalScrollView(activity).apply {
-                isHorizontalScrollBarEnabled = false
-                addView(swatches)
-                if (prefs.accent.startsWith("#")) post { fullScroll(android.view.View.FOCUS_RIGHT) }
-            })
+            addView(swatches, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
             addView(UiKit.secondaryButton(activity, theme, "Saved themes") {
                 savedThemes(theme, prefs)
             }.apply {
@@ -512,13 +516,15 @@ class SettingsScreen(
                     }.onFailure {
                         android.widget.Toast.makeText(activity, "No browser available", android.widget.Toast.LENGTH_SHORT).show()
                     }
-                })
+                }, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = d(Dimen.sm) })
                 if (updater.isDebugBuild) {
                     addView(TextView(activity).apply {
                         text = "Debug build installed: release APKs use the production key and require uninstalling this debug build first."
                         role(Type.BodySm)
                         setTextColor(theme.error)
-                        setPadding(0, 0, 0, d(Dimen.sm))
+                        setPadding(0, d(Dimen.xs), 0, d(Dimen.sm))
                     })
                 }
                 when (val s = updater.state) {
@@ -535,7 +541,7 @@ class SettingsScreen(
                             text = "You are up to date (v${updater.currentVersionName})."
                             role(Type.BodyMd)
                             setTextColor(theme.onSurface)
-                            setPadding(0, 0, 0, d(Dimen.sm))
+                            setPadding(0, d(Dimen.xs), 0, d(Dimen.sm))
                         })
                         addView(UiKit.secondaryButton(activity, theme, "Check again") {
                             updater.checkForUpdates()
@@ -702,17 +708,17 @@ class SettingsScreen(
         container.addView(UiKit.surfaceCard(activity, theme) {
             addView(UiKit.sectionHeader(
                 activity, theme,
-                "Receive & LocalSend",
-                "LocalSend v2 LAN discovery, Quick Save, Gallery saving & two-way browser drop."
+                "Nearby & LocalSend",
+                "Safe defaults for browser links and nearby LocalSend sharing."
             ))
 
             var aliasDraft = LocalSendPrefs.alias(activity)
-            val aliasInput = UiKit.inputField(activity, theme, "Device alias", aliasDraft) { aliasDraft = it }
+            val aliasInput = UiKit.inputField(activity, theme, "Device name", aliasDraft) { aliasDraft = it }
             addView(aliasInput, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = d(Dimen.xs) })
             val aliasBtns = UiFlowLayout(activity, d(Dimen.sm), d(Dimen.xs))
-            aliasBtns.addView(UiKit.compactChip(activity, theme, "Save alias") {
+            aliasBtns.addView(UiKit.compactChip(activity, theme, "Save name") {
                 LocalSendPrefs.setAlias(activity, aliasDraft)
                 onLocalSendChanged()
             })
@@ -726,9 +732,54 @@ class SettingsScreen(
             })
             addView(aliasBtns, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = d(Dimen.md) })
+            ).apply { bottomMargin = d(Dimen.sm) })
 
-            addView(TextView(activity).apply {
+            addView(UiKit.switchRow(
+                activity, theme,
+                "Allow browser uploads & messages",
+                "Let devices without an app send files and notes through Wi-Fi links.",
+                LocalSendPrefs.webAllowUpload(activity)
+            ) {
+                LocalSendPrefs.setWebAllowUpload(activity, it)
+                onLocalSendChanged()
+            })
+            addView(UiKit.switchRow(
+                activity, theme,
+                "Encrypt incoming LocalSend transfers",
+                "Use HTTPS. Turn off only for older HTTP devices on trusted Wi-Fi.",
+                LocalSendPrefs.receiveHttps(activity)
+            ) {
+                LocalSendPrefs.setReceiveHttps(activity, it)
+                onLocalSendChanged()
+            })
+
+            val advBox = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = if (advancedLocalSendExpanded || query.isNotBlank()) View.VISIBLE else View.GONE
+                setPadding(0, d(Dimen.sm), 0, 0)
+            }
+            lateinit var toggleBtn: android.widget.Button
+            toggleBtn = UiKit.secondaryButton(
+                activity, theme,
+                if (advancedLocalSendExpanded) "Hide more options" else "More options (PIN, Quick Save, Gallery, port)"
+            ) {
+                advancedLocalSendExpanded = !advancedLocalSendExpanded
+                advBox.visibility = if (advancedLocalSendExpanded) View.VISIBLE else View.GONE
+                toggleBtn.text = if (advancedLocalSendExpanded) {
+                    "Hide more options"
+                } else {
+                    "More options (PIN, Quick Save, Gallery, port)"
+                }
+            }.apply {
+                visibility = if (query.isNotBlank()) View.GONE else View.VISIBLE
+            }
+            advancedLocalSendToggle = toggleBtn
+            advancedLocalSendSection = advBox
+            addView(toggleBtn, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = d(Dimen.xs) })
+
+            advBox.addView(TextView(activity).apply {
                 text = "Quick Save"
                 role(Type.LabelLg)
                 setTextColor(theme.onSurface)
@@ -744,7 +795,7 @@ class SettingsScreen(
                     LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { marginEnd = d(Dimen.sm) })
             }
-            addView(HorizontalScrollView(activity).apply {
+            advBox.addView(HorizontalScrollView(activity).apply {
                 isHorizontalScrollBarEnabled = false
                 addView(qsRow)
             }, LinearLayout.LayoutParams(
@@ -755,7 +806,7 @@ class SettingsScreen(
             val pinInput = UiKit.inputField(activity, theme, "Receive PIN (optional)", pinDraft) { pinDraft = it }.apply {
                 inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
             }
-            addView(pinInput, LinearLayout.LayoutParams(
+            advBox.addView(pinInput, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = d(Dimen.xs) })
             val pinBtns = UiFlowLayout(activity, d(Dimen.sm), d(Dimen.xs))
@@ -769,11 +820,11 @@ class SettingsScreen(
                     onLocalSendChanged()
                 })
             }
-            addView(pinBtns, LinearLayout.LayoutParams(
+            advBox.addView(pinBtns, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = d(Dimen.sm) })
 
-            addView(UiKit.switchRow(
+            advBox.addView(UiKit.switchRow(
                 activity, theme,
                 "Save images & videos to Gallery",
                 "Uses Pictures/MeldHop and Movies/MeldHop on Android 10+.",
@@ -782,7 +833,7 @@ class SettingsScreen(
                 LocalSendPrefs.setSaveToGallery(activity, it)
                 onLocalSendChanged()
             })
-            addView(UiKit.switchRow(
+            advBox.addView(UiKit.switchRow(
                 activity, theme,
                 "Auto-finish received transfers",
                 "Dismiss prompts once files finish saving.",
@@ -791,7 +842,7 @@ class SettingsScreen(
                 LocalSendPrefs.setAutoFinish(activity, it)
                 onLocalSendChanged()
             })
-            addView(UiKit.switchRow(
+            advBox.addView(UiKit.switchRow(
                 activity, theme,
                 "Save LAN & Web drops to history",
                 "Record received LocalSend files and Web notes in Workspace.",
@@ -800,16 +851,7 @@ class SettingsScreen(
                 LocalSendPrefs.setSaveToHistory(activity, it)
                 onLocalSendChanged()
             })
-            addView(UiKit.switchRow(
-                activity, theme,
-                "Allow browser uploads & messages",
-                "Let devices without an app send files and notes through Wi-Fi links.",
-                LocalSendPrefs.webAllowUpload(activity)
-            ) {
-                LocalSendPrefs.setWebAllowUpload(activity, it)
-                onLocalSendChanged()
-            })
-            addView(UiKit.switchRow(
+            advBox.addView(UiKit.switchRow(
                 activity, theme,
                 "Web share auto-accept",
                 "Default Wi-Fi links to Allow everyone instead of Ask me first.",
@@ -818,7 +860,7 @@ class SettingsScreen(
                 LocalSendPrefs.setWebAutoAccept(activity, it)
                 onLocalSendChanged()
             })
-            addView(UiKit.switchRow(
+            advBox.addView(UiKit.switchRow(
                 activity, theme,
                 "Enable LocalSend v2 discovery",
                 "Listen on UDP/TCP port ${LocalSendPrefs.port(activity)} for nearby LocalSend devices.",
@@ -827,27 +869,19 @@ class SettingsScreen(
                 LocalSendPrefs.setDiscoveryEnabled(activity, it)
                 onLocalSendChanged()
             })
-            addView(UiKit.switchRow(
-                activity, theme,
-                "Encrypt incoming LocalSend transfers",
-                "Use HTTPS. Turn off only for older HTTP devices on trusted Wi-Fi. Browser links use HTTP.",
-                LocalSendPrefs.receiveHttps(activity)
-            ) {
-                LocalSendPrefs.setReceiveHttps(activity, it)
-                onLocalSendChanged()
-            })
 
             var portDraft = LocalSendPrefs.port(activity).toString()
             val portInput = UiKit.inputField(activity, theme, "Port (default 53317)", portDraft) { portDraft = it }.apply {
                 inputType = android.text.InputType.TYPE_CLASS_NUMBER
             }
-            addView(portInput, LinearLayout.LayoutParams(
+            advBox.addView(portInput, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = d(Dimen.xs); bottomMargin = d(Dimen.xs) })
-            addView(UiKit.tonalButton(activity, theme, "Apply port & restart discovery") {
+            advBox.addView(UiKit.tonalButton(activity, theme, "Apply port & restart discovery") {
                 portDraft.trim().toIntOrNull()?.let { LocalSendPrefs.setPort(activity, it) }
                 onLocalSendChanged()
             })
+            addView(advBox)
         }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = d(Dimen.md) })

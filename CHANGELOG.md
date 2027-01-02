@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2027-01-02
+
+Fixes incoming LocalSend HTTPS on Android 12+ and simplifies first-time Android flows with clearer defaults and collapsible advanced options.
+
+### Fixed
+- **Android LocalSend HTTPS handshake (`KeyStoreException: Incompatible digest`):** Added `KeyProperties.DIGEST_NONE` to the LocalSend EC key spec and rotated the Keystore alias (`meldhop.localsend.tls.v2`), removing the old key so upgraded devices recover automatically. Logged request/handshake errors in the LocalSend troubleshoot log instead of silently dropping connections.
+- **Browser link network picker:** Ranked hotspot, Wi-Fi, and USB-tethering interfaces ahead of carrier mobile data (`rmnet*`, `ccmni*`, `pdp*`, `tun*`), updated the `Network:` header live when switching interfaces, and matched dialog button/control tints to the MeldHop theme.
+- **Android layout polish:** Wrapped Accent swatches so `Custom` no longer clips to `Cus` on `1080×2400 @ 450 dpi`, included `displayCutout()` in window insets for landscape mode, added spacing above `Settings → Updates` status text, and padded the `Files` segmented tabs.
+
+### Changed
+- **Simpler Android UX for everyday users:** Used plain, task-focused labels on unpaired `Workspace`, `Files`, and `Devices` screens (`Pair Windows PC`, `Browser link (no app)`, `Send files`, `Find nearby`), collapsed extra `Share via browser link` and `Nearby & LocalSend` controls behind `More options` (automatically expanded when searching Settings or when only cellular data is active), and clarified that browser-link uploads appear in `Workspace` and `Downloads/MeldHop`.
+
+### Known Issues
+- Windows installers and executables remain unsigned; verify `SHA256SUMS.txt` and GitHub build provenance attestations before running.
+- Android Core releases omit contacts, call logs, notification listener, and DND integration; build the `full` flavor from source if you need those features.
+
 ## [0.5.0] - 2027-01-02
 
 No-install MeldHop Web sharing, Windows PC Web drop with read-only folders and media remote, LocalSend v2 HTTPS/PIN/multi-recipient support, mobile layout refresh, rewritten README, and coordinated cross-platform update checks.
@@ -197,6 +213,7 @@ Customize your workspace on Windows and Android, with fixes for folder access, r
 
 ## Version History
 
+- **0.5.1** (2027-01-02): Android LocalSend HTTPS `DIGEST_NONE` fix, Wi-Fi link interface ranking & theming, accent/inset layout fixes, and simpler progressive-disclosure Android UX
 - **0.5.0** (2027-01-02): MeldHop Web no-install workspace, PC Web drop (folder browse, tab sync, media remote), LocalSend v2 HTTPS/PIN/multi-recipient/reverse-downloads, Android phone layout refresh, comparison README, and synchronized updates
 - **0.4.0** (2027-01-02): LocalSend v2 discovery and transfer engine, two-way Wi-Fi Web drop portal, Android APK sharing, Easy Access/Accessibility hub, Option E workspace, and Files explorer redesign
 - **0.3.2** (2026-12-30): Android `core`/`full` flavors for cleaner sideloading, data-integrity and JNI/desktop fixes, `rustls`/`tokio` updates, CodeQL, and OSS polish

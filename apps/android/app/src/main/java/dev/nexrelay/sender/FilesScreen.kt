@@ -102,14 +102,14 @@ class FilesScreen(
         container.addView(UiKit.surfaceCard(activity, theme) {
             addView(UiKit.sectionHeader(
                 activity, theme,
-                "Share via Wi-Fi link",
-                "Two-way LocalSend-style browser portal for any device on the same Wi-Fi — no app required."
+                "Share via browser link",
+                "No app needed on the other device. Works on the same Wi-Fi or hotspot."
             ))
             val row = UiFlowLayout(activity, d(Dimen.sm), d(Dimen.xs))
-            row.addView(UiKit.primaryButton(activity, theme, "Pick files") {
+            row.addView(UiKit.primaryButton(activity, theme, "Send files") {
                 cb.onPickLanShareFiles()
             })
-            row.addView(UiKit.tonalButton(activity, theme, "Web drop (no app)") {
+            row.addView(UiKit.tonalButton(activity, theme, "Message or link") {
                 cb.onOpenWebDrop()
             })
             row.addView(UiKit.secondaryButton(activity, theme, "Share APK") {
@@ -129,7 +129,7 @@ class FilesScreen(
 
         container.addView(UiKit.sectionHeader(
             activity, theme, "Shared folders",
-            "Grant your paired PC access only to selected folders. Revoke anytime."
+            "Optional — only needed if your paired PC should browse a phone folder."
         ))
         container.addView(UiKit.surfaceCard(activity, theme) {
             addView(UiKit.tonalButton(activity, theme, "Grant folder access") {
@@ -213,7 +213,7 @@ class FilesScreen(
         if (receivedFiles.isEmpty()) {
             container.addView(UiKit.surfaceCard(activity, theme) {
                 addView(TextView(activity).apply {
-                    text = "No received files stored on this phone yet."
+                    text = "No paired transfers yet. Files received from browser links appear in Workspace and Downloads/MeldHop."
                     role(Type.BodyMd)
                     setTextColor(theme.onSurfaceVariant)
                 })

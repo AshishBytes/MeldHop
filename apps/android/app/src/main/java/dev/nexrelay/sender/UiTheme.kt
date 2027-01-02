@@ -443,6 +443,13 @@ object UiDraw {
         return AlertDialog.Builder(activity, resId)
     }
 
+    fun styleDialog(dialog: AlertDialog, theme: ColorScheme) {
+        dialog.window?.setBackgroundDrawable(card(dialog.context, theme.surfaceContainerLow, theme.outlineVariant, Dimen.card))
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(theme.primary)
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(theme.onSurfaceVariant)
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setTextColor(theme.primary)
+    }
+
     fun applySystemBars(activity: Activity, theme: ColorScheme) {
         @Suppress("DEPRECATION")
         activity.window.statusBarColor = theme.surface
