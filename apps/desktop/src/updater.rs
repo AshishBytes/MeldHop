@@ -111,12 +111,39 @@ unsafe extern "system" {
     fn WinHttpCloseHandle(h_internet: Hinternet) -> Bool;
 }
 
+pub(crate) fn format_winhttp_error(code: u32) -> String {
+    match code {
+        12002 => "Request timed out. Check your internet connection and try again. (WinHTTP 12002)".into(),
+        12007 => "Could not resolve server address. Check your internet connection or DNS. (WinHTTP 12007)".into(),
+        12017 => "Request was canceled. (WinHTTP 12017)".into(),
+        12029 => "Could not connect to server. Check your internet connection, firewall, or proxy. (WinHTTP 12029)".into(),
+        12030 => "Connection to server was terminated unexpectedly. (WinHTTP 12030)".into(),
+        12044 => "Client authentication certificate is required. (WinHTTP 12044)".into(),
+        12045 => "Server certificate authority is invalid or untrusted. (WinHTTP 12045)".into(),
+        12152 => "Server returned an invalid or unrecognized response. (WinHTTP 12152)".into(),
+        12157 => "Secure TLS connection failed. (WinHTTP 12157)".into(),
+        12175 => "A TLS/security error occurred. (WinHTTP 12175)".into(),
+        12178 => "Proxy auto-discovery service failed. Check Windows proxy settings. (WinHTTP 12178)".into(),
+        12180 => "Proxy auto-configuration URL was not found. Check Windows proxy settings. (WinHTTP 12180)".into(),
+        12000..=12199 => format!("WinHTTP error {code}"),
+        _ => std::io::Error::from_raw_os_error(code as i32).to_string(),
+    }
+}
+
+pub(crate) fn last_winhttp_error() -> String {
+    let err = std::io::Error::last_os_error();
+    match err.raw_os_error().and_then(|c| u32::try_from(c).ok()) {
+        Some(code) => format_winhttp_error(code),
+        None => err.to_string(),
+    }
+}
+
 struct WinHttpHandle(Hinternet);
 
 impl WinHttpHandle {
     fn new(handle: Hinternet, ctx: &str) -> Result<Self> {
         if handle.is_null() {
-            bail!("{ctx}: {}", std::io::Error::last_os_error());
+            bail!("{ctx}: {}", last_winhttp_error());
         }
         Ok(Self(handle))
     }
@@ -152,7 +179,7 @@ fn query_header_u32(request: Hinternet, level: Dword) -> Result<u32> {
     ensure!(
         ok != 0,
         "WinHttpQueryHeaders failed: {}",
-        std::io::Error::last_os_error()
+        last_winhttp_error()
     );
     Ok(val)
 }
@@ -579,7 +606,7 @@ fn fetch_with_redirects(
         "WinHttpOpen",
     )?;
     unsafe {
-        let _ = WinHttpSetTimeouts(session.0, 10_000, 10_000, 15_000, 30_000);
+        let _ = WinHttpSetTimeouts(session.0, 15_000, 15_000, 20_000, 45_000);
     }
 
     for hop in 0..=MAX_REDIRECTS {
@@ -639,13 +666,13 @@ fn fetch_with_redirects(
         ensure!(
             sent != 0,
             "Network request failed: {}",
-            std::io::Error::last_os_error()
+            last_winhttp_error()
         );
         let received = unsafe { WinHttpReceiveResponse(request.0, ptr::null_mut()) };
         ensure!(
             received != 0,
             "No response from update server: {}",
-            std::io::Error::last_os_error()
+            last_winhttp_error()
         );
 
         let status = query_header_u32(request.0, WINHTTP_QUERY_STATUS_CODE)?;
@@ -689,7 +716,7 @@ fn fetch_with_redirects(
             ensure!(
                 ok != 0,
                 "Reading update response failed: {}",
-                std::io::Error::last_os_error()
+                last_winhttp_error()
             );
             if read == 0 {
                 break;
@@ -868,6 +895,25 @@ mod tests {
     use super::*;
     use std::io::Read;
     use std::net::TcpListener;
+
+    #[test]
+    fn winhttp_errors_format_readably() {
+        let timeout = format_winhttp_error(12002);
+        assert!(timeout.contains("timed out") && timeout.contains("12002"));
+        assert!(!timeout.contains("FormatMessageW"));
+
+        let dns = format_winhttp_error(12007);
+        assert!(dns.contains("resolve") && dns.contains("12007"));
+
+        let connect = format_winhttp_error(12029);
+        assert!(connect.contains("connect") && connect.contains("12029"));
+
+        let tls = format_winhttp_error(12175);
+        assert!(tls.contains("TLS") && tls.contains("12175"));
+
+        let other_winhttp = format_winhttp_error(12199);
+        assert_eq!(other_winhttp, "WinHTTP error 12199");
+    }
 
     #[test]
     fn version_parsing_and_comparison() {

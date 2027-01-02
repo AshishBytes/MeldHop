@@ -19,6 +19,7 @@ Fresh **MeldHop** identity everywhere (`dev.meldhop.app`, `meldhop/*` wire ALPNs
 - **Portrait-locked QR scanner (`QrCaptureActivity`):** Scanning a pairing QR code on Android no longer tilts sideways into landscape.
 - **Settings Accent swatch circles:** Restored full `48 dp` width/height on all 6 color swatches alongside the full `Custom` button.
 - **`Files` segmented tabs:** Tightened tab padding so all 4 tabs (`This device`, `Paired PC`, `Folder sync`, `Downloads`) fit visibly at `1080×2400 @ 450 dpi`.
+- **Readable Windows WinHTTP errors (`updater.rs`, `download_manager.rs`):** Mapped WinHTTP codes (`12002` timeout, `12007` DNS, `12029` connect, `12030`, `12152`, `12157`, `12175`, proxy errors) to plain actionable messages instead of `FormatMessageW() returned error 317`, and gave the update checker slightly longer connect/receive timeouts (`15s`/`45s`) for slow hotspots and NAT64 networks.
 
 ### Known Issues
 - Windows installers and executables remain unsigned; verify `SHA256SUMS.txt` and GitHub build provenance attestations before running.
