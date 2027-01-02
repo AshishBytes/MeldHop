@@ -11,7 +11,7 @@ How portable mode works:
 Because `portable.txt` sits next to `meldhop-desktop.exe`, MeldHop stores
 `inbox.sqlite3`, app settings, and received files in `./data` inside this
 extracted folder rather than `%LOCALAPPDATA%\MeldHop` (or migrates cleanly from
-legacy `%LOCALAPPDATA%\NexRelay` in installed mode).
+`%LOCALAPPDATA%\MeldHop` in installed mode).
 
 Notes:
 - Device pairing identities and peer certificates remain protected by Windows

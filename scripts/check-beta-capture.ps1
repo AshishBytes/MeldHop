@@ -47,7 +47,7 @@ $folder = New-Item -ItemType Directory -Path $Path
 $remote = '/data/local/tmp/meldhop-' + [guid]::NewGuid().ToString('N')
 $result = 'No capture'
 $record = [ordered]@{ revision = git rev-parse --short HEAD; device = adb shell getprop ro.product.model
-    started = (Get-Date).ToString('o'); appPid = adb shell pidof dev.nexrelay.sender
+    started = (Get-Date).ToString('o'); appPid = adb shell pidof dev.meldhop.app
     expected = $ExpectedLabel; observed = 'Unverified' }
 try {
     for ($i = 1; $i -le 3; $i++) {

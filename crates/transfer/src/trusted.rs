@@ -28,6 +28,40 @@ impl Identity {
             key: identity.key_pair.serialize_der(),
         })
     }
+
+    /// Returns true if this identity certificate is valid for the current wire
+    /// `SERVER_NAME` (rejects stale certificates created under a prior identity,
+    /// e.g. `receiver.nexrelay.invalid`, before `v0.6.0`).
+    pub fn matches_server_name(&self) -> bool {
+        cert_matches_server_name(&self.peer.certificate)
+    }
+}
+
+pub fn cert_matches_server_name(cert_der: &[u8]) -> bool {
+    use rustls::client::danger::ServerCertVerifier;
+    let Ok(store) = roots(cert_der) else {
+        return false;
+    };
+    let Ok(verifier) = rustls::client::WebPkiServerVerifier::builder_with_provider(
+        Arc::new(store),
+        tls_provider(),
+    )
+    .build() else {
+        return false;
+    };
+    let Ok(server_name) = rustls::pki_types::ServerName::try_from(SERVER_NAME) else {
+        return false;
+    };
+    let cert = CertificateDer::from(cert_der.to_vec());
+    verifier
+        .verify_server_cert(
+            &cert,
+            &[],
+            &server_name,
+            &[],
+            rustls::pki_types::UnixTime::now(),
+        )
+        .is_ok()
 }
 
 fn roots(cert: &[u8]) -> Result<rustls::RootCertStore> {
@@ -1206,5 +1240,16 @@ mod tests {
             Ok(())
         })
         .await?
+    }
+
+    #[test]
+    fn identity_matches_server_name_rejects_stale_san() {
+        let current = Identity::create("Current PC".into()).unwrap();
+        assert!(current.matches_server_name());
+
+        let stale_cert =
+            rcgen::generate_simple_self_signed(vec!["receiver.nexrelay.invalid".into()]).unwrap();
+        assert!(!cert_matches_server_name(stale_cert.cert.der()));
+        assert!(!cert_matches_server_name(b"not-a-cert"));
     }
 }

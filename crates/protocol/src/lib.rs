@@ -6,15 +6,15 @@ use serde::{Deserialize, Serialize};
 mod frame;
 pub use frame::{LIMIT, check_size};
 
-// Intentional legacy wire/mDNS identifiers preserved for protocol backward compatibility.
-pub const ALPN: &[u8] = b"nexrelay/file/1";
-pub const SERVER_NAME: &str = "receiver.nexrelay.invalid";
+// Canonical MeldHop wire and mDNS identifiers (v0.6.0+).
+pub const ALPN: &[u8] = b"meldhop/file/1";
+pub const SERVER_NAME: &str = "receiver.meldhop.invalid";
 pub const SECRET_LEN: usize = 32;
 pub const INVITE_LIMIT: usize = 8192;
 pub const RECEIVED: &[u8] = b"stored";
-pub const SHARE_ALPN: &[u8] = b"nexrelay/share/1";
-pub const PAIR_ALPN: &[u8] = b"nexrelay/pair/1";
-pub const SHARE_SERVICE: &str = "_nexrelay._udp.local.";
+pub const SHARE_ALPN: &[u8] = b"meldhop/share/1";
+pub const PAIR_ALPN: &[u8] = b"meldhop/pair/1";
+pub const SHARE_SERVICE: &str = "_meldhop._udp.local.";
 pub const SHARE_PORT: u16 = 46272;
 pub const FRAME_LIMIT: usize = 262_144;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

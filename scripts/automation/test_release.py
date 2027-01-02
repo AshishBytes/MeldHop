@@ -131,9 +131,9 @@ class ReleaseTests(unittest.TestCase):
         bundle.check_cert(line, "a" * 64)
         for bad in ["", line + "\n" + line.replace("#1", "#2"), line.replace("aaa", "bbb")]:
             self.assertRaises(ValueError, bundle.check_cert, bad, "a" * 64)
-        apk = "package: name='dev.nexrelay.sender' versionCode='9' versionName='2.10.0'\nnative-code: 'arm64-v8a'\n"
+        apk = "package: name='dev.meldhop.app' versionCode='9' versionName='2.10.0'\nnative-code: 'arm64-v8a'\n"
         bundle.apk_metadata(apk, TAG[1:], 9)
-        for field in ["arm64-v8a", "dev.nexrelay.sender", "2.10.0", "'9'"]:
+        for field in ["arm64-v8a", "dev.meldhop.app", "2.10.0", "'9'"]:
             self.assertRaises(ValueError, bundle.apk_metadata, apk.replace(field, "bad"), TAG[1:], 9)
 
     def test_checksum_and_asset_failures(self):

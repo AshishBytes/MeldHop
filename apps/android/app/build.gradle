@@ -11,7 +11,7 @@ def triple = emulator ? 'x86_64-linux-android' : 'aarch64-linux-android'
 def libsDir = layout.buildDirectory.dir("rust-libs/$triple")
 
 android {
-    namespace 'dev.nexrelay.sender'
+    namespace 'dev.meldhop.app'
     compileSdk 35
     buildToolsVersion '35.0.0'
     ndkVersion '27.0.12077973'
@@ -36,11 +36,11 @@ android {
         }
     }
     defaultConfig {
-        applicationId 'dev.nexrelay.sender'
+        applicationId 'dev.meldhop.app'
         minSdk 24
         targetSdk 35
-        versionCode 9
-        versionName '0.5.1'
+        versionCode 10
+        versionName '0.6.0'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk { abiFilters abi }
     }

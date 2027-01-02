@@ -65,18 +65,16 @@
 | --- | --- |
 | <a href="#usage"><img src="docs/readme/windows-workspace-dark.png" alt="MeldHop Windows workspace showing paired Android device, delivered link, and received note in dark theme" width="460"></a> | <a href="#highlights"><img src="docs/readme/windows-files-dark.png" alt="MeldHop Windows Files view showing a granted shared folder with revoke control" width="460"></a> |
 
-*The native screenshots below show an earlier Android build. The latest mobile layout is awaiting device screenshots.*
-
 | Android workspace | Android files | Android devices & permissions |
 | --- | --- | --- |
-| <a href="#usage"><img src="docs/readme/android-workspace-dark.png" alt="MeldHop Android workspace conversation with reachable PC, link card, and delivered note" width="240"></a> | <a href="#highlights"><img src="docs/readme/android-files-dark.png" alt="MeldHop Android Files view with folder access controls" width="240"></a> | <a href="#privacy--security"><img src="docs/readme/android-devices-dark.png" alt="MeldHop Android Devices view showing reachable PC, remote control, and per-device permissions" width="240"></a> |
+| <a href="#usage"><img src="docs/readme/android-workspace-dark.png" alt="MeldHop v0.6.0 Android workspace with Chat, Clipboard and History tabs, Pair Windows PC and Browser link actions" width="240"></a> | <a href="#highlights"><img src="docs/readme/android-files-dark.png" alt="MeldHop v0.6.0 Android Files view with browser link sharing, folder access and all four tabs visible" width="240"></a> | <a href="#privacy--security"><img src="docs/readme/android-devices-dark.png" alt="MeldHop v0.6.0 Android Devices view with Pair a computer, Share with nearby devices and LocalSend" width="240"></a> |
 
 <details>
 <summary>Settings screenshots (Windows & Android)</summary>
 
 | Windows settings | Android settings |
 | --- | --- |
-| <a href="#highlights"><img src="docs/readme/windows-settings-dark.png" alt="MeldHop Windows Settings view showing appearance, Windows integration, clipboard, and portable workspace mode" width="460"></a> | <a href="#highlights"><img src="docs/readme/android-settings-dark.png" alt="MeldHop Android Settings view showing theme mode, accent colors, and version v0.3.1" width="240"></a> |
+| <a href="#highlights"><img src="docs/readme/windows-settings-dark.png" alt="MeldHop Windows Settings view showing appearance, Windows integration, clipboard, and portable workspace mode" width="460"></a> | <a href="#highlights"><img src="docs/readme/android-settings-dark.png" alt="MeldHop v0.6.0 Android Settings view showing Accessibility, Appearance, wrapped Accent swatches and Custom button" width="240"></a> |
 
 </details>
 
@@ -173,7 +171,7 @@ flowchart LR
     A["Android App\n(Kotlin · SAF · Keystore)"] <-->|JNI| B["meldhop-android\n(Rust cdylib)"]
     B <-->|QUIC / mTLS 1.3\nUDP 46272 · SHA-256| C["meldhop-desktop\n(Rust · egui · wgpu)"]
     C <--> D["Local SQLite\n+ Credential Manager"]
-    E["meldhop CLI\n(M1 Harness)"] -.->|nexrelay/file/1\nUDP 46271| B
+    E["meldhop CLI\n(M1 Harness)"] -.->|meldhop/file/1\nUDP 46271| B
 ```
 
 - **`crates/protocol`** — wire constants, ALPN versioning, `Share` & `ControlCommand` validation, `sanitize_local_filename`, `private_clip`.
@@ -182,7 +180,7 @@ flowchart LR
 - **`apps/android`** — Kotlin UI, `RelayEngine`, `InboxStore` SQLite, `DeviceVault` (Android Keystore AES-GCM), `SafVault`, and the Rust JNI bridge.
 - **`apps/cli`** — standalone M1 receiver/sender harness (`receive`, `receive-qr`, `send`).
 
-See [docs/architecture.md](docs/architecture.md) and [docs/protocol.md](docs/protocol.md) for wire and compatibility details (intentional legacy `dev.nexrelay.sender` / `nexrelay/*` identifiers keep upgrades and history intact).
+See [docs/architecture.md](docs/architecture.md) and [docs/protocol.md](docs/protocol.md) for wire and identity details (`dev.meldhop.app` / `meldhop/*`).
 
 ## Installation
 
@@ -199,7 +197,7 @@ Get both apps from the [same stable release](https://ashishbytes.github.io/MeldH
 
 Check **Settings → System → About → System type** if unsure of your processor. Windows builds are currently unsigned, so SmartScreen may warn; verify the hash and build provenance first.
 
-- **Installer:** installs per-user with no admin prompt. Data lives under `%LOCALAPPDATA%\MeldHop` (auto-migrating legacy `NexRelay` data).
+- **Installer:** installs per-user with no admin prompt. Data lives under `%LOCALAPPDATA%\MeldHop`.
 - **Portable mode:** extract the full ZIP into a writable folder, keep `portable.txt` next to `meldhop-desktop.exe`, and launch it. Workspace history stays in `./data`; device keys stay in Credential Manager.
 
 </details>
@@ -209,7 +207,7 @@ Check **Settings → System → About → System type** if unsure of your proces
 
 The public ARM64 APK is **Core**. It supports sharing, pairing, Workspace, folder access and approved remote controls. The optional **Full** source build adds Android permissions for contacts, call history, phone state, Do Not Disturb and notification access. Those features still require permission on the phone. See the [Android build instructions](CONTRIBUTING.md#android).
 
-Verify the APK checksum, then open it in your file manager. Production releases since v0.2.0 share the same Android signer and package ID (`dev.nexrelay.sender`) so upgrades keep pairing and history intact.
+Verify the APK checksum, then open it in your file manager. Releases from `v0.6.0+` use the `dev.meldhop.app` Android package ID with MeldHop's release signer (earlier `v0.2.0`–`v0.5.1` builds used `dev.nexrelay.sender`; update both devices to `v0.6.0+` and pair again).
 
 [Latest stable](https://github.com/AshishBytes/MeldHop/releases/latest) is recommended for daily use; [release history](https://github.com/AshishBytes/MeldHop/releases) includes prereleases. Developer preview packages use a separate test signer. See [CHANGELOG.md](CHANGELOG.md) before switching channels.
 

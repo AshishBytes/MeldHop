@@ -33,6 +33,6 @@ Cargo.lock records resolved packages. Review SPDX license alternatives, required
 
 ## Intentional Legacy Identifiers
 
-- Android package/namespace/applicationId stays `dev.nexrelay.sender` (plus `dev.nexrelay.sender.fileprovider`, Keystore alias `nexrelay.device.storage`, JNI prefix `Java_dev_nexrelay_sender_*`) so APK updates preserve installed device trust and history.
-- Wire ALPNs (`nexrelay/file/1`, `nexrelay/share/1`, `nexrelay/pair/1`), TLS SNI (`receiver.nexrelay.invalid`), mDNS service (`_nexrelay._udp.local.`), QR scheme (`nexrelay-pair:`), and Inno Setup `AppId={{8D6D473A-89F1-4E53-A1C9-6F7204D4890B}}` are intentionally preserved for backward compatibility.
-- Storage and startup settings migrate idempotently from `NexRelay` to `MeldHop` (`%LOCALAPPDATA%\NexRelay` -> `%LOCALAPPDATA%\MeldHop`, Windows Credential Manager `"NexRelay"` -> `"MeldHop"`, HKCU Run `"NexRelay"` -> `"MeldHop"`, and Android SQLite `nexrelay<scope>.sqlite3` -> `meldhop<scope>.sqlite3`).
+- Android package/namespace/applicationId is `dev.meldhop.app` (plus `dev.meldhop.app.fileprovider`, Keystore alias `meldhop.device.storage`, JNI prefix `Java_dev_meldhop_app_*`).
+- Wire ALPNs (`meldhop/file/1`, `meldhop/share/1`, `meldhop/pair/1`), TLS SNI (`receiver.meldhop.invalid`), mDNS service (`_meldhop._udp.local.`), QR scheme (`meldhop-pair:`), and Inno Setup `AppId={{680A4940-E459-4923-8AD2-17414AB67CA8}}` use the MeldHop identity as of `v0.6.0`.
+- Data lives under `%LOCALAPPDATA%\MeldHop`, Windows Credential Manager `"MeldHop"`, HKCU Run `"MeldHop"`, and Android SQLite `meldhop<scope>.sqlite3`.

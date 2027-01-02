@@ -71,6 +71,10 @@ button:disabled{cursor:default;opacity:.46}
 .primary:hover,.primary:focus-visible{background:var(--blue);filter:brightness(1.1);color:white}
 button[aria-current=page],button[aria-pressed=true]{background:light-dark(#0d10231a,#ffffff1c);color:var(--ink)}
 :focus-visible{outline:2px solid var(--link);outline-offset:2px}
+.skip-link{position:fixed;top:12px;left:12px;z-index:100;padding:10px 16px;border-radius:10px;background:var(--ink);color:var(--bg);font-weight:600;line-height:1.2;text-decoration:none;transform:translateY(calc(-100% - 24px))}
+.skip-link:hover,.skip-link:focus,.skip-link:focus-visible{color:var(--bg);text-decoration:none}
+.skip-link:focus,.skip-link:focus-visible{transform:translateY(0);outline:2px solid var(--link);outline-offset:2px}
+#content:focus{outline:none}
 .icon{width:20px;height:20px;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;fill:none;flex:none}
 .segment{background:var(--paper);border-radius:26px;padding:2px;gap:0;flex-wrap:nowrap}
 .segment button{border-radius:24px;font-size:.9rem;min-height:24px;padding:4px 14px}
@@ -152,6 +156,7 @@ dialog::backdrop{background:#06060c77;backdrop-filter:blur(4px)}
 .dragging{outline:3px dashed var(--link);outline-offset:-6px}
 @media(prefers-reduced-motion:no-preference){
 :root:not(.motion) button{transition:background .14s,color .14s,transform .14s}
+:root:not(.motion) .skip-link{transition:transform .14s}
 :root:not(.motion) button:active{transform:scale(.97)}
 :root:not(.motion) article{animation:appear .15s ease-out}
 @keyframes appear{from{opacity:0;transform:translateY(4px)}}

@@ -4,6 +4,4 @@
 [advisories]
 version = 2
 yanked = "warn"
-ignore = [
-    { id = "RUSTSEC-2026-0459", reason = "libsqlite3-sys 0.30.1 (bundled SQLite < 3.54.0 via rusqlite 0.32.1) requires opening an untrusted DB + mismatched -wal file; MeldHop only opens private local SQLite databases. Track rusqlite 0.41 upgrade in a separate breaking PR." },
-]
+ignore = []

@@ -46,6 +46,82 @@ pub struct LocalInterface {
     pub likely_hotspot: bool,
 }
 
+pub fn is_virtual_interface_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [
+        "vethernet",
+        "wsl",
+        "hyper-v",
+        "docker",
+        "vmware",
+        "vmnet",
+        "virtualbox",
+        "vbox",
+        "virtual switch",
+        "npcap",
+        "loopback",
+        "teredo",
+        "isatap",
+        "tailscale",
+        "zerotier",
+        "wireguard",
+        "wintun",
+        "tap-",
+        "tun",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+impl LocalInterface {
+    pub fn is_virtual(&self) -> bool {
+        is_virtual_interface_name(&self.name)
+    }
+
+    pub fn kind_label(&self) -> &'static str {
+        if self.is_virtual() {
+            "Virtual"
+        } else if self.likely_hotspot {
+            "Hotspot"
+        } else {
+            "Wi-Fi/LAN"
+        }
+    }
+}
+
+pub fn rank_interfaces(ifaces: &mut [LocalInterface]) {
+    ifaces.sort_by(|a, b| {
+        let score = |i: &LocalInterface| -> u8 {
+            if i.is_virtual() {
+                2
+            } else {
+                let lower = i.name.to_ascii_lowercase();
+                if i.likely_hotspot
+                    || lower.contains("wi-fi")
+                    || lower.contains("wlan")
+                    || lower.contains("wireless")
+                {
+                    0
+                } else {
+                    1
+                }
+            }
+        };
+        score(a)
+            .cmp(&score(b))
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.ip.cmp(&b.ip))
+    });
+}
+
+pub fn preferred_pair_ip(ifaces: &[LocalInterface]) -> Option<Ipv4Addr> {
+    ifaces
+        .iter()
+        .find(|i| !i.is_virtual())
+        .or_else(|| ifaces.first())
+        .map(|i| i.ip)
+}
+
 pub fn local_interfaces() -> Vec<LocalInterface> {
     let mut out = Vec::new();
     if let Ok(ifaces) = if_addrs::get_if_addrs() {
@@ -57,11 +133,11 @@ pub fn local_interfaces() -> Vec<LocalInterface> {
                 }
                 let oct = ip.octets();
                 let name_lower = iface.name.to_ascii_lowercase();
-                let likely_hotspot =
-                    (oct[0] == 192 && oct[1] == 168 && (oct[2] == 43 || oct[2] == 137))
+                let likely_hotspot = !is_virtual_interface_name(&iface.name)
+                    && ((oct[0] == 192 && oct[1] == 168 && (oct[2] == 43 || oct[2] == 137))
                         || name_lower.contains("local area connection*")
                         || name_lower.contains("wi-fi direct")
-                        || name_lower.contains("hotspot");
+                        || name_lower.contains("hotspot"));
                 out.push(LocalInterface {
                     name: iface.name,
                     ip,
@@ -70,6 +146,7 @@ pub fn local_interfaces() -> Vec<LocalInterface> {
             }
         }
     }
+    rank_interfaces(&mut out);
     out
 }
 
@@ -216,8 +293,7 @@ pub fn spawn_pairing(
                 storage::read_credential("identity")?.context("missing PC identity")?;
             let pairing = Pairing::bind(&identity, address)?;
             let payload = format!(
-                // Legacy URI scheme preserved so existing paired NexRelay/MeldHop cameras scan cleanly.
-                "nexrelay-pair:{}",
+                "meldhop-pair:{}",
                 serde_json::to_string(&pairing.invitation)?
             );
             events.send(AppEvent::Qr(qrcode::QrCode::new(payload)?));
@@ -1561,4 +1637,57 @@ pub fn spawn_managed_download(
         });
     });
     pause
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn virtual_adapters_rank_after_physical_and_hotspot() {
+        let mut ifaces = vec![
+            LocalInterface {
+                name: "vEthernet (WSL (Hyper-V firewall))".into(),
+                ip: Ipv4Addr::new(172, 26, 240, 1),
+                likely_hotspot: false,
+            },
+            LocalInterface {
+                name: "Ethernet 2".into(),
+                ip: Ipv4Addr::new(10, 249, 110, 51),
+                likely_hotspot: false,
+            },
+            LocalInterface {
+                name: "Wi-Fi".into(),
+                ip: Ipv4Addr::new(192, 168, 1, 20),
+                likely_hotspot: false,
+            },
+        ];
+        rank_interfaces(&mut ifaces);
+        assert_eq!(ifaces[0].name, "Wi-Fi");
+        assert_eq!(ifaces[1].name, "Ethernet 2");
+        assert_eq!(ifaces[2].kind_label(), "Virtual");
+        assert_eq!(
+            preferred_pair_ip(&ifaces),
+            Some(Ipv4Addr::new(192, 168, 1, 20))
+        );
+
+        let only_usb_and_wsl = vec![
+            LocalInterface {
+                name: "vEthernet (WSL (Hyper-V firewall))".into(),
+                ip: Ipv4Addr::new(172, 26, 240, 1),
+                likely_hotspot: false,
+            },
+            LocalInterface {
+                name: "Ethernet 2".into(),
+                ip: Ipv4Addr::new(10, 249, 110, 51),
+                likely_hotspot: false,
+            },
+        ];
+        let mut ranked = only_usb_and_wsl;
+        rank_interfaces(&mut ranked);
+        assert_eq!(
+            preferred_pair_ip(&ranked),
+            Some(Ipv4Addr::new(10, 249, 110, 51))
+        );
+    }
 }

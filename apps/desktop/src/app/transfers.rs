@@ -756,7 +756,7 @@ impl MeldHopApp {
         None
     }
 
-    pub(super) fn open_preview_modal(
+    pub(crate) fn open_preview_modal(
         &mut self,
         ctx: &egui::Context,
         item: &InboxItem,
@@ -923,20 +923,8 @@ impl MeldHopApp {
             }
         }
         let p = self.palette;
-        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut close = false;
         let screen = ctx.viewport_rect();
-
-        egui::Area::new(egui::Id::new("preview_backdrop"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-                ui.painter().rect_filled(rect, CornerRadius::ZERO, SCRIM);
-                if resp.clicked() {
-                    close = true;
-                }
-            });
-
         let title = modal.title.clone();
         let path = modal.path.clone();
         let size_str = modal
@@ -945,14 +933,16 @@ impl MeldHopApp {
             .unwrap_or_default();
         let meta = format!("{}{}", modal.arrived, size_str);
         let tex_info = modal.texture.as_ref().map(|t| (t.id(), t.size_vec2()));
+        let mut action_error = None;
 
-        egui::Window::new("Image preview")
-            .id(egui::Id::new("preview_window"))
-            .title_bar(false)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .order(egui::Order::Foreground)
+        let id = egui::Id::new("preview_window");
+        let modal_resp = egui::Modal::new(id)
+            .backdrop_color(SCRIM)
+            .area(
+                egui::Modal::default_area(id)
+                    .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                    .order(egui::Order::Foreground),
+            )
             .frame(
                 egui::Frame::new()
                     .fill(p.surface)
@@ -960,38 +950,55 @@ impl MeldHopApp {
                     .inner_margin(Margin::same(LG as i8)),
             )
             .show(ctx, |ui| {
-                let max_w = (screen.width() * 0.78).clamp(QR_SIDE, STREAM);
-                let max_h = (screen.height() * 0.62).clamp(PREVIEW_MIN, DIALOG);
-                ui.set_max_width(max_w);
-
+                let max_h = (screen.height() * 0.50)
+                    .min(440.)
+                    .min((screen.height() - 192.).max(80.));
+                let max_w = (screen.width() * 0.56)
+                    .clamp(300., 600.)
+                    .min((screen.width() - 64.).max(156.));
+                let image_w = tex_info.map_or(360., |(_, s)| s.x * (max_h / s.y.max(1.)).min(1.));
+                let width = image_w.max(324.).min(max_w);
+                ui.set_width(width);
                 ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new(&title)
-                                .role(Type::TitleMd)
-                                .color(p.on_surface),
-                        );
-                        ui.label(
-                            RichText::new(&meta)
-                                .role(Type::BodySm)
-                                .color(p.on_surface_variant),
-                        );
-                    });
+                    ui.allocate_ui_with_layout(
+                        egui::vec2((width - 64.).max(64.), 0.),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = XS;
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&title)
+                                        .role(Type::TitleSm)
+                                        .color(p.on_surface),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(&title);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&meta)
+                                        .role(Type::BodySm)
+                                        .color(p.on_surface_variant),
+                                )
+                                .truncate(),
+                            );
+                        },
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if components::secondary_button(ui, &p, "Close").clicked() {
+                        if components::icon_button(ui, &p, IconKind::Close, false, "Close preview")
+                            .clicked()
+                        {
                             close = true;
                         }
                     });
                 });
-
-                ui.add_space(MD);
-
+                ui.add_space(SM);
                 if let Some((tex_id, orig)) = tex_info {
-                    let scale = (max_w / orig.x.max(1.0))
+                    let scale = (width / orig.x.max(1.0))
                         .min(max_h / orig.y.max(1.0))
                         .min(1.0);
                     let display_size = orig * scale;
-                    ui.centered_and_justified(|ui| {
+                    ui.vertical_centered(|ui| {
                         ui.add(
                             egui::Image::new((tex_id, display_size))
                                 .corner_radius(CornerRadius::same(R_CHIP)),
@@ -1016,12 +1023,12 @@ impl MeldHopApp {
                         if components::primary_button(ui, &p, true, "Open").clicked()
                             && let Err(e) = storage::open_local_file(&path)
                         {
-                            self.error_banner = e.to_string();
+                            action_error = Some(e.to_string());
                         }
                         if components::secondary_button(ui, &p, "Show in folder").clicked()
                             && let Err(e) = storage::reveal_local_file(&path)
                         {
-                            self.error_banner = e.to_string();
+                            action_error = Some(e.to_string());
                         }
                     } else {
                         ui.label(
@@ -1031,9 +1038,16 @@ impl MeldHopApp {
                         );
                     }
                 });
+                if let Some(err) = &action_error {
+                    ui.add_space(XS);
+                    ui.label(RichText::new(err).role(Type::BodySm).color(p.error));
+                }
             });
 
-        if close {
+        if let Some(err) = action_error {
+            self.error_banner = err;
+        }
+        if close || modal_resp.should_close() {
             self.preview_modal = None;
         }
     }

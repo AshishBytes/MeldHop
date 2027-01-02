@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="meldhop-version" content="0.5.1">
+<meta name="meldhop-version" content="0.6.0">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self' blob:; base-uri 'none'; form-action 'none'; object-src 'none'">
@@ -17,6 +17,7 @@
 <script defer src="./screen.js"></script>
 </head>
 <body>
+<a class="skip-link" href="#content">Skip to content</a>
 <aside>
   <div class="brand"><button id="collapse" aria-label="Toggle sidebar" data-icon="menu"></button><img src="./mark.svg" alt="" width="22" height="22"><strong>MeldHop</strong></div>
   <nav aria-label="Main">
@@ -59,7 +60,7 @@
 <div id="offer" class="row notice" hidden><b id="fileName"></b><button id="accept" class="primary">Receive</button><button id="saveAs">Save as…</button><button id="reject">Decline</button></div>
 <div id="sharing" class="row notice" hidden><span id="sharingStatus"></span><button id="viewScreen">View</button><button id="stopScreen">Stop sharing</button></div>
 <div id="transfer" class="row"><span id="activity" role="status"></span><span id="meter"></span><progress id="progress" hidden></progress><button id="cancelTransfer" hidden></button></div>
-<div id="content">
+<div id="content" tabindex="-1">
 <section id="pair">
 <div class="intro">
   <div class="art"><i data-icon="desktop"></i><i data-icon="phone"></i></div>

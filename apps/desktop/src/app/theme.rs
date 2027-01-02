@@ -1039,7 +1039,6 @@ pub const TILE: f32 = 184.;
 pub const THUMB_HEIGHT: f32 = 180.;
 pub const PROGRESS_WIDTH: f32 = 140.;
 pub const PREVIEW_WIDTH: f32 = 260.;
-pub const PREVIEW_MIN: f32 = 200.;
 pub const DIALOG: f32 = 520.;
 pub const SMALL_DIALOG: f32 = 340.;
 pub const SHEET: f32 = 420.;

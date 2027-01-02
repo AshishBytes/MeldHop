@@ -13,17 +13,24 @@ use std::{
     collections::{HashMap, HashSet},
     net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4},
     path::PathBuf,
+    pin::Pin,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    task::{Context as TaskContext, Poll},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     fs::File,
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     runtime::Runtime,
     sync::watch,
     time::timeout,
 };
+
+pub const DEFAULT_TTL: Duration = Duration::from_secs(15 * 60);
+pub const PLAIN_HTTP_WARNING: &str =
+    "Unencrypted local HTTP — use only on trusted Wi-Fi or hotspot.";
+pub const SELF_SIGNED_HTTPS_NOTE: &str = "Your browser will warn about the local self-signed certificate — compare the SHA-256 fingerprint shown below.";
 
 const MAX_HEADER_BYTES: usize = 8 * 1024;
 const MAX_BODY_BYTES: usize = 1024;
@@ -31,7 +38,78 @@ const CHUNK_SIZE: usize = 64 * 1024;
 const MAX_AUTH_FAILURES: u32 = 5;
 const LOCKOUT_SECS: u64 = 60;
 const MAX_PENDING_REQUESTS: usize = 32;
+const MAX_PORTAL_SESSIONS: usize = 64;
 const MAX_ZIP_TOTAL_BYTES: u64 = 3_500_000_000;
+const PORTAL_BASE: &str = "/p";
+const SESSION_COOKIE_NAME: &str = "meldhop_session";
+const SHARE_COOKIE_NAME: &str = "meldhop_share";
+const BROWSER_COOKIE_NAME: &str = "meldhop_browser";
+
+enum ClientStream {
+    Plain(TcpStream),
+    Tls(Box<tokio_rustls::server::TlsStream<TcpStream>>),
+}
+
+impl AsyncRead for ClientStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        match &mut *self {
+            Self::Plain(s) => Pin::new(s).poll_read(cx, buf),
+            Self::Tls(s) => Pin::new(s.as_mut()).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for ClientStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        match &mut *self {
+            Self::Plain(s) => Pin::new(s).poll_write(cx, buf),
+            Self::Tls(s) => Pin::new(s.as_mut()).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
+        match &mut *self {
+            Self::Plain(s) => Pin::new(s).poll_flush(cx),
+            Self::Tls(s) => Pin::new(s.as_mut()).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        match &mut *self {
+            Self::Plain(s) => Pin::new(s).poll_shutdown(cx),
+            Self::Tls(s) => Pin::new(s.as_mut()).poll_shutdown(cx),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct BrowserSessionEntry {
+    pub id: String,
+    pub label: String,
+    pub peer_ip: IpAddr,
+    pub client_hint: String,
+    pub connected_at_secs: u64,
+    pub approved_at_secs: Option<u64>,
+    pub request_id: Option<String>,
+    pub revoked: bool,
+}
+
+struct PortalSession {
+    entry: BrowserSessionEntry,
+    cookie_token: String,
+    pw_authed: bool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApprovalMode {
@@ -75,12 +153,18 @@ pub struct ShareSnapshot {
     pub password_enabled: bool,
     pub one_time: bool,
     pub allow_upload: bool,
+    pub use_https: bool,
+    pub cert_fingerprint: Option<String>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub cert_fingerprint_hex: Option<String>,
+    pub bootstrap_consumed: bool,
     pub expires_in_secs: Option<u64>,
     pub downloads_completed: u32,
     pub uploads_completed: u32,
     pub active: bool,
     pub status_note: String,
     pub requests: Vec<ShareRequestEntry>,
+    pub sessions: Vec<BrowserSessionEntry>,
 }
 
 #[derive(Clone)]
@@ -106,6 +190,11 @@ struct ShareConfig {
     receive_dir: Option<PathBuf>,
     expires_at: Option<Instant>,
     url: String,
+    qr_url: String,
+    use_https: bool,
+    cert_fingerprint: Option<String>,
+    cert_fingerprint_hex: Option<String>,
+    tls_acceptor: Option<tokio_rustls::TlsAcceptor>,
 }
 
 struct ShareRuntimeState {
@@ -120,6 +209,9 @@ struct ShareRuntimeState {
     auth_sessions: Vec<String>,
     failed_auth: HashMap<IpAddr, (u32, Option<Instant>)>,
     received_queue: Vec<WebReceivedItem>,
+    bootstrap_consumed: bool,
+    next_session_num: u32,
+    portal_sessions: Vec<PortalSession>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -170,6 +262,36 @@ impl LanShareSession {
         )
     }
 
+    /// Starts a two-way LocalSend-style browser portal with optional local self-signed HTTPS.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_with_security(
+        runtime: &Runtime,
+        bind_ip: Ipv4Addr,
+        file_paths: Vec<PathBuf>,
+        password: Option<&str>,
+        approval_mode: ApprovalMode,
+        one_time: bool,
+        ttl: Option<Duration>,
+        opts: ShareOptions,
+        use_https: bool,
+    ) -> Result<Self> {
+        ensure!(
+            !bind_ip.is_loopback() && !bind_ip.is_unspecified(),
+            "Choose a Wi-Fi or local network IPv4 address."
+        );
+        Self::start_internal_with_security(
+            runtime,
+            bind_ip,
+            file_paths,
+            password,
+            approval_mode,
+            one_time,
+            ttl,
+            opts,
+            use_https,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn start_internal(
         runtime: &Runtime,
@@ -181,11 +303,40 @@ impl LanShareSession {
         ttl: Option<Duration>,
         opts: ShareOptions,
     ) -> Result<Self> {
+        Self::start_internal_with_security(
+            runtime,
+            bind_ip,
+            file_paths,
+            password,
+            approval_mode,
+            one_time,
+            ttl,
+            opts,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_internal_with_security(
+        runtime: &Runtime,
+        bind_ip: Ipv4Addr,
+        file_paths: Vec<PathBuf>,
+        password: Option<&str>,
+        approval_mode: ApprovalMode,
+        one_time: bool,
+        ttl: Option<Duration>,
+        opts: ShareOptions,
+        use_https: bool,
+    ) -> Result<Self> {
         let folder = opts.folder.as_deref().map(BrowserFolder::new).transpose()?;
         if folder.is_some() || opts.offer_media {
             ensure!(
                 approval_mode == ApprovalMode::ManualApprove && !one_time,
                 "Folder sharing and the media remote require Ask me first and a reusable link."
+            );
+            ensure!(
+                !use_https,
+                "HTTPS mode currently supports file downloads, Web drop uploads, and notes. Turn off folder sharing or media remote to enable HTTPS."
             );
         }
         let host_note = opts.host_note.trim().to_owned();
@@ -252,12 +403,24 @@ impl LanShareSession {
             None => None,
         };
 
+        let (cert_fingerprint, cert_fingerprint_hex, tls_acceptor) = if use_https {
+            let (fp_hex, acceptor) = build_tls_listener(bind_ip)?;
+            let fp_fmt = format_fingerprint(&fp_hex);
+            (Some(fp_fmt), Some(fp_hex), Some(acceptor))
+        } else {
+            (None, None, None)
+        };
         let std_listener = std::net::TcpListener::bind(SocketAddrV4::new(bind_ip, 0))
             .with_context(|| format!("Bind temporary LAN share server on {bind_ip}"))?;
         std_listener.set_nonblocking(true)?;
         let port = std_listener.local_addr()?.port();
-        let url = format!("http://{bind_ip}:{port}/s/{token}");
-        let qr = qrcode::QrCode::new(&url).ok();
+        let scheme = if use_https { "https" } else { "http" };
+        let url = format!("{scheme}://{bind_ip}:{port}/s/{token}");
+        let qr_url = match &cert_fingerprint_hex {
+            Some(fp) => format!("{url}#fp={fp}"),
+            None => url.clone(),
+        };
+        let qr = qrcode::QrCode::new(&qr_url).ok();
 
         let cfg = Arc::new(ShareConfig {
             folder,
@@ -277,6 +440,11 @@ impl LanShareSession {
             receive_dir: opts.receive_dir,
             expires_at: ttl.map(|d| Instant::now() + d),
             url,
+            qr_url,
+            use_https,
+            cert_fingerprint,
+            cert_fingerprint_hex,
+            tls_acceptor,
         });
         let state = Arc::new(Mutex::new(ShareRuntimeState {
             active: true,
@@ -290,6 +458,9 @@ impl LanShareSession {
             auth_sessions: Vec::new(),
             failed_auth: HashMap::new(),
             received_queue: Vec::new(),
+            bootstrap_consumed: false,
+            next_session_num: 1,
+            portal_sessions: Vec::new(),
         }));
         let (stop_tx, mut stop_rx) = watch::channel(false);
 
@@ -340,7 +511,18 @@ impl LanShareSession {
                         let st = state_loop.clone();
                         let stopper = stop_tx_loop.clone();
                         tokio::spawn(async move {
-                            let _ = handle_client(stream, addr, c, st, stopper).await;
+                            let client_stream = match &c.tls_acceptor {
+                                Some(acceptor) => {
+                                    match timeout(Duration::from_secs(8), acceptor.accept(stream))
+                                        .await
+                                    {
+                                        Ok(Ok(tls)) => ClientStream::Tls(Box::new(tls)),
+                                        _ => return,
+                                    }
+                                }
+                                None => ClientStream::Plain(stream),
+                            };
+                            let _ = handle_client(client_stream, addr, c, st, stopper).await;
                         });
                     }
                 }
@@ -360,31 +542,46 @@ impl LanShareSession {
         if let Some(s) = guard.as_mut() {
             s.expire_media();
         }
-        let (active, approval_mode, downloads_completed, uploads_completed, status_note, requests) =
-            match guard {
-                Some(s) => (
-                    s.active,
-                    s.approval_mode,
-                    s.downloads_completed,
-                    s.uploads_completed,
-                    s.status_note.clone(),
-                    s.requests.clone(),
-                ),
-                None => (
-                    false,
-                    ApprovalMode::ManualApprove,
-                    0,
-                    0,
-                    "Share unavailable.".into(),
-                    Vec::new(),
-                ),
-            };
+        let (
+            active,
+            approval_mode,
+            downloads_completed,
+            uploads_completed,
+            status_note,
+            requests,
+            bootstrap_consumed,
+            sessions,
+        ) = match guard {
+            Some(s) => (
+                s.active,
+                s.approval_mode,
+                s.downloads_completed,
+                s.uploads_completed,
+                s.status_note.clone(),
+                s.requests.clone(),
+                s.bootstrap_consumed,
+                s.portal_sessions
+                    .iter()
+                    .map(|ps| ps.entry.clone())
+                    .collect(),
+            ),
+            None => (
+                false,
+                ApprovalMode::ManualApprove,
+                0,
+                0,
+                "Share unavailable.".into(),
+                Vec::new(),
+                false,
+                Vec::new(),
+            ),
+        };
         let expires_in_secs = self
             .cfg
             .expires_at
             .map(|exp| exp.saturating_duration_since(Instant::now()).as_secs());
         ShareSnapshot {
-            url: self.cfg.url.clone(),
+            url: self.cfg.qr_url.clone(),
             file_name: self.cfg.summary_name.clone(),
             file_count: self.cfg.files.len(),
             folder_name: self.cfg.folder.as_ref().map(|f| f.name.clone()),
@@ -394,12 +591,17 @@ impl LanShareSession {
             password_enabled: self.cfg.password_hash.is_some(),
             one_time: self.cfg.one_time,
             allow_upload: self.cfg.allow_upload,
+            use_https: self.cfg.use_https,
+            cert_fingerprint: self.cfg.cert_fingerprint.clone(),
+            cert_fingerprint_hex: self.cfg.cert_fingerprint_hex.clone(),
+            bootstrap_consumed,
             expires_in_secs,
             downloads_completed,
             uploads_completed,
             active,
             status_note,
             requests,
+            sessions,
         }
     }
 
@@ -427,9 +629,68 @@ impl LanShareSession {
             && let Some(req) = s.requests.iter_mut().find(|r| r.id == req_id)
         {
             req.decision = decision;
+            let now = now_unix_secs();
+            for ps in &mut s.portal_sessions {
+                if ps.entry.request_id.as_deref() == Some(req_id) {
+                    if decision == RequestDecision::Approved {
+                        ps.entry.approved_at_secs = Some(now);
+                        ps.entry.revoked = false;
+                    } else {
+                        ps.entry.revoked = true;
+                        ps.pw_authed = false;
+                    }
+                }
+            }
             if decision != RequestDecision::Approved {
                 s.end_media(req_id);
             }
+        }
+    }
+
+    pub fn revoke_session(&self, session_id: &str) {
+        if let Ok(mut s) = self.state.lock() {
+            let mut linked_req = None;
+            for ps in &mut s.portal_sessions {
+                if ps.entry.id == session_id {
+                    ps.entry.revoked = true;
+                    ps.pw_authed = false;
+                    linked_req = ps.entry.request_id.clone();
+                }
+            }
+            if let Some(req_id) = linked_req {
+                if let Some(req) = s.requests.iter_mut().find(|r| r.id == req_id) {
+                    req.decision = RequestDecision::Denied;
+                }
+                s.browser_cookies.remove(&req_id);
+                s.end_media(&req_id);
+            }
+        }
+    }
+
+    pub fn revoke_all_sessions(&self) {
+        if let Ok(mut s) = self.state.lock() {
+            for ps in &mut s.portal_sessions {
+                ps.entry.revoked = true;
+                ps.pw_authed = false;
+            }
+            s.auth_sessions.clear();
+            s.browser_cookies.clear();
+            for req in &mut s.requests {
+                if req.decision != RequestDecision::Denied {
+                    req.decision = RequestDecision::Denied;
+                }
+                if req.media.is_some() {
+                    req.media = Some(RequestDecision::Denied);
+                }
+            }
+            s.media = None;
+            s.bootstrap_consumed = true;
+        }
+    }
+
+    pub fn allow_additional_browser(&self) {
+        if let Ok(mut s) = self.state.lock() {
+            s.bootstrap_consumed = false;
         }
     }
 
@@ -453,6 +714,86 @@ impl Drop for LanShareSession {
 
 pub fn approval_code(id: &str) -> String {
     meldhop_transfer::sha256_hex(id.as_bytes())[..6].to_ascii_uppercase()
+}
+
+pub fn format_fingerprint(raw_hex: &str) -> String {
+    let clean: String = raw_hex
+        .chars()
+        .filter(|c| !matches!(c, ':') && !c.is_whitespace())
+        .collect();
+    if clean.is_empty()
+        || !clean.len().is_multiple_of(2)
+        || !clean.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return String::new();
+    }
+    let upper = clean.to_ascii_uppercase();
+    upper
+        .as_bytes()
+        .chunks(2)
+        .map(|pair| std::str::from_utf8(pair).unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+pub fn session_cookie_header(name: &str, value: &str, secure: bool) -> String {
+    if secure {
+        format!("Set-Cookie: {name}={value}; Path=/; HttpOnly; SameSite=Strict; Secure")
+    } else {
+        format!("Set-Cookie: {name}={value}; Path=/; HttpOnly; SameSite=Strict")
+    }
+}
+
+fn clear_cookie_header(name: &str, secure: bool) -> String {
+    if secure {
+        format!("Set-Cookie: {name}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0; Secure")
+    } else {
+        format!("Set-Cookie: {name}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0")
+    }
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn is_prefetch_request(headers: &HashMap<String, String>) -> bool {
+    for key in ["sec-purpose", "purpose"] {
+        if let Some(val) = headers.get(key) {
+            let lower = val.to_ascii_lowercase();
+            if lower.contains("prefetch") || lower.contains("preview") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[allow(deprecated)]
+fn tls_provider() -> tokio_rustls::rustls::crypto::CryptoProvider {
+    tokio_rustls::rustls::crypto::ring::default_provider()
+}
+
+// Separate, ephemeral self-signed certificate for optional LAN browser HTTPS.
+// Never reuse MeldHop's paired identity or LocalSend's key material.
+fn build_tls_listener(bind_ip: Ipv4Addr) -> Result<(String, tokio_rustls::TlsAcceptor)> {
+    use tokio_rustls::rustls;
+    let key =
+        rcgen::generate_simple_self_signed(vec![bind_ip.to_string(), "meldhop.local".into()])?;
+    let fingerprint_hex = meldhop_transfer::sha256_hex(key.cert.der());
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(tls_provider()))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![key.cert.der().clone()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(key.key_pair.serialize_der()).into(),
+        )?;
+    Ok((
+        fingerprint_hex,
+        tokio_rustls::TlsAcceptor::from(Arc::new(config)),
+    ))
 }
 
 fn hash_password(salt: &str, pw: &str) -> String {
@@ -626,8 +967,8 @@ fn stored_zip_total_len(files: &[SharedFileItem]) -> Option<u64> {
     (total <= MAX_ZIP_TOTAL_BYTES).then_some(total)
 }
 
-async fn stream_stored_zip(
-    stream: &mut TcpStream,
+async fn stream_stored_zip<S: AsyncWrite + Unpin>(
+    stream: &mut S,
     files: &[SharedFileItem],
     authorized: &impl Fn() -> bool,
 ) -> Result<()> {
@@ -771,18 +1112,59 @@ fn share_contents(cfg: &ShareConfig, base: &str, suffix: &str) -> String {
     html
 }
 
-fn page_shell(title: &str, body_html: &str) -> String {
+fn page_shell_for_scheme(
+    title: &str,
+    body_html: &str,
+    use_https: bool,
+    cert_fingerprint: Option<&str>,
+) -> String {
     let (before, after) = include_str!("../../web/portal/shell.html")
         .split_once("{{body}}")
         .unwrap();
+    let style_extra = "<style>\
+.mh-warn,.mh-tls{border-radius:12px;padding:10px 14px;margin-bottom:14px;font-size:13px;line-height:1.4;overflow-wrap:anywhere}\
+.mh-warn{background:#fff3cd;color:#5c3d00;border:1px solid #e6c665}\
+.mh-tls{background:#e7f0ff;color:#15366b;border:1px solid #9ab9ee}\
+@media(prefers-color-scheme:dark){\
+.mh-warn{background:#3d2f0a;color:#fde68a;border-color:#926f1d}\
+.mh-tls{background:#172947;color:#bfdbfe;border-color:#355996}}\
+.mh-fp{font-family:ui-monospace,Consolas,monospace;font-size:12px;word-break:break-all}\
+</style>";
     let head = before
         .replace("{{version}}", env!("CARGO_PKG_VERSION"))
-        .replace("{{title}}", &html_escape(title));
-    format!("{head}{body_html}{after}")
+        .replace("{{title}}", &html_escape(title))
+        .replace("</head>", &format!("{style_extra}</head>"));
+    let banner = if use_https {
+        let fp = html_escape(cert_fingerprint.unwrap_or(""));
+        format!(
+            "<div class=\"mh-tls\" role=\"status\"><strong>Encrypted local HTTPS</strong> \
+(self-signed certificate). Compare SHA-256 fingerprint with host: \
+<code class=\"mh-fp\">{fp}</code></div>"
+        )
+    } else {
+        "<div class=\"mh-warn\" role=\"alert\"><strong>Unencrypted local HTTP</strong> — \
+use only on trusted Wi-Fi or hotspot.</div>"
+            .to_owned()
+    };
+    let footer_text = if use_https {
+        "Direct over local Wi-Fi · Encrypted local HTTPS (self-signed certificate). Compare SHA-256 fingerprint with host."
+    } else {
+        "Direct over local Wi-Fi · Unencrypted local HTTP — use only on trusted Wi-Fi or hotspot."
+    };
+    let tail = after
+        .replace(
+            "Direct over local Wi-Fi · Unencrypted HTTP. Use only on a network you trust.",
+            footer_text,
+        )
+        .replace(
+            "</body>",
+            "<script>try{if(location.pathname.startsWith('/s/')){history.replaceState(null,'','/p/');}else if(location.hash){history.replaceState(null,'',location.pathname+location.search);}}catch{}</script></body>",
+        );
+    format!("{head}{banner}{body_html}{tail}")
 }
 
-async fn write_http_response(
-    stream: &mut TcpStream,
+async fn write_http_response<S: AsyncWrite + Unpin>(
+    stream: &mut S,
     status: &str,
     content_type: &str,
     extra_headers: &[String],
@@ -805,8 +1187,8 @@ Referrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nConnection: close\r\n",
     Ok(())
 }
 
-async fn read_http_request_head(
-    stream: &mut TcpStream,
+async fn read_http_request_head<S: AsyncRead + Unpin>(
+    stream: &mut S,
 ) -> Result<(String, String, HashMap<String, String>, Vec<u8>)> {
     let mut buf = Vec::with_capacity(2048);
     let mut chunk = [0u8; 1024];
@@ -837,8 +1219,8 @@ async fn read_http_request_head(
     Ok((method, target, headers, leftover))
 }
 
-async fn read_bounded_body(
-    stream: &mut TcpStream,
+async fn read_bounded_body<S: AsyncRead + Unpin>(
+    stream: &mut S,
     mut body: Vec<u8>,
     content_len: usize,
     limit: usize,
@@ -954,12 +1336,32 @@ fn download_decision(
 }
 
 async fn handle_client(
-    mut stream: TcpStream,
+    mut stream: ClientStream,
     peer_addr: SocketAddr,
     cfg: Arc<ShareConfig>,
     state: Arc<Mutex<ShareRuntimeState>>,
     stop_tx: watch::Sender<bool>,
 ) -> Result<()> {
+    let result = handle_client_inner(&mut stream, peer_addr, cfg, state, stop_tx).await;
+    let _ = timeout(Duration::from_secs(3), stream.shutdown()).await;
+    result
+}
+
+async fn handle_client_inner(
+    mut stream: &mut ClientStream,
+    peer_addr: SocketAddr,
+    cfg: Arc<ShareConfig>,
+    state: Arc<Mutex<ShareRuntimeState>>,
+    stop_tx: watch::Sender<bool>,
+) -> Result<()> {
+    let shell = |title: &str, body_html: &str| {
+        page_shell_for_scheme(
+            title,
+            body_html,
+            cfg.use_https,
+            cfg.cert_fingerprint.as_deref(),
+        )
+    };
     let (method, target, headers, leftover) = match read_http_request_head(&mut stream).await {
         Ok(req) => req,
         Err(_) => {
@@ -1016,7 +1418,7 @@ async fn handle_client(
         .map(|s| (s.active, s.approval_mode))
         .unwrap_or((false, ApprovalMode::ManualApprove));
     if !active || cfg.expires_at.is_some_and(|exp| Instant::now() >= exp) {
-        let html = page_shell(
+        let html = shell(
             "Link unavailable",
             "<h1>Share ended</h1><p>This link has expired or been stopped by the host.</p>",
         );
@@ -1031,7 +1433,7 @@ async fn handle_client(
     }
 
     let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
-    let base = format!("/s/{}", cfg.token);
+    let token_base = format!("/s/{}", cfg.token);
     let api = cfg.password_hash.is_none() && !cfg.files.is_empty();
     if api && method == "POST" && path == "/api/localsend/v2/prepare-download" {
         let (code, data) = match prepare_download(&cfg, &state, peer_addr.ip(), query).await {
@@ -1051,52 +1453,283 @@ async fn handle_client(
         let Some(idx) = idx else {
             return write_http_response(&mut stream, "404 Not Found", "text/plain", &[], b"").await;
         };
-        mapped = (format!("{base}/file"), format!("req={id}&i={idx}"));
+        mapped = (format!("{token_base}/file"), format!("req={id}&i={idx}"));
         (mapped.0.as_str(), mapped.1.as_str())
     } else {
         (path, query)
     };
-    if !path.starts_with(&base) {
-        return write_http_response(
-            &mut stream,
-            "404 Not Found",
-            "text/plain; charset=utf-8",
-            &[],
-            b"Not found",
-        )
-        .await;
-    }
-    let subpath = &path[base.len()..];
-    let provided_tok = path
-        .strip_prefix("/s/")
-        .and_then(|s| s.split('/').next())
-        .unwrap_or("");
-    if !meldhop_transfer::constant_time_eq_bytes(provided_tok.as_bytes(), cfg.token.as_bytes()) {
-        return write_http_response(
-            &mut stream,
-            "404 Not Found",
-            "text/plain; charset=utf-8",
-            &[],
-            b"Not found",
-        )
-        .await;
-    }
 
     let peer_ip = peer_addr.ip();
-    let authed = if cfg.password_hash.is_some() {
-        headers
-            .get("cookie")
-            .and_then(|c| extract_cookie(c, "meldhop_share"))
-            .is_some_and(|tok| {
-                state
-                    .lock()
-                    .map(|s| {
-                        s.auth_sessions.iter().any(|ok| {
-                            meldhop_transfer::constant_time_eq_bytes(ok.as_bytes(), tok.as_bytes())
-                        })
+    let incoming_session_tok = headers
+        .get("cookie")
+        .and_then(|c| extract_cookie(c, SESSION_COOKIE_NAME));
+
+    // One-time bootstrap exchange: trade /s/<token> for an HttpOnly; SameSite=Strict
+    // session cookie on Path=/ and redirect to /p/ so the secret leaves the URL bar,
+    // browser history, screenshots, and Referer headers immediately.
+    if method == "GET" && (path == token_base || path == format!("{token_base}/")) {
+        if is_prefetch_request(&headers) {
+            return write_http_response(&mut stream, "204 No Content", "text/plain", &[], b"")
+                .await;
+        }
+        let ua = headers.get("user-agent").map(String::as_str).unwrap_or("");
+        enum BootstrapOutcome {
+            Reuse,
+            Revoked,
+            Consumed,
+            Full,
+            Issued(String),
+        }
+        let outcome = {
+            let mut s = state
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Share unavailable"))?;
+            let existing = incoming_session_tok.and_then(|tok| {
+                s.portal_sessions
+                    .iter()
+                    .find(|ps| {
+                        ps.entry.peer_ip == peer_ip
+                            && meldhop_transfer::constant_time_eq_bytes(
+                                ps.cookie_token.as_bytes(),
+                                tok.as_bytes(),
+                            )
                     })
-                    .unwrap_or(false)
+                    .map(|ps| ps.entry.revoked)
+            });
+            match existing {
+                Some(false) => BootstrapOutcome::Reuse,
+                Some(true) => BootstrapOutcome::Revoked,
+                None if s.bootstrap_consumed
+                    && (s.approval_mode == ApprovalMode::ManualApprove || cfg.one_time) =>
+                {
+                    BootstrapOutcome::Consumed
+                }
+                None if s.portal_sessions.len() >= MAX_PORTAL_SESSIONS => BootstrapOutcome::Full,
+                None => {
+                    let cookie_tok = meldhop_transfer::random_token_hex(24)?;
+                    let sess_id = meldhop_transfer::random_token_hex(8)?;
+                    let now = now_unix_secs();
+                    let label = format!("Browser #{}", s.next_session_num);
+                    s.next_session_num += 1;
+                    s.bootstrap_consumed = true;
+                    let approved_at_secs =
+                        (s.approval_mode == ApprovalMode::AllowEveryone).then_some(now);
+                    s.portal_sessions.push(PortalSession {
+                        entry: BrowserSessionEntry {
+                            id: sess_id,
+                            label,
+                            peer_ip,
+                            client_hint: summarize_client(ua),
+                            connected_at_secs: now,
+                            approved_at_secs,
+                            request_id: None,
+                            revoked: false,
+                        },
+                        cookie_token: cookie_tok.clone(),
+                        pw_authed: cfg.password_hash.is_none(),
+                    });
+                    BootstrapOutcome::Issued(cookie_tok)
+                }
+            }
+        };
+        return match outcome {
+            BootstrapOutcome::Reuse => {
+                write_http_response(
+                    &mut stream,
+                    "303 See Other",
+                    "text/plain; charset=utf-8",
+                    &[format!("Location: {PORTAL_BASE}/")],
+                    b"",
+                )
+                .await
+            }
+            BootstrapOutcome::Issued(tok) => {
+                write_http_response(
+                    &mut stream,
+                    "303 See Other",
+                    "text/plain; charset=utf-8",
+                    &[
+                        session_cookie_header(SESSION_COOKIE_NAME, &tok, cfg.use_https),
+                        format!("Location: {PORTAL_BASE}/"),
+                    ],
+                    b"",
+                )
+                .await
+            }
+            BootstrapOutcome::Revoked => {
+                write_http_response(
+                    &mut stream,
+                    "403 Forbidden",
+                    "text/html; charset=utf-8",
+                    &[clear_cookie_header(SESSION_COOKIE_NAME, cfg.use_https)],
+                    shell(
+                        "Access revoked",
+                        "<h1>Access revoked</h1><p>The host ended this browser session.</p>",
+                    )
+                    .as_bytes(),
+                )
+                .await
+            }
+            BootstrapOutcome::Consumed => {
+                write_http_response(
+                    &mut stream,
+                    "410 Gone",
+                    "text/html; charset=utf-8",
+                    &[],
+                    shell(
+                        "Link already used",
+                        "<h1>Link already used</h1><p>This one-time link has already started a browser session. Ask the host to allow another browser or create a new link.</p>",
+                    )
+                    .as_bytes(),
+                )
+                .await
+            }
+            BootstrapOutcome::Full => {
+                write_http_response(
+                    &mut stream,
+                    "429 Too Many Requests",
+                    "text/plain; charset=utf-8",
+                    &[],
+                    b"Too many browser sessions",
+                )
+                .await
+            }
+        };
+    }
+
+    let is_portal = path == PORTAL_BASE || path.starts_with("/p/");
+    let (base, subpath, active_session_id, session_pw_authed) = if is_portal {
+        let Some(tok) = incoming_session_tok else {
+            return write_http_response(
+                &mut stream,
+                "403 Forbidden",
+                "text/html; charset=utf-8",
+                &[],
+                shell(
+                    "Session required",
+                    "<h1>Open link from host</h1><p>Scan the QR code or open the link from the host device to start a session.</p>",
+                )
+                .as_bytes(),
+            )
+            .await;
+        };
+        let lookup = state.lock().ok().and_then(|s| {
+            s.portal_sessions
+                .iter()
+                .find(|ps| {
+                    ps.entry.peer_ip == peer_ip
+                        && meldhop_transfer::constant_time_eq_bytes(
+                            ps.cookie_token.as_bytes(),
+                            tok.as_bytes(),
+                        )
+                })
+                .map(|ps| (ps.entry.id.clone(), ps.entry.revoked, ps.pw_authed))
+        });
+        let Some((sid, revoked, pw_ok)) = lookup else {
+            return write_http_response(
+                &mut stream,
+                "403 Forbidden",
+                "text/plain; charset=utf-8",
+                &[clear_cookie_header(SESSION_COOKIE_NAME, cfg.use_https)],
+                b"Invalid session",
+            )
+            .await;
+        };
+        if revoked {
+            return write_http_response(
+                &mut stream,
+                "403 Forbidden",
+                "text/html; charset=utf-8",
+                &[clear_cookie_header(SESSION_COOKIE_NAME, cfg.use_https)],
+                shell(
+                    "Access revoked",
+                    "<h1>Access revoked</h1><p>The host ended this browser session.</p>",
+                )
+                .as_bytes(),
+            )
+            .await;
+        }
+        (
+            PORTAL_BASE.to_owned(),
+            &path[PORTAL_BASE.len()..],
+            Some(sid),
+            pw_ok,
+        )
+    } else {
+        if !path.starts_with(&token_base) {
+            return write_http_response(
+                &mut stream,
+                "404 Not Found",
+                "text/plain; charset=utf-8",
+                &[],
+                b"Not found",
+            )
+            .await;
+        }
+        let provided_tok = path
+            .strip_prefix("/s/")
+            .and_then(|s| s.split('/').next())
+            .unwrap_or("");
+        if !meldhop_transfer::constant_time_eq_bytes(provided_tok.as_bytes(), cfg.token.as_bytes())
+        {
+            return write_http_response(
+                &mut stream,
+                "404 Not Found",
+                "text/plain; charset=utf-8",
+                &[],
+                b"Not found",
+            )
+            .await;
+        }
+        let sid_revoked = incoming_session_tok.and_then(|tok| {
+            state.lock().ok().and_then(|s| {
+                s.portal_sessions
+                    .iter()
+                    .find(|ps| {
+                        ps.entry.peer_ip == peer_ip
+                            && meldhop_transfer::constant_time_eq_bytes(
+                                ps.cookie_token.as_bytes(),
+                                tok.as_bytes(),
+                            )
+                    })
+                    .map(|ps| (ps.entry.id.clone(), ps.entry.revoked, ps.pw_authed))
             })
+        });
+        if matches!(sid_revoked, Some((_, true, _))) {
+            return write_http_response(
+                &mut stream,
+                "403 Forbidden",
+                "text/plain; charset=utf-8",
+                &[clear_cookie_header(SESSION_COOKIE_NAME, cfg.use_https)],
+                b"Access revoked",
+            )
+            .await;
+        }
+        let (sid, pw_ok) = match sid_revoked {
+            Some((id, _, ok)) => (Some(id), ok),
+            None => (None, false),
+        };
+        (token_base.clone(), &path[token_base.len()..], sid, pw_ok)
+    };
+
+    let authed = if cfg.password_hash.is_some() {
+        session_pw_authed
+            || headers
+                .get("cookie")
+                .and_then(|c| extract_cookie(c, SHARE_COOKIE_NAME))
+                .is_some_and(|tok| {
+                    state
+                        .lock()
+                        .map(|s| {
+                            s.auth_sessions.iter().any(|ok| {
+                                meldhop_transfer::constant_time_eq_bytes(
+                                    ok.as_bytes(),
+                                    tok.as_bytes(),
+                                )
+                            })
+                        })
+                        .unwrap_or(false)
+                })
     } else {
         true
     };
@@ -1107,7 +1740,7 @@ async fn handle_client(
                 &mut stream,
                 "303 See Other",
                 "text/plain; charset=utf-8",
-                &[format!("Location: {base}")],
+                &[format!("Location: {base}/")],
                 b"",
             )
             .await;
@@ -1119,7 +1752,7 @@ async fn handle_client(
                 .filter(|u| Instant::now() < *u)
         });
         if locked.is_some() {
-            let html = page_shell(
+            let html = shell(
                 "Too many attempts",
                 "<h1>Temporarily locked</h1><p>Too many wrong passwords. Wait a minute and retry.</p>",
             );
@@ -1140,14 +1773,18 @@ async fn handle_client(
             if let Ok(mut s) = state.lock() {
                 s.failed_auth.remove(&peer_ip);
                 s.auth_sessions.push(sess.clone());
+                if let Some(sid) = active_session_id.as_deref()
+                    && let Some(ps) = s.portal_sessions.iter_mut().find(|ps| ps.entry.id == sid)
+                {
+                    ps.pw_authed = true;
+                }
             }
-            let cookie =
-                format!("Set-Cookie: meldhop_share={sess}; Path={base}; HttpOnly; SameSite=Strict");
+            let cookie = session_cookie_header(SHARE_COOKIE_NAME, &sess, cfg.use_https);
             return write_http_response(
                 &mut stream,
                 "303 See Other",
                 "text/plain; charset=utf-8",
-                &[cookie, format!("Location: {base}")],
+                &[cookie, format!("Location: {base}/")],
                 b"",
             )
             .await;
@@ -1173,7 +1810,7 @@ async fn handle_client(
         } else {
             ("401 Unauthorized", "Wrong password. Please try again.")
         };
-        let html = page_shell(
+        let html = shell(
             "Password required",
             &format!(
                 "<h1>Protected share</h1><p class=\"err\">{msg}</p>\
@@ -1193,7 +1830,7 @@ async fn handle_client(
     }
 
     if !authed {
-        let html = page_shell(
+        let html = shell(
             "Password required",
             &format!(
                 "<h1>MeldHop Share</h1><p>Enter the password or PIN from the host device.</p>\
@@ -1218,7 +1855,7 @@ async fn handle_client(
             || s.browser_cookies.get(request_id).is_some_and(|expected| {
                 headers
                     .get("cookie")
-                    .and_then(|h| extract_cookie(h, "meldhop_browser"))
+                    .and_then(|h| extract_cookie(h, BROWSER_COOKIE_NAME))
                     .is_some_and(|got| {
                         meldhop_transfer::constant_time_eq_bytes(
                             expected.as_bytes(),
@@ -1253,7 +1890,7 @@ async fn handle_client(
 <p>The host must approve your request before downloading or uploading starts.</p>"
             ),
         };
-        let html = page_shell("Local share", &body_html);
+        let html = shell("Local share", &body_html);
         return write_http_response(
             &mut stream,
             "200 OK",
@@ -1270,7 +1907,7 @@ async fn handle_client(
                 &mut stream,
                 "303 See Other",
                 "text/plain; charset=utf-8",
-                &[format!("Location: {base}")],
+                &[format!("Location: {base}/")],
                 b"",
             )
             .await;
@@ -1287,6 +1924,12 @@ async fn handle_client(
                 if cfg.extended() {
                     s.browser_cookies
                         .insert(req_id.clone(), browser_cookie.clone());
+                }
+                if let Some(sid) = active_session_id.as_deref()
+                    && let Some(ps) = s.portal_sessions.iter_mut().find(|ps| ps.entry.id == sid)
+                {
+                    ps.entry.request_id = Some(req_id.clone());
+                    ps.entry.client_hint = summarize_client(ua);
                 }
                 s.requests.push(ShareRequestEntry {
                     id: req_id.clone(),
@@ -1308,13 +1951,14 @@ async fn handle_client(
             )
             .await;
         }
+        // Keep meldhop_browser as the first Set-Cookie header for compatibility with portal_tests.rs.
         return write_http_response(
             &mut stream,
             "303 See Other",
             "text/plain; charset=utf-8",
             &[
+                session_cookie_header(BROWSER_COOKIE_NAME, &browser_cookie, cfg.use_https),
                 format!("Location: {base}/wait?req={req_id}"),
-                format!("Set-Cookie: meldhop_browser={browser_cookie}; Path={base}; HttpOnly; SameSite=Strict"),
             ],
             b"",
         )
@@ -1323,7 +1967,8 @@ async fn handle_client(
 
     // A reverse-download grant never unlocks a browser session or its extra capabilities.
     if request_id.starts_with("ls-")
-        && !(path == format!("{base}/file") && target.starts_with("/api/localsend/v2/download?"))
+        && !(path == format!("{token_base}/file")
+            && target.starts_with("/api/localsend/v2/download?"))
     {
         return write_http_response(
             &mut stream,
@@ -1335,21 +1980,35 @@ async fn handle_client(
         .await;
     }
     if matches!(subpath, "/folder" | "/item" | "/media") {
-        return portal::route(
-            &mut stream,
-            &cfg,
-            &state,
-            portal::Request {
-                method: &method,
-                subpath,
-                query,
-                headers: &headers,
-                body: &body,
-                ip: peer_ip,
-                id: request_id,
-            },
-        )
-        .await;
+        return match &mut stream {
+            ClientStream::Plain(tcp) => {
+                portal::route(
+                    tcp,
+                    &cfg,
+                    &state,
+                    portal::Request {
+                        method: &method,
+                        subpath,
+                        query,
+                        headers: &headers,
+                        body: &body,
+                        ip: peer_ip,
+                        id: request_id,
+                    },
+                )
+                .await
+            }
+            ClientStream::Tls(_) => {
+                write_http_response(
+                    &mut stream,
+                    "501 Not Implemented",
+                    "text/plain; charset=utf-8",
+                    &[],
+                    b"Folder browsing and media remote are not available over HTTPS yet.",
+                )
+                .await
+            }
+        };
     }
     if subpath == "/wait" {
         let req_id = query_param(query, "req").unwrap_or("");
@@ -1366,7 +2025,7 @@ async fn handle_client(
         let (refresh_hdr, html) = match decision {
             Some(RequestDecision::Pending) => (
                 vec![format!("Refresh: 2; url={base}/wait?req={req_id}")],
-                page_shell(
+                shell(
                     "Waiting for approval",
                     &format!(
                         "<h1>Waiting for approval</h1><div class=\"file\">Match this code on the PC <strong>{}</strong></div><p>Approve this browser in MeldHop. This page updates automatically.</p>",
@@ -1381,11 +2040,11 @@ async fn handle_client(
                     String::new()
                 };
                 let h = share_contents(&cfg, &base, &req_suffix);
-                (Vec::new(), page_shell("Approved", &h))
+                (Vec::new(), shell("Approved", &h))
             }
             _ => (
                 Vec::new(),
-                page_shell(
+                shell(
                     "Denied",
                     "<h1>Request denied</h1><p>The host did not approve this download.</p>",
                 ),
@@ -1404,7 +2063,14 @@ async fn handle_client(
     // Re-evaluate live grants during transfers. An approval is never a blanket
     // permission to continue streaming after the user revokes the browser.
     let permitted = |s: &ShareRuntimeState| {
+        let session_revoked = active_session_id.as_deref().is_some_and(|sid| {
+            s.portal_sessions
+                .iter()
+                .find(|ps| ps.entry.id == sid)
+                .is_none_or(|ps| ps.entry.revoked)
+        });
         s.active
+            && !session_revoked
             && cfg.expires_at.is_none_or(|at| Instant::now() < at)
             && if s.approval_mode == ApprovalMode::AllowEveryone && !request_id.starts_with("ls-") {
                 true
@@ -1471,7 +2137,7 @@ async fn handle_client(
             .filter(|r| r.len() == 32 && r.bytes().all(|c| c.is_ascii_hexdigit()))
             .map(|r| format!("/wait?req={r}"))
             .unwrap_or_default();
-        let html = page_shell(
+        let html = shell(
             "Sent",
             &format!(
                 "<h1>Message sent</h1><div class=\"file\">{}</div>\
@@ -1596,7 +2262,7 @@ async fn handle_client(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {zip_len}\r\n\
 Content-Disposition: attachment; filename=\"meldhop-share.zip\"\r\n\
 X-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\n\
-Referrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
+Referrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nConnection: close\r\n\r\n"
             );
             stream.write_all(head.as_bytes()).await?;
             stream_stored_zip(&mut stream, &cfg.files, &authorized).await?;
@@ -1619,7 +2285,7 @@ Referrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
                 "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\
 Content-Disposition: attachment; filename=\"{}\"\r\n\
 X-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\n\
-Referrer-Policy: no-referrer\r\nConnection: close\r\n\r\n",
+Referrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nConnection: close\r\n\r\n",
                 item.size, item.ascii_download_name
             );
             stream.write_all(head.as_bytes()).await?;
@@ -1803,11 +2469,31 @@ mod tests {
 
             // Live flip to AllowEveryone without restarting the server
             s2.set_approval_mode(ApprovalMode::AllowEveryone);
-            let page = raw_http(addr2, &format!("GET {base2} HTTP/1.1\r\nHost: x\r\n\r\n")).await;
+            let boot = raw_http(addr2, &format!("GET {base2} HTTP/1.1\r\nHost: x\r\n\r\n")).await;
+            assert!(boot.starts_with("HTTP/1.1 303"));
+            assert!(boot.contains("Location: /p/"));
+            assert!(boot.contains("Referrer-Policy: no-referrer"));
+            assert!(boot.contains("Cache-Control: no-store"));
+            let cookie = boot
+                .split("Set-Cookie: ")
+                .nth(1)
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_owned();
+            assert!(boot.contains("HttpOnly; SameSite=Strict"));
+            let page = raw_http(
+                addr2,
+                &format!("GET /p/ HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\n\r\n"),
+            )
+            .await;
             assert!(page.contains("Download all (.zip)"));
+            assert!(page.contains("Unencrypted local HTTP"));
+            assert!(page.contains("history.replaceState"));
             let dl2 = raw_http(
                 addr2,
-                &format!("GET {base2}/file?i=1 HTTP/1.1\r\nHost: x\r\n\r\n"),
+                &format!("GET /p/file?i=1 HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\n\r\n"),
             )
             .await;
             assert!(dl2.starts_with("HTTP/1.1 200 OK"));
@@ -1815,7 +2501,7 @@ mod tests {
 
             let zip_raw = raw_http_bytes(
                 addr2,
-                &format!("GET {base2}/all.zip HTTP/1.1\r\nHost: x\r\n\r\n"),
+                &format!("GET /p/all.zip HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\n\r\n"),
             )
             .await;
             let split = zip_raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
@@ -1850,26 +2536,356 @@ mod tests {
         .unwrap();
         let (addr, base) = addr_from_url(&share.cfg.url);
         rt.block_on(async {
-            let page = raw_http(addr,&format!("GET {base} HTTP/1.1\r\nHost: test\r\n\r\n")).await;
+            let boot = raw_http(
+                addr,
+                &format!("GET {base} HTTP/1.1\r\nHost: test\r\n\r\n"),
+            )
+            .await;
+            assert!(boot.starts_with("HTTP/1.1 303"));
+            assert!(boot.contains("Location: /p/"));
+            assert!(boot.contains("Path=/; HttpOnly; SameSite=Strict"));
+            assert!(boot.contains("Referrer-Policy: no-referrer"));
+            assert!(boot.contains("Cache-Control: no-store"));
+            let cookie = boot
+                .split("Set-Cookie: ")
+                .nth(1)
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_owned();
+            // Second uncookied visit is blocked by single-use bootstrap consumption.
+            let second = raw_http(
+                addr,
+                &format!("GET {base} HTTP/1.1\r\nHost: test\r\n\r\n"),
+            )
+            .await;
+            assert!(second.starts_with("HTTP/1.1 410"));
+
+            let page = raw_http(
+                addr,
+                &format!("GET /p/ HTTP/1.1\r\nHost: test\r\nCookie: {cookie}\r\n\r\n"),
+            )
+            .await;
             assert!(!page.contains("example.org"));
-            let request = raw_http(addr,&format!("POST {base}/request HTTP/1.1\r\nHost: test\r\nContent-Length: 0\r\n\r\n")).await;
+            let request = raw_http(
+                addr,
+                &format!("POST /p/request HTTP/1.1\r\nHost: test\r\nCookie: {cookie}\r\nContent-Length: 0\r\n\r\n"),
+            )
+            .await;
             let id = request.split("/wait?req=").nth(1).unwrap().lines().next().unwrap();
             let note = "text=https%3A%2F%2Fexample.org";
-            let send = format!("POST {base}/note?req={id} HTTP/1.1\r\nHost: test\r\nContent-Length: {}\r\n\r\n{note}",note.len());
-            assert!(raw_http(addr,&send).await.starts_with("HTTP/1.1 403"));
-            share.set_decision(id,RequestDecision::Approved);
-            let page = raw_http(addr,&format!("GET {base}/wait?req={id} HTTP/1.1\r\nHost: test\r\n\r\n")).await;
+            let send = format!(
+                "POST /p/note?req={id} HTTP/1.1\r\nHost: test\r\nCookie: {cookie}\r\nContent-Length: {}\r\n\r\n{note}",
+                note.len()
+            );
+            assert!(raw_http(addr, &send).await.starts_with("HTTP/1.1 403"));
+            share.set_decision(id, RequestDecision::Approved);
+            let page = raw_http(
+                addr,
+                &format!("GET /p/wait?req={id} HTTP/1.1\r\nHost: test\r\nCookie: {cookie}\r\n\r\n"),
+            )
+            .await;
             assert!(page.contains("example.org/?a=&lt;private&gt;&amp;b=1"));
             assert!(page.contains(&format!("/upload?req={id}&name=")));
-            assert!(raw_http(addr,&send).await.contains("X-MeldHop-Accepted: note"));
-            let upload = format!("POST {base}/upload?req={id}&name=test.txt HTTP/1.1\r\nHost: test\r\nContent-Length: 5\r\n\r\nhello");
-            assert!(raw_http(addr,&upload).await.ends_with("\r\n\r\nOK"));
-            let received=share.drain_received();
-            assert_eq!(received.len(),2);
-            assert_eq!(received[0].title,"https://example.org");
-            assert_eq!(std::fs::read(received[1].path.as_ref().unwrap()).unwrap(),b"hello");
-            share.set_decision(id,RequestDecision::Denied);
-            assert!(raw_http(addr,&upload).await.starts_with("HTTP/1.1 403"));
+            assert!(raw_http(addr, &send).await.contains("X-MeldHop-Accepted: note"));
+            let upload = format!(
+                "POST /p/upload?req={id}&name=test.txt HTTP/1.1\r\nHost: test\r\nCookie: {cookie}\r\nContent-Length: 5\r\n\r\nhello"
+            );
+            assert!(raw_http(addr, &upload).await.ends_with("\r\n\r\nOK"));
+            let received = share.drain_received();
+            assert_eq!(received.len(), 2);
+            assert_eq!(received[0].title, "https://example.org");
+            assert_eq!(
+                std::fs::read(received[1].path.as_ref().unwrap()).unwrap(),
+                b"hello"
+            );
+            share.set_decision(id, RequestDecision::Denied);
+            assert!(raw_http(addr, &upload).await.starts_with("HTTP/1.1 403"));
+        });
+    }
+
+    #[test]
+    fn fingerprint_formatting_and_default_ttl() {
+        assert_eq!(DEFAULT_TTL, Duration::from_secs(15 * 60));
+        assert_eq!(format_fingerprint("a1b2c3"), "A1:B2:C3");
+        assert_eq!(format_fingerprint("aa:bb cc"), "AA:BB:CC");
+        assert_eq!(format_fingerprint("xyz"), "");
+        assert_eq!(format_fingerprint("abc"), "");
+        assert_eq!(
+            session_cookie_header("meldhop_session", "tok", false),
+            "Set-Cookie: meldhop_session=tok; Path=/; HttpOnly; SameSite=Strict"
+        );
+        assert_eq!(
+            session_cookie_header("meldhop_session", "tok", true),
+            "Set-Cookie: meldhop_session=tok; Path=/; HttpOnly; SameSite=Strict; Secure"
+        );
+    }
+
+    #[test]
+    fn bootstrap_token_single_use_access_log_and_revoke_all() {
+        let rt = Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("doc.txt");
+        std::fs::write(&f, "secret").unwrap();
+        let share = LanShareSession::start_internal(
+            &rt,
+            Ipv4Addr::LOCALHOST,
+            vec![f],
+            None,
+            ApprovalMode::ManualApprove,
+            false,
+            Some(DEFAULT_TTL),
+            ShareOptions::default(),
+        )
+        .unwrap();
+        let (addr, base) = addr_from_url(&share.cfg.url);
+        rt.block_on(async {
+            // Prefetch does not consume the bootstrap token.
+            let prefetch = raw_http(
+                addr,
+                &format!("GET {base} HTTP/1.1\r\nHost: x\r\nSec-Purpose: prefetch\r\n\r\n"),
+            )
+            .await;
+            assert!(prefetch.starts_with("HTTP/1.1 204"));
+            assert!(!share.snapshot().bootstrap_consumed);
+
+            // First real browser exchanges token for cookie and consumes token.
+            let first = raw_http(
+                addr,
+                &format!("GET {base} HTTP/1.1\r\nHost: x\r\nUser-Agent: Mozilla/5.0 Android Chrome/130.0\r\n\r\n"),
+            )
+            .await;
+            assert!(first.starts_with("HTTP/1.1 303"));
+            assert!(share.snapshot().bootstrap_consumed);
+            let cookie1 = first
+                .split("Set-Cookie: ")
+                .nth(1)
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_owned();
+
+            // Uncookied replay fails with 410 Gone.
+            let replay = raw_http(addr, &format!("GET {base} HTTP/1.1\r\nHost: x\r\n\r\n")).await;
+            assert!(replay.starts_with("HTTP/1.1 410"));
+
+            // Original browser can reload /p/ and /s/<token> cleanly.
+            let reload = raw_http(
+                addr,
+                &format!("GET /p/ HTTP/1.1\r\nHost: x\r\nCookie: {cookie1}\r\n\r\n"),
+            )
+            .await;
+            assert!(reload.starts_with("HTTP/1.1 200 OK"));
+            assert!(reload.contains("Unencrypted local HTTP"));
+            assert!(reload.contains("history.replaceState"));
+            let missing_cookie =
+                raw_http(addr, "GET /p/ HTTP/1.1\r\nHost: x\r\n\r\n").await;
+            assert!(missing_cookie.starts_with("HTTP/1.1 403"));
+
+            // Host can intentionally allow a second browser, then revoke individually or all.
+            share.allow_additional_browser();
+            let second = raw_http(addr, &format!("GET {base} HTTP/1.1\r\nHost: x\r\n\r\n")).await;
+            assert!(second.starts_with("HTTP/1.1 303"));
+            let cookie2 = second
+                .split("Set-Cookie: ")
+                .nth(1)
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_owned();
+
+            let sessions = share.snapshot().sessions;
+            assert_eq!(sessions.len(), 2);
+            assert_eq!(sessions[0].label, "Browser #1");
+            assert_eq!(sessions[0].client_hint, "Chrome on Android");
+
+            share.revoke_session(&sessions[0].id);
+            let revoked1 = raw_http(
+                addr,
+                &format!("GET /p/ HTTP/1.1\r\nHost: x\r\nCookie: {cookie1}\r\n\r\n"),
+            )
+            .await;
+            assert!(revoked1.starts_with("HTTP/1.1 403"));
+            let still_ok = raw_http(
+                addr,
+                &format!("GET /p/ HTTP/1.1\r\nHost: x\r\nCookie: {cookie2}\r\n\r\n"),
+            )
+            .await;
+            assert!(still_ok.starts_with("HTTP/1.1 200 OK"));
+
+            share.revoke_all_sessions();
+            let revoked2 = raw_http(
+                addr,
+                &format!("GET /p/ HTTP/1.1\r\nHost: x\r\nCookie: {cookie2}\r\n\r\n"),
+            )
+            .await;
+            assert!(revoked2.starts_with("HTTP/1.1 403"));
+            assert!(share.snapshot().sessions.iter().all(|s| s.revoked));
+        });
+    }
+
+    #[test]
+    fn https_mode_serves_tls_sets_secure_cookie_and_matches_fingerprint() {
+        use tokio_rustls::{
+            TlsConnector,
+            rustls::{
+                self,
+                client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+                pki_types::{CertificateDer, ServerName, UnixTime},
+            },
+        };
+
+        #[derive(Debug)]
+        struct PinVerifier(String);
+        impl ServerCertVerifier for PinVerifier {
+            fn verify_server_cert(
+                &self,
+                leaf: &CertificateDer<'_>,
+                _: &[CertificateDer<'_>],
+                _: &ServerName<'_>,
+                _: &[u8],
+                _: UnixTime,
+            ) -> std::result::Result<ServerCertVerified, rustls::Error> {
+                if meldhop_transfer::sha256_hex(leaf.as_ref()).eq_ignore_ascii_case(&self.0) {
+                    Ok(ServerCertVerified::assertion())
+                } else {
+                    Err(rustls::Error::General("fingerprint mismatch".into()))
+                }
+            }
+            fn verify_tls12_signature(
+                &self,
+                msg: &[u8],
+                cert: &CertificateDer<'_>,
+                sig: &rustls::DigitallySignedStruct,
+            ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+                rustls::crypto::verify_tls12_signature(
+                    msg,
+                    cert,
+                    sig,
+                    &tls_provider().signature_verification_algorithms,
+                )
+            }
+            fn verify_tls13_signature(
+                &self,
+                msg: &[u8],
+                cert: &CertificateDer<'_>,
+                sig: &rustls::DigitallySignedStruct,
+            ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+                rustls::crypto::verify_tls13_signature(
+                    msg,
+                    cert,
+                    sig,
+                    &tls_provider().signature_verification_algorithms,
+                )
+            }
+            fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+                tls_provider()
+                    .signature_verification_algorithms
+                    .supported_schemes()
+            }
+        }
+
+        let rt = Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("tls.txt");
+        std::fs::write(&f, "encrypted-bytes").unwrap();
+
+        // Extended folder mode honestly refuses HTTPS until portal.rs accepts generic streams.
+        assert!(
+            LanShareSession::start_internal_with_security(
+                &rt,
+                Ipv4Addr::LOCALHOST,
+                vec![],
+                None,
+                ApprovalMode::ManualApprove,
+                false,
+                Some(DEFAULT_TTL),
+                ShareOptions {
+                    folder: Some(dir.path().to_path_buf()),
+                    ..Default::default()
+                },
+                true,
+            )
+            .is_err()
+        );
+
+        let share = LanShareSession::start_internal_with_security(
+            &rt,
+            Ipv4Addr::LOCALHOST,
+            vec![f],
+            None,
+            ApprovalMode::AllowEveryone,
+            false,
+            Some(DEFAULT_TTL),
+            ShareOptions::default(),
+            true,
+        )
+        .unwrap();
+        let snap = share.snapshot();
+        assert!(snap.use_https);
+        let fp_hex = snap.cert_fingerprint_hex.clone().unwrap();
+        let fp_fmt = snap.cert_fingerprint.clone().unwrap();
+        assert_eq!(fp_hex.len(), 64);
+        assert_eq!(fp_fmt, format_fingerprint(&fp_hex));
+        assert!(snap.url.starts_with("https://"));
+        assert!(snap.url.ends_with(&format!("#fp={fp_hex}")));
+
+        let rest = share.cfg.url.strip_prefix("https://").unwrap();
+        let (hp, path) = rest.split_once('/').unwrap();
+        let addr: SocketAddr = hp.parse().unwrap();
+        let base = format!("/{path}");
+        let tls_cfg = rustls::ClientConfig::builder_with_provider(Arc::new(tls_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(PinVerifier(fp_hex)))
+            .with_no_client_auth();
+        let connector = TlsConnector::from(Arc::new(tls_cfg));
+
+        rt.block_on(async {
+            let fetch = |req: String| {
+                let c = connector.clone();
+                async move {
+                    let tcp = TcpStream::connect(addr).await.unwrap();
+                    let mut tls = c
+                        .connect(ServerName::from(IpAddr::V4(Ipv4Addr::LOCALHOST)), tcp)
+                        .await
+                        .unwrap();
+                    tls.write_all(req.as_bytes()).await.unwrap();
+                    let mut buf = String::new();
+                    tls.read_to_string(&mut buf).await.unwrap();
+                    buf
+                }
+            };
+            let boot = fetch(format!("GET {base} HTTP/1.1\r\nHost: x\r\n\r\n")).await;
+            assert!(boot.starts_with("HTTP/1.1 303"));
+            assert!(boot.contains("HttpOnly; SameSite=Strict; Secure"));
+            assert!(boot.contains("Referrer-Policy: no-referrer"));
+            assert!(boot.contains("Cache-Control: no-store"));
+            let cookie = boot
+                .split("Set-Cookie: ")
+                .nth(1)
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_owned();
+            let page = fetch(format!(
+                "GET /p/ HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\n\r\n"
+            ))
+            .await;
+            assert!(page.contains("Encrypted local HTTPS"));
+            assert!(page.contains(&fp_fmt));
+            assert!(!page.contains("Unencrypted local HTTP"));
+            let dl = fetch(format!(
+                "GET /p/file?i=0 HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\n\r\n"
+            ))
+            .await;
+            assert!(dl.starts_with("HTTP/1.1 200 OK"));
+            assert!(dl.ends_with("encrypted-bytes"));
         });
     }
 }

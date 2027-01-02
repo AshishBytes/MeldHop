@@ -4,7 +4,7 @@
 
 The receiver chooses the output path, binds a local IPv4 UDP socket, and creates a fresh certificate, private key and 32 random bytes using the platform random source through ring. A locally delivered JSON invitation contains `version` (1), `address` (IPv4:port string), `certificate` (DER octets) and `secret` (32 octets). The parser limits input to 8192 bytes. This file is a bearer credential. Anyone who copies it during the session can send a file. Deliver it over an authorized USB pairing channel for the demo and keep its containing directory private.
 
-The sender uses the invitation certificate as its sole TLS trust anchor, validates the fixed SAN `receiver.nexrelay.invalid` and negotiates ALPN `nexrelay/file/1`. The SAN is a TLS identity string and is never resolved. The client opens one bidirectional stream after the QUIC handshake. The receiver checks the secret in constant time. An unrelated certificate or another invitation's secret fails authentication. Early data is disabled.
+The sender uses the invitation certificate as its sole TLS trust anchor, validates the fixed SAN `receiver.meldhop.invalid` and negotiates ALPN `meldhop/file/1`. The SAN is a TLS identity string and is never resolved. The client opens one bidirectional stream after the QUIC handshake. The receiver checks the secret in constant time. An unrelated certificate or another invitation's secret fails authentication. Early data is disabled.
 
 ## Stream layout
 
@@ -24,9 +24,9 @@ Each receive invocation has a five-minute deadline. Unauthenticated handshake an
 
 TLS supplies channel integrity and confidentiality. SHA-256 provides an application-level check across reading, framing and staging. The digest is unkeyed and carries no independent identity guarantee.
 
-## Trusted sharing (`nexrelay/share/1` and `nexrelay/pair/1`)
+## Trusted sharing (`meldhop/share/1` and `meldhop/pair/1`)
 
-MeldHop intentionally preserves the legacy wire ALPNs (`nexrelay/file/1`, `nexrelay/share/1`, `nexrelay/pair/1`), TLS SNI (`receiver.nexrelay.invalid`), mDNS service (`_nexrelay._udp.local.`), and QR prefix (`nexrelay-pair:`) for full wire compatibility. After one-time QR enrollment (`nexrelay/pair/1`), both Windows and Android listen on UDP port `46272` with mutual TLS (`nexrelay/share/1`), pinning the paired peer's certificate. Each bidirectional stream begins with a 4-byte length-prefixed JSON `Share` frame bounded by `FRAME_LIMIT` (`262144` bytes):
+Starting in `v0.6.0`, MeldHop uses canonical wire ALPNs (`meldhop/file/1`, `meldhop/share/1`, `meldhop/pair/1`), TLS SNI (`receiver.meldhop.invalid`), mDNS service (`_meldhop._udp.local.`), and QR prefix (`meldhop-pair:`). After one-time QR enrollment (`meldhop/pair/1`), both Windows and Android listen on UDP port `46272` with mutual TLS (`meldhop/share/1`), pinning the paired peer's certificate. Each bidirectional stream begins with a 4-byte length-prefixed JSON `Share` frame bounded by `FRAME_LIMIT` (`262144` bytes):
 
 - `Probe`: reachability check; receiver confirms with `stored`.
 - `Text`: UTF-8 note or link (1–4096 bytes); receiver persists to inbox and confirms with `stored`.

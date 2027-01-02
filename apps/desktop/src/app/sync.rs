@@ -93,22 +93,20 @@ impl MeldHopApp {
                     .id_salt("folder_sync_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                                                let column = ui.available_width().min(800.);
+                        ui.set_width(column);
+                        ui.spacing_mut().item_spacing.y = SM;
+                        components::surface_card(&p).show(ui, |ui| self.sync_setup(ui));
+                        ui.add_space(MD);
                         components::surface_card(&p).show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            components::section_heading(
-                                ui,
-                                &p,
-                                "Automatic folder & camera sync",
-                                Some("Incremental Phone -> PC, PC -> Phone, or Two-way sync. Keep both preserves conflicts and archives replaced copies into .meldhop-versions/."),
-                            );
-                            ui.add_space(MD);
                             let mut enabled = self.auto_sync;
                             if components::toggle_switch(
                                 ui,
                                 &p,
                                 &mut enabled,
-                                "Sync active pairs automatically every 5 minutes",
-                                Some("Runs only while connected to the paired device."),
+                                "Sync automatically every 5 minutes",
+                                Some("Sync saved folders while connected. Leave off to use Sync now."),
                             ) {
                                 match storage::set_setting(
                                     &self.db,
@@ -128,248 +126,6 @@ impl MeldHopApp {
                                 }
                             }
                         });
-
-                        ui.add_space(MD);
-
-                        components::surface_card(&p).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                components::section_heading(
-                                    ui,
-                                    &p,
-                                    "Create folder sync pair",
-                                    None,
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if components::soft_button(
-                                            ui,
-                                            &p,
-                                            true,
-                                            "Camera & Screenshots preset",
-                                        )
-                                        .clicked()
-                                        {
-                                            let dest = crate::backup::default_backup_folder();
-                                            let _ = std::fs::create_dir_all(&dest);
-                                            self.sync_pc_folder_input =
-                                                dest.to_string_lossy().into_owned();
-                                            if let Some(pos) = self.phone_roots.iter().position(|r| {
-                                                let l = r.name.to_ascii_lowercase();
-                                                l.contains("camera")
-                                                    || l.contains("dcim")
-                                                    || l.contains("screenshot")
-                                            }) {
-                                                self.sync_phone_folder_idx = pos;
-                                            } else {
-                                                self.sync_phone_folder_idx = usize::MAX;
-                                                self.error_banner = "Grant a Camera or Screenshots folder on the phone first.".into();
-                                            }
-                                            self.sync_direction_idx = 1;
-                                            self.sync_conflict_idx = 3;
-                                        }
-                                    },
-                                );
-                            });
-                            ui.add_space(MD);
-
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new("PC folder:")
-                                        .role(Type::BodySm)
-                                        .color(p.on_surface_variant),
-                                );
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.sync_pc_folder_input)
-                                        .hint_text("Choose a local PC folder…")
-                                        .desired_width(FIELD),
-                                );
-                                if components::secondary_button(ui, &p, "Choose…").clicked()
-                                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
-                                {
-                                    self.sync_pc_folder_input =
-                                        folder.to_string_lossy().into_owned();
-                                }
-                            });
-                            ui.add_space(SM);
-
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new("Phone folder:")
-                                        .role(Type::BodySm)
-                                        .color(p.on_surface_variant),
-                                );
-                                if !self.phone_roots.is_empty() {
-                                    let current = self
-                                        .phone_roots
-                                        .get(self.sync_phone_folder_idx)
-                                        .map(|r| r.name.as_str())
-                                        .unwrap_or("Select phone folder");
-                                    egui::ComboBox::from_id_salt("sync_phone_root")
-                                        .selected_text(current)
-                                        .show_ui(ui, |ui| {
-                                            for (idx, r) in self.phone_roots.iter().enumerate() {
-                                                ui.selectable_value(
-                                                    &mut self.sync_phone_folder_idx,
-                                                    idx,
-                                                    &r.name,
-                                                );
-                                            }
-                                        });
-                                } else {
-                                    ui.label(
-                                        RichText::new("Grant a folder on Android first.")
-                                            .role(Type::BodySm)
-                                            .color(p.on_surface_variant),
-                                    );
-                                }
-                                if components::soft_button(
-                                    ui,
-                                    &p,
-                                    !self.phone_browse_loading
-                                        && self.peer_features.as_ref().is_some_and(|f| f.browse),
-                                    "Refresh folders",
-                                )
-                                .clicked()
-                                {
-                                    self.phone_roots.clear();
-                                    self.sync_phone_folder_idx = 0;
-                                    self.maybe_fetch_phone_roots(ui.ctx());
-                                }
-                            });
-                            ui.add_space(SM);
-
-                            let dirs = ["PC -> Phone", "Phone -> PC", "Two-way"];
-                            let policies = ["Keep newer", "Keep PC", "Keep phone", "Keep both"];
-                            let nets = ["Any local network", "Direct Hotspot / Ethernet only"];
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new("Direction:").role(Type::BodySm).color(p.on_surface_variant));
-                                egui::ComboBox::from_id_salt("sync_dir")
-                                    .selected_text(dirs[self.sync_direction_idx])
-                                    .show_ui(ui, |ui| {
-                                        for (i, d) in dirs.iter().enumerate() {
-                                            ui.selectable_value(
-                                                &mut self.sync_direction_idx,
-                                                i,
-                                                *d,
-                                            );
-                                        }
-                                    });
-                                ui.label(RichText::new("Conflicts:").role(Type::BodySm).color(p.on_surface_variant));
-                                egui::ComboBox::from_id_salt("sync_conflict")
-                                    .selected_text(policies[self.sync_conflict_idx])
-                                    .show_ui(ui, |ui| {
-                                        for (i, pol) in policies.iter().enumerate() {
-                                            ui.selectable_value(
-                                                &mut self.sync_conflict_idx,
-                                                i,
-                                                *pol,
-                                            );
-                                        }
-                                    });
-                                ui.label(RichText::new("Network:").role(Type::BodySm).color(p.on_surface_variant));
-                                egui::ComboBox::from_id_salt("sync_net_pref")
-                                    .selected_text(nets[self.sync_network_idx])
-                                    .show_ui(ui, |ui| {
-                                        for (i, n) in nets.iter().enumerate() {
-                                            ui.selectable_value(&mut self.sync_network_idx, i, *n);
-                                        }
-                                    });
-                            });
-                            ui.add_space(SM);
-
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new("Exclude:").role(Type::BodySm).color(p.on_surface_variant));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.sync_exclusions_input)
-                                        .hint_text("*.tmp,*.part,Thumbs.db")
-                                        .desired_width(SIDEBAR),
-                                );
-                                ui.label(RichText::new("Limit MB (0=unlimited):").role(Type::BodySm).color(p.on_surface_variant));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.sync_max_mb_input)
-                                        .desired_width(RAIL),
-                                );
-                            });
-                            ui.add_space(SM);
-                            components::toggle_switch(
-                                ui,
-                                &p,
-                                &mut self.sync_safe_delete,
-                                "Safe delete to .meldhop-versions/.trash",
-                                Some("Archive deleted copies safely instead of permanent deletion."),
-                            );
-                            ui.add_space(MD);
-
-                            let selected = self.phone_roots.get(self.sync_phone_folder_idx);
-                            let writable = self.sync_direction_idx == 1
-                                || selected.is_some_and(|r| r.writable)
-                                    && self.peer_features.as_ref().is_some_and(|f| f.browse_write);
-                            let allowed = self
-                                .peer_features
-                                .as_ref()
-                                .is_some_and(|f| f.sync_v2 && f.sync_digest && f.browse)
-                                && writable;
-                            if !allowed {
-                                ui.label(
-                                    RichText::new("Connect paired phone with folder access enabled (uploads also require writable folder permission).")
-                                        .role(Type::BodySm)
-                                        .color(p.on_surface_variant),
-                                );
-                                ui.add_space(XS);
-                            }
-                            if components::primary_button(
-                                ui,
-                                &p,
-                                allowed && selected.is_some(),
-                                "Save sync pair",
-                            )
-                            .clicked()
-                                && let Some(r) = selected
-                            {
-                                let pc_path = self.sync_pc_folder_input.trim().to_string();
-                                let (rid, rname) = (r.id.clone(), r.name.clone());
-                                let max_mb = self
-                                    .sync_max_mb_input
-                                    .trim()
-                                    .parse::<i64>()
-                                    .unwrap_or(0)
-                                    .max(0);
-                                let net_pref = if self.sync_network_idx == 1 {
-                                    "direct"
-                                } else {
-                                    "any"
-                                };
-                                if !Path::new(&pc_path).is_absolute()
-                                    || !Path::new(&pc_path).is_dir()
-                                    || rname.is_empty()
-                                {
-                                    self.error_banner =
-                                        "Choose both an existing PC folder and a phone folder."
-                                            .into();
-                                } else if let Err(e) = storage::insert_sync_pair_with_options(
-                                    &self.db,
-                                    &pc_path,
-                                    &rid,
-                                    &rname,
-                                    dirs[self.sync_direction_idx],
-                                    policies[self.sync_conflict_idx],
-                                    self.sync_exclusions_input.trim(),
-                                    max_mb,
-                                    net_pref,
-                                    self.sync_safe_delete,
-                                ) {
-                                    self.error_banner = e.to_string();
-                                } else {
-                                    self.sync_pairs =
-                                        storage::list_sync_pairs(&self.db).unwrap_or_default();
-                                    self.sync_pc_folder_input.clear();
-                                }
-                            }
-                        });
-
-                        ui.add_space(MD);
                         if !self.backup_status.is_empty() {
                             ui.label(
                                 RichText::new(&self.backup_status)
@@ -379,14 +135,8 @@ impl MeldHopApp {
                             ui.add_space(SM);
                         }
                         if self.sync_pairs.is_empty() {
-                            ui.label(
-                                RichText::new("No folder sync pairs configured yet.")
-                                    .role(Type::BodyMd)
-                                    .color(p.on_surface_variant),
-                            );
-                            return;
-                        }
-
+return;
+}
                         for pair in self.sync_pairs.clone() {
                             let stats = self
                                 .sync_stats_cache
@@ -416,15 +166,15 @@ impl MeldHopApp {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(
                                         RichText::new(format!(
-                                            "{}  →  {}",
-                                            pair.pc_folder, pair.phone_folder_name
+                                            "{}  {}  {}",
+                                            pair.pc_folder, match pair.direction.as_str() {"Phone -> PC" => "←","PC -> Phone" => "→",_=>"↔"}, pair.phone_folder_name
                                         ))
                                         .role(Type::TitleSm)
                                         .color(p.on_surface),
                                     );
                                     components::pill_badge(
                                         ui,
-                                        &pair.direction,
+                                        match pair.direction.as_str() {"Phone -> PC" => "Phone to PC","PC -> Phone" => "PC to phone",_=>"Both ways"},
                                         p.surface_container,
                                         p.primary,
                                         None,
@@ -508,5 +258,287 @@ impl MeldHopApp {
                         }
                     });
             });
+    }
+
+    fn sync_setup(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette;
+        ui.set_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("Set up folder sync")
+                    .role(Type::TitleMd)
+                    .color(p.on_surface),
+            );
+            if components::secondary_button(ui, &p, "Camera backup")
+                .on_hover_text(
+                    "Use the default backup location and a shared camera or screenshots folder.",
+                )
+                .clicked()
+            {
+                self.camera_backup_preset();
+            }
+        });
+        ui.add_space(XS);
+        let step = |ui: &mut egui::Ui, text: &str| {
+            ui.label(RichText::new(text).role(Type::TitleSm).color(p.on_surface));
+        };
+        step(ui, "1. Choose the folders");
+        let field_width = (ui.available_width() - 250. * text_scale_factor()).max(126.);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("On this PC");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.sync_pc_folder_input)
+                    .hint_text("Select a folder or paste its path")
+                    .desired_width(field_width),
+            );
+            if components::secondary_button(ui, &p, "Choose folder…").clicked()
+                && let Some(folder) = rfd::FileDialog::new().pick_folder()
+            {
+                self.sync_pc_folder_input = folder.to_string_lossy().into_owned();
+            }
+        });
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label("On phone");
+            let current = self
+                .phone_roots
+                .iter()
+                .find(|r| Some(&r.id) == self.sync_phone_folder_id.as_ref())
+                .map_or("Choose shared folder", |r| r.name.as_str());
+            let dropdown_width = field_width + 14.;
+            ui.add_enabled_ui(!self.phone_roots.is_empty(), |ui| {
+                egui::ComboBox::from_id_salt("sync_phone_root")
+                    .width(dropdown_width)
+                    .truncate()
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        for r in &self.phone_roots {
+                            ui.selectable_value(
+                                &mut self.sync_phone_folder_id,
+                                Some(r.id.clone()),
+                                &r.name,
+                            );
+                        }
+                    });
+            });
+            if components::secondary_button(ui, &p, "Refresh")
+                .on_hover_text("Refresh folders shared by the phone")
+                .clicked()
+                && !self.phone_browse_loading
+            {
+                self.phone_roots.clear();
+                self.maybe_fetch_phone_roots(ui.ctx());
+            }
+        });
+        if self.phone_roots.is_empty() {
+            ui.label(
+                RichText::new("On your phone, open Files → This device and grant a folder. Then select Refresh here.")
+                    .role(Type::BodySm)
+                    .color(p.on_surface_variant),
+            );
+        }
+        ui.add_space(XS);
+        step(ui, "2. Choose how files move");
+        let dirs = ["PC -> Phone", "Phone -> PC", "Two-way"];
+        let policies = ["Keep newer", "Keep PC", "Keep phone", "Keep both"];
+
+        ui.horizontal_wrapped(|ui| {
+            for (i, title) in ["PC to phone", "Phone to PC", "Both ways"]
+                .into_iter()
+                .enumerate()
+            {
+                if components::filter_pill(ui, &p, self.sync_direction_idx == i, title).clicked() {
+                    self.sync_direction_idx = i;
+                }
+            }
+        });
+        let description = match self.sync_direction_idx {
+            0 => "New and changed files on this PC are copied to the phone.",
+            1 => "New and changed files on the phone are copied to this PC.",
+            _ => "New and changed files on either device are copied to the other.",
+        };
+        ui.label(
+            RichText::new(description)
+                .role(Type::BodySm)
+                .color(p.on_surface_variant),
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.label("If both copies change");
+            egui::ComboBox::from_id_salt("sync_conflict")
+                .selected_text(policies[self.sync_conflict_idx])
+                .show_ui(ui, |ui| {
+                    for (i, pol) in policies.iter().enumerate() {
+                        ui.selectable_value(&mut self.sync_conflict_idx, i, *pol);
+                    }
+                });
+
+            ui.label(
+                RichText::new(if self.sync_conflict_idx == 3 {
+                    "Saves both versions."
+                } else {
+                    "May replace one version."
+                })
+                .role(Type::BodySm)
+                .color(p.on_surface_variant),
+            );
+        });
+        egui::CollapsingHeader::new("Advanced options")
+            .id_salt("sync_options")
+            .show(ui, |ui| self.advanced_sync_options(ui));
+        let selected = self
+            .phone_roots
+            .iter()
+            .find(|r| Some(&r.id) == self.sync_phone_folder_id.as_ref());
+        let writable = self.sync_direction_idx == 1
+            || selected.is_some_and(|r| r.writable)
+                && self.peer_features.as_ref().is_some_and(|f| f.browse_write);
+
+        let hint = if !self.is_peer_online() {
+            "Connect your phone to set up sync."
+        } else if !self
+            .peer_features
+            .as_ref()
+            .is_some_and(|f| f.sync_v2 && f.sync_digest && f.browse)
+        {
+            "Enable folder browsing on a phone with sync support."
+        } else if self.sync_pc_folder_input.trim().is_empty() {
+            "Choose a PC folder to continue."
+        } else if selected.is_none() {
+            "Choose a shared phone folder to continue."
+        } else if !writable {
+            "Allow edits to this folder on the phone, or choose Phone to PC."
+        } else if self
+            .sync_max_mb_input
+            .trim()
+            .parse::<u64>()
+            .map_or(true, |v| v > i64::MAX as u64)
+        {
+            "Enter a valid limit in Advanced options."
+        } else {
+            ""
+        };
+        if !hint.is_empty() {
+            ui.label(
+                RichText::new(hint)
+                    .role(Type::BodySm)
+                    .color(p.on_surface_variant),
+            );
+        }
+        if components::primary_button(ui, &p, hint.is_empty(), "Save folder sync").clicked()
+            && let Some(r) = selected
+        {
+            let pc_path = self.sync_pc_folder_input.trim().to_string();
+            let (rid, rname) = (r.id.clone(), r.name.clone());
+            let max_mb = self
+                .sync_max_mb_input
+                .trim()
+                .parse::<i64>()
+                .unwrap_or(0)
+                .max(0);
+            let net_pref = if self.sync_network_idx == 1 {
+                "direct"
+            } else {
+                "any"
+            };
+            if !Path::new(&pc_path).is_absolute()
+                || !Path::new(&pc_path).is_dir()
+                || rname.is_empty()
+            {
+                self.error_banner = "Choose both an existing PC folder and a phone folder.".into();
+            } else if let Err(e) = storage::insert_sync_pair_with_options(
+                &self.db,
+                &pc_path,
+                &rid,
+                &rname,
+                dirs[self.sync_direction_idx],
+                policies[self.sync_conflict_idx],
+                self.sync_exclusions_input.trim(),
+                max_mb,
+                net_pref,
+                self.sync_safe_delete,
+            ) {
+                self.error_banner = e.to_string();
+            } else {
+                self.sync_pairs = storage::list_sync_pairs(&self.db).unwrap_or_default();
+                self.sync_pc_folder_input.clear();
+                self.backup_status = if self.auto_sync {
+                    "Saved. Automatic sync is on."
+                } else {
+                    "Saved. Choose Sync now below to start copying."
+                }
+                .into();
+            }
+        }
+    }
+
+    fn camera_backup_preset(&mut self) {
+        let Some(root) = self.phone_roots.iter().find(|r| {
+            let name = r.name.to_ascii_lowercase();
+            ["camera", "dcim", "screenshot"]
+                .iter()
+                .any(|word| name.contains(word))
+        }) else {
+            self.error_banner = "Share a Camera or Screenshots folder on the phone first.".into();
+            return;
+        };
+        let dest = crate::backup::default_backup_folder();
+        if let Err(err) = std::fs::create_dir_all(&dest) {
+            self.error_banner = err.to_string();
+            return;
+        }
+        self.sync_pc_folder_input = dest.to_string_lossy().into_owned();
+        self.sync_phone_folder_id = Some(root.id.clone());
+        self.sync_direction_idx = 1;
+        self.sync_conflict_idx = 3;
+        self.sync_safe_delete = false;
+    }
+
+    fn advanced_sync_options(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette;
+        let nets = ["Any local network", "Direct hotspot or Ethernet only"];
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("Network")
+                    .role(Type::BodySm)
+                    .color(p.on_surface_variant),
+            );
+            egui::ComboBox::from_id_salt("sync_net_pref")
+                .selected_text(nets[self.sync_network_idx])
+                .show_ui(ui, |ui| {
+                    for (i, n) in nets.iter().enumerate() {
+                        ui.selectable_value(&mut self.sync_network_idx, i, *n);
+                    }
+                });
+        });
+        ui.add_space(SM);
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("Skip these file patterns")
+                    .role(Type::BodySm)
+                    .color(p.on_surface_variant),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut self.sync_exclusions_input)
+                    .hint_text("*.tmp,*.part,Thumbs.db")
+                    .desired_width(SIDEBAR),
+            );
+            ui.label(
+                RichText::new("Limit in MB (0 for unlimited)")
+                    .role(Type::BodySm)
+                    .color(p.on_surface_variant),
+            );
+            ui.add(egui::TextEdit::singleline(&mut self.sync_max_mb_input).desired_width(RAIL));
+        });
+        ui.add_space(SM);
+        components::toggle_switch(
+            ui,
+            &p,
+            &mut self.sync_safe_delete,
+            "Sync deletions",
+            Some(
+                "Move deleted copies to the versions trash. Leave off to keep files on the other device.",
+            ),
+        );
     }
 }

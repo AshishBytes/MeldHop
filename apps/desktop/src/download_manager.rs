@@ -101,7 +101,7 @@ struct WinHttpHandle(Hinternet);
 impl WinHttpHandle {
     fn new(handle: Hinternet, ctx: &str) -> Result<Self> {
         if handle.is_null() {
-            bail!("{ctx}: {}", std::io::Error::last_os_error());
+            bail!("{ctx}: {}", crate::updater::last_winhttp_error());
         }
         Ok(Self(handle))
     }
@@ -137,7 +137,7 @@ fn query_header_u32(request: Hinternet, level: Dword) -> Result<u32> {
     ensure!(
         ok != 0,
         "WinHttpQueryHeaders failed: {}",
-        std::io::Error::last_os_error()
+        crate::updater::last_winhttp_error()
     );
     Ok(val)
 }
@@ -583,13 +583,13 @@ pub(crate) fn run_download_internal(
     ensure!(
         sent != 0,
         "WinHttpSendRequest failed: {}",
-        std::io::Error::last_os_error()
+        crate::updater::last_winhttp_error()
     );
     let received = unsafe { WinHttpReceiveResponse(request.0, ptr::null_mut()) };
     ensure!(
         received != 0,
         "WinHttpReceiveResponse failed: {}",
-        std::io::Error::last_os_error()
+        crate::updater::last_winhttp_error()
     );
 
     let status = query_header_u32(request.0, WINHTTP_QUERY_STATUS_CODE)?;
@@ -661,7 +661,7 @@ pub(crate) fn run_download_internal(
         if ok == 0 {
             stream_err = Some(anyhow::anyhow!(
                 "Interrupted download: {}",
-                std::io::Error::last_os_error()
+                crate::updater::last_winhttp_error()
             ));
             break;
         }

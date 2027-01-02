@@ -1,5 +1,5 @@
 //! Modular extension registry for future non-QUIC-LAN transports.
-//! Active peer transfers use QUIC over mutual TLS (`nexrelay/share/1`).
+//! Active peer transfers use QUIC over mutual TLS (`meldhop/share/1`).
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FutureTransportKind {

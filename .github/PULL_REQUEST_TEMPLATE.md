@@ -43,4 +43,4 @@ List actual results and explain any skipped or blocked checks. For automation ch
 - [ ] Remote peers cannot select local filesystem paths and received files never overwrite existing files
 - [ ] Invitation secrets, private keys, OTPs, and file contents are excluded from logs and error banners
 - [ ] Receipts transition to `Delivered` only after verified storage completion
-- [ ] Legacy upgrade compatibility is preserved (`dev.nexrelay.sender`, wire ALPNs, Inno Setup `AppId`, migrations)
+- [ ] MeldHop identity & compatibility checks pass (`dev.meldhop.app`, `meldhop/*` ALPNs, Inno Setup `AppId`)
