@@ -151,7 +151,7 @@ To browse phone folders from Windows, grant a folder first under **Files** on An
 
 Sync checks file sizes and modification times. Changes replace temporary copies after a complete transfer, and deleted originals leave previous copies in the tab. Subfolders are browsable individually, one folder syncs at a time, and directories can list up to 2,000 items. Browser storage and [tab suspension](https://developer.chrome.com/docs/web-platform/page-lifecycle-api) can limit copying. For unattended two-way sync or keyboard and mouse control, use the paired apps.
 
-Open **Files › Link security** (or **Manage Wi-Fi link**) to enable optional self-signed HTTPS, inspect approved browsers, revoke a browser, or stop sharing. Already downloaded files remain with the recipient. An **Android host** can also create a temporary Web drop link for files, messages, and ZIP downloads; folder browsing and media remote require a Windows host.
+Open **Files › Link security** (or **Manage Wi-Fi link**) to enable optional self-signed HTTPS, inspect approved browsers, revoke a browser, or stop sharing. By default the temporary link uses **unencrypted HTTP**, so keep it private and use trusted Wi-Fi only; HTTPS currently supports file downloads, Web drop uploads, and notes (turn off **Share a folder** and **Offer a media remote** to enable HTTPS). Already downloaded files remain with the recipient. An **Android host** can also create a temporary Web drop link for files, messages, and ZIP downloads; folder browsing and media remote require a Windows host.
 
 </details>
 
