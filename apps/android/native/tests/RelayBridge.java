@@ -1,4 +1,4 @@
-package dev.nexrelay.sender;
+package dev.meldhop.app;
 
 import java.io.IOException;
 

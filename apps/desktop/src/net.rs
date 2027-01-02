@@ -216,8 +216,7 @@ pub fn spawn_pairing(
                 storage::read_credential("identity")?.context("missing PC identity")?;
             let pairing = Pairing::bind(&identity, address)?;
             let payload = format!(
-                // Legacy URI scheme preserved so existing paired NexRelay/MeldHop cameras scan cleanly.
-                "nexrelay-pair:{}",
+                "meldhop-pair:{}",
                 serde_json::to_string(&pairing.invitation)?
             );
             events.send(AppEvent::Qr(qrcode::QrCode::new(payload)?));

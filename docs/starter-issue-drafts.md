@@ -14,7 +14,7 @@ Run `cargo test --locked -p meldhop --test arguments`.
 ## 2. Give Android folder favorites a spoken action
 
 **Kotlin · Android accessibility**
-Edit `apps/android/app/src/main/java/dev/nexrelay/sender/FilesScreen.kt`. Find the star button in `browsePc` next to the `pc_fav_` preference.
+Edit `apps/android/app/src/main/java/dev/meldhop/app/FilesScreen.kt`. Find the star button in `browsePc` next to the `pc_fav_` preference.
 
 Add an accessible label that names the folder and says whether tapping will add or remove it from favorites. Update the label after a toggle. Keep the existing preference, star glyph and touch target. Use two folders to verify that enabling one leaves the other unchanged.
 

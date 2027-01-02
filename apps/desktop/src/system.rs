@@ -11,7 +11,6 @@ use std::{
 
 pub const STARTUP_RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 pub const STARTUP_VALUE_NAME: &str = "MeldHop";
-pub const LEGACY_STARTUP_VALUE_NAME: &str = "NexRelay";
 
 type Handle = *mut c_void;
 type Hwnd = Handle;
@@ -662,35 +661,11 @@ fn load_embedded_tray_icon() -> Option<Hicon> {
 
 pub fn is_startup_enabled() -> bool {
     is_startup_enabled_at(STARTUP_RUN_SUBKEY, STARTUP_VALUE_NAME)
-        || is_startup_enabled_at(STARTUP_RUN_SUBKEY, LEGACY_STARTUP_VALUE_NAME)
 }
 
 pub fn set_startup_enabled(enabled: bool) -> Result<()> {
     let exe = std::env::current_exe()?;
     set_startup_enabled_at(STARTUP_RUN_SUBKEY, STARTUP_VALUE_NAME, &exe, enabled)?;
-    // Clean up legacy NexRelay autorun entry when saving under MeldHop.
-    let _ = delete_startup_value_at(STARTUP_RUN_SUBKEY, LEGACY_STARTUP_VALUE_NAME);
-    Ok(())
-}
-
-fn delete_startup_value_at(subkey: &str, value_name: &str) -> Result<()> {
-    let sub_w = to_wide(subkey);
-    let val_w = to_wide(value_name);
-    let mut key: Hkey = ptr::null_mut();
-    let status = unsafe {
-        RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            sub_w.as_ptr(),
-            0,
-            KEY_WRITE | KEY_SET_VALUE,
-            &raw mut key,
-        )
-    };
-    if status != ERROR_SUCCESS || key.is_null() {
-        return Ok(());
-    }
-    let _guard = RegKeyGuard(key);
-    let _ = unsafe { RegDeleteValueW(key, val_w.as_ptr()) };
     Ok(())
 }
 

@@ -32,7 +32,7 @@ The script will:
 }
 
 $ErrorActionPreference = 'Continue'
-. "$env:LOCALAPPDATA\NexRelayBuild\env.ps1"
+. "$env:LOCALAPPDATA\MeldHopBuild\env.ps1"
 
 # Clean up any old test files
 Remove-Item .demo\from-phone.bin -ErrorAction SilentlyContinue
@@ -125,7 +125,7 @@ Write-Host "  Source: 1,114,112 bytes on Android" -ForegroundColor Gray
 # Start Windows receiver in background
 $receiverJob = Start-Job -ScriptBlock {
     param($localAppData, $windowsIP)
-    . "$localAppData\NexRelayBuild\env.ps1"
+    . "$localAppData\MeldHopBuild\env.ps1"
     Set-Location $using:PWD
     & .\target\release\meldhop.exe receive "${windowsIP}:46271" .demo/from-phone.bin .demo/windows.invite 2>&1
 } -ArgumentList $env:LOCALAPPDATA, $windowsIP
@@ -271,7 +271,7 @@ Write-Host "`n[6/9] Testing credential rejection..." -ForegroundColor Yellow
 # Start receiver
 $rejectRecv = Start-Job -ScriptBlock {
     param($localAppData, $windowsIP)
-    . "$localAppData\NexRelayBuild\env.ps1"
+    . "$localAppData\MeldHopBuild\env.ps1"
     Set-Location $using:PWD
     & .\target\release\meldhop.exe receive "${windowsIP}:46272" .demo/reject-test.bin .demo/reject.invite 2>&1
 } -ArgumentList $env:LOCALAPPDATA, $windowsIP

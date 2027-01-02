@@ -175,28 +175,15 @@ pub fn remember_ip(peer: &Peer, ip: std::net::Ipv4Addr) {
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub const CREDENTIAL_SERVICE: &str = "MeldHop";
-pub const LEGACY_CREDENTIAL_SERVICE: &str = "NexRelay";
 
 pub fn credential(name: &str) -> Result<keyring::Entry> {
     Ok(keyring::Entry::new(CREDENTIAL_SERVICE, name)?)
 }
 
-fn legacy_credential(name: &str) -> Result<keyring::Entry> {
-    Ok(keyring::Entry::new(LEGACY_CREDENTIAL_SERVICE, name)?)
-}
-
 pub fn read_credential<T: serde::de::DeserializeOwned>(name: &str) -> Result<Option<T>> {
     match credential(name)?.get_secret() {
         Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
-        Err(keyring::Error::NoEntry) => match legacy_credential(name)?.get_secret() {
-            Ok(bytes) => {
-                let parsed: T = serde_json::from_slice(&bytes)?;
-                let _ = credential(name).and_then(|entry| Ok(entry.set_secret(&bytes)?));
-                Ok(Some(parsed))
-            }
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(error) => Err(error.into()),
-        },
+        Err(keyring::Error::NoEntry) => Ok(None),
         Err(error) => Err(error.into()),
     }
 }
@@ -208,10 +195,6 @@ pub fn save_credential(name: &str, value: &impl serde::Serialize) -> Result<()> 
 
 pub fn delete_credential(name: &str) -> Result<()> {
     match credential(name)?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => {}
-        Err(error) => return Err(error.into()),
-    }
-    match legacy_credential(name)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(error) => Err(error.into()),
     }
@@ -401,60 +384,12 @@ pub fn resolve_app_root(exe_dir: Option<&Path>, local_app_data: Option<&Path>) -
     Ok(local.join("MeldHop"))
 }
 
-fn copy_dir_missing_filtered(src: &Path, dst: &Path, skip_db_root: bool) -> Result<()> {
-    fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        if skip_db_root
-            && (name_str == "inbox.sqlite3"
-                || name_str == "inbox.sqlite3-wal"
-                || name_str == "inbox.sqlite3-shm")
-        {
-            continue;
-        }
-        let target = dst.join(&name);
-        let file_type = entry.file_type()?;
-        if file_type.is_dir() {
-            copy_dir_missing_filtered(&entry.path(), &target, false)?;
-        } else if file_type.is_file() && !target.exists() {
-            fs::copy(entry.path(), &target)?;
-        }
-    }
-    Ok(())
-}
-
-/// Idempotently copies existing NexRelay user database, trusted device storage,
-/// and received files into `<local_app_data>/MeldHop` when `MeldHop/inbox.sqlite3`
-/// does not exist yet. Database files are copied last so interrupted runs resume cleanly.
-pub fn migrate_legacy_root(legacy_dir: &Path, new_dir: &Path) -> Result<bool> {
-    if !legacy_dir.join("inbox.sqlite3").is_file() || new_dir.join("inbox.sqlite3").exists() {
-        return Ok(false);
-    }
-    copy_dir_missing_filtered(legacy_dir, new_dir, true)?;
-    for suffix in ["inbox.sqlite3-wal", "inbox.sqlite3-shm", "inbox.sqlite3"] {
-        let src = legacy_dir.join(suffix);
-        let dst = new_dir.join(suffix);
-        if src.is_file() && !dst.exists() {
-            fs::copy(&src, &dst)?;
-        }
-    }
-    Ok(true)
-}
-
 pub fn app_root() -> Result<PathBuf> {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
-    let portable = exe_dir
-        .as_deref()
-        .is_some_and(|dir| dir.join("portable.txt").is_file());
     let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     let root = resolve_app_root(exe_dir.as_deref(), local_app_data.as_deref())?;
-    if !portable && let Some(local) = local_app_data.as_deref() {
-        let _ = migrate_legacy_root(&local.join("NexRelay"), &root);
-    }
     fs::create_dir_all(root.join("files"))?;
     Ok(root)
 }
@@ -1182,67 +1117,6 @@ mod tests {
 
         // Without portable.txt and without LOCALAPPDATA, resolution fails cleanly.
         assert!(resolve_app_root(None, None).is_err());
-    }
-
-    #[test]
-    fn migrate_legacy_root_copies_database_files_idempotently() {
-        let tmp = tempfile::tempdir().unwrap();
-        let legacy = tmp.path().join("NexRelay");
-        let modern = tmp.path().join("MeldHop");
-        fs::create_dir_all(legacy.join("files")).unwrap();
-        fs::create_dir_all(legacy.join("devices/peer1/files")).unwrap();
-        fs::write(legacy.join("inbox.sqlite3"), b"sqlite-legacy").unwrap();
-        fs::write(legacy.join("files/photo.png"), b"png-bytes").unwrap();
-        fs::write(legacy.join("devices/peer1/files/doc.pdf"), b"pdf-bytes").unwrap();
-
-        assert!(migrate_legacy_root(&legacy, &modern).unwrap());
-        assert_eq!(
-            fs::read(modern.join("inbox.sqlite3")).unwrap(),
-            b"sqlite-legacy"
-        );
-        assert_eq!(
-            fs::read(modern.join("files/photo.png")).unwrap(),
-            b"png-bytes"
-        );
-        assert_eq!(
-            fs::read(modern.join("devices/peer1/files/doc.pdf")).unwrap(),
-            b"pdf-bytes"
-        );
-
-        // Second run is idempotent and preserves edits in MeldHop without overwriting.
-        fs::write(modern.join("inbox.sqlite3"), b"sqlite-updated").unwrap();
-        assert!(!migrate_legacy_root(&legacy, &modern).unwrap());
-        assert_eq!(
-            fs::read(modern.join("inbox.sqlite3")).unwrap(),
-            b"sqlite-updated"
-        );
-    }
-
-    #[test]
-    fn migrate_legacy_root_recovers_after_partial_interruption() {
-        let tmp = tempfile::tempdir().unwrap();
-        let legacy = tmp.path().join("NexRelay");
-        let modern = tmp.path().join("MeldHop");
-        fs::create_dir_all(legacy.join("files")).unwrap();
-        fs::create_dir_all(modern.join("files")).unwrap();
-        fs::write(legacy.join("inbox.sqlite3"), b"sqlite-legacy").unwrap();
-        fs::write(legacy.join("inbox.sqlite3-wal"), b"wal-legacy").unwrap();
-        fs::write(legacy.join("files/a.png"), b"a").unwrap();
-        fs::write(legacy.join("files/b.png"), b"b").unwrap();
-        // Simulate interrupted prior run: one file copied, database not yet finalized.
-        fs::write(modern.join("files/a.png"), b"a-partial").unwrap();
-
-        assert!(migrate_legacy_root(&legacy, &modern).unwrap());
-        assert_eq!(fs::read(modern.join("files/a.png")).unwrap(), b"a-partial");
-        assert_eq!(fs::read(modern.join("files/b.png")).unwrap(), b"b");
-        assert_eq!(
-            fs::read(modern.join("inbox.sqlite3-wal")).unwrap(),
-            b"wal-legacy"
-        );
-        assert_eq!(
-            fs::read(modern.join("inbox.sqlite3")).unwrap(),
-            b"sqlite-legacy"
-        );
     }
 }
 

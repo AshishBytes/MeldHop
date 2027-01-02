@@ -103,7 +103,7 @@ try {
     $receipt = $process.StandardOutput.ReadToEnd().Trim()
     if ($process.ExitCode) { throw $process.StandardError.ReadToEnd() }
     $after = Get-LinkState
-    $source = Read-Phone @('run-as','dev.nexrelay.sender','sha256sum','files/hotspot-test.bin')
+    $source = Read-Phone @('run-as','dev.meldhop.app','sha256sum','files/hotspot-test.bin')
     $androidHash = ($source -split '\s+')[0].ToLowerInvariant()
     $windowsHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $output).Hash.ToLowerInvariant()
     $expectedPeer = [regex]::Escape($before.phoneAddress)

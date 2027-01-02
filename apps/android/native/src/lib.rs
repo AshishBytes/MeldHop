@@ -94,7 +94,7 @@ fn call_void(jvm: &JavaVM, target: &GlobalRef, method: &str, sig: &str, args: &[
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_safeClip(
+pub extern "system" fn Java_dev_meldhop_app_RelayBridge_safeClip(
     mut env: JNIEnv,
     _obj: JObject,
     value: JString,
@@ -167,7 +167,7 @@ fn call_str_returning_str(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_nexrelay_sender_SenderActivity_sendFile(
+pub extern "system" fn Java_dev_meldhop_app_SenderActivity_sendFile(
     mut env: JNIEnv,
     _activity: JObject,
     ticket: JString,
@@ -192,7 +192,7 @@ pub extern "system" fn Java_dev_nexrelay_sender_SenderActivity_sendFile(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_nexrelay_sender_SenderActivity_trustedCall(
+pub extern "system" fn Java_dev_meldhop_app_SenderActivity_trustedCall(
     mut env: JNIEnv,
     _activity: JObject,
     operation: JString,
@@ -234,7 +234,7 @@ pub extern "system" fn Java_dev_nexrelay_sender_SenderActivity_trustedCall(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_createIdentity(
+pub extern "system" fn Java_dev_meldhop_app_RelayBridge_createIdentity(
     mut env: JNIEnv,
     _obj: JObject,
     name: JString,
@@ -253,7 +253,7 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_createIdentity(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_peerFingerprint(
+pub extern "system" fn Java_dev_meldhop_app_RelayBridge_peerFingerprint(
     mut env: JNIEnv,
     _obj: JObject,
     peer_json: JString,
@@ -272,7 +272,7 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_peerFingerprint(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_pair(
+pub extern "system" fn Java_dev_meldhop_app_RelayBridge_pair(
     mut env: JNIEnv,
     _obj: JObject,
     identity_json: JString,
@@ -298,7 +298,7 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_pair(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_probePeer(
+pub extern "system" fn Java_dev_meldhop_app_RelayBridge_probePeer(
     mut env: JNIEnv,
     _obj: JObject,
     identity_json: JString,
@@ -346,7 +346,7 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_probePeer(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_sendShare(
+pub extern "system" fn Java_dev_meldhop_app_RelayBridge_sendShare(
     mut env: JNIEnv,
     _obj: JObject,
     transfer_id: jlong,
@@ -437,7 +437,7 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_sendShare(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_cancelTransfer(
+pub extern "system" fn Java_dev_meldhop_app_RelayBridge_cancelTransfer(
     _env: JNIEnv,
     _obj: JObject,
     transfer_id: jlong,
@@ -452,7 +452,7 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_cancelTransfer(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_startListener(
+pub extern "system" fn Java_dev_meldhop_app_RelayBridge_startListener(
     mut env: JNIEnv,
     _obj: JObject,
     identity_json: JString,
@@ -548,7 +548,7 @@ pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_startListener(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_stopListener(
+pub extern "system" fn Java_dev_meldhop_app_RelayBridge_stopListener(
     _env: JNIEnv,
     _obj: JObject,
     handle: jlong,
@@ -1288,7 +1288,7 @@ fn record_file(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_nexrelay_sender_RelayBridge_request(
+pub extern "system" fn Java_dev_meldhop_app_RelayBridge_request(
     mut env: JNIEnv,
     _obj: JObject,
     identity_json: JString,

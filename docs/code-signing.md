@@ -35,7 +35,7 @@ Before sideloading `meldhop-android-<tag>.apk`, inspect the embedded certificate
 apksigner verify --print-certs meldhop-android-<tag>.apk
 ```
 
-Confirm that the printed SHA-256 digest matches `D8:40:C6:B7:4B:30:75:16:08:90:CE:94:0B:D4:13:DE:50:40:BA:E1:D3:51:5A:EF:2A:E3:AD:D4:A1:0B:D9:1A`. Because this release key (and `dev.nexrelay.sender` application ID) stays pinned across updates, MeldHop upgrades install cleanly over NexRelay without clearing paired device trust or inbox data.
+Confirm that the printed SHA-256 digest matches `D8:40:C6:B7:4B:30:75:16:08:90:CE:94:0B:D4:13:DE:50:40:BA:E1:D3:51:5A:EF:2A:E3:AD:D4:A1:0B:D9:1A`. Starting in `v0.6.0`, Android uses the `dev.meldhop.app` application ID (earlier `v0.2.0`–`v0.5.1` builds used `dev.nexrelay.sender`, so moving to `v0.6.0` is a fresh install and requires pairing again).
 
 *(Note: Android's APK signing certificate is separate from MeldHop's per-device mTLS identity keys, which are generated locally on each device and wrapped inside Android Keystore / Windows Credential Manager.)*
 

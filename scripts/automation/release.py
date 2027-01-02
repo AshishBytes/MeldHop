@@ -105,7 +105,7 @@ def source(root, tag):
     require(one(r"""^\s*versionName\s+['"]([^'"]+)['"]\s*$""", gradle, "versionName") == value,
             "Android versionName mismatch")
     require(one(r"""^\s*applicationId\s+['"]([^'"]+)['"]\s*$""", gradle, "applicationId")
-            == "dev.nexrelay.sender", "Android identity mismatch")
+            == "dev.meldhop.app", "Android identity mismatch")
     rc = read("apps/desktop/meldhop.rc")
     require(max(numeric[:3]) <= 65535, "Windows version components exceed 16 bits")
     for key in ("FileVersion", "ProductVersion"):

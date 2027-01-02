@@ -128,7 +128,7 @@ jobs:
         run: |
           cargo build --locked -p meldhop-android
           javac -d "$RUNNER_TEMP/bridge" apps/android/native/tests/RelayBridge.java
-          java -Xcheck:jni -Djava.library.path=target/debug -cp "$RUNNER_TEMP/bridge" dev.nexrelay.sender.RelayBridge
+          java -Xcheck:jni -Djava.library.path=target/debug -cp "$RUNNER_TEMP/bridge" dev.meldhop.app.RelayBridge
       - name: Build ARM64 JNI and debug APK
         run: bash scripts/automation/android.sh debug
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

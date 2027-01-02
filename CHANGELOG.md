@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-02
+
+Fresh **MeldHop** identity everywhere (`dev.meldhop.app`, `meldhop/*` wire ALPNs, `_meldhop._udp.local.`, `meldhop-pair:`, fresh Windows installer GUID), portrait-locked QR scanner, and Android UI polish.
+
+### Changed
+- **Full MeldHop identity migration (breaking):** Renamed Android `applicationId`/`namespace`/package/provider/JNI exports from `dev.nexrelay.sender` to `dev.meldhop.app`, Keystore alias to `meldhop.device.storage`, wire ALPNs to `meldhop/file/1`, `meldhop/share/1`, `meldhop/pair/1`, server name to `receiver.meldhop.invalid`, mDNS service to `_meldhop._udp.local.`, pairing QR URI scheme to `meldhop-pair:`, and Windows Inno Setup `AppId` to a fresh GUID (`{680A4940-E459-4923-8AD2-17414AB67CA8}`).
+- Removed legacy `NexRelay` fallback/migration code across Android and Windows. Because `dev.meldhop.app` is a new Android application ID and uses `meldhop/*` wire identifiers, **update both Windows and Android to `v0.6.0+` and pair again** (uninstall any older `dev.nexrelay.sender` APK if you no longer need it).
+
+### Fixed
+- **Portrait-locked QR scanner (`QrCaptureActivity`):** Scanning a pairing QR code on Android no longer tilts sideways into landscape.
+- **Settings Accent swatch circles:** Restored full `48 dp` width/height on all 6 color swatches alongside the full `Custom` button.
+- **`Files` segmented tabs:** Tightened tab padding so all 4 tabs (`This device`, `Paired PC`, `Folder sync`, `Downloads`) fit visibly at `1080×2400 @ 450 dpi`.
+
+### Known Issues
+- Windows installers and executables remain unsigned; verify `SHA256SUMS.txt` and GitHub build provenance attestations before running.
+- Android Core releases omit contacts, call logs, notification listener, and DND integration; build the `full` flavor from source if you need those features.
+
 ## [0.5.1] - 2027-01-02
 
 Fixes incoming LocalSend HTTPS on Android 12+ and simplifies first-time Android flows with clearer defaults and collapsible advanced options.
@@ -213,6 +230,7 @@ Customize your workspace on Windows and Android, with fixes for folder access, r
 
 ## Version History
 
+- **0.6.0** (2027-01-02): Full MeldHop identity (`dev.meldhop.app`, `meldhop/*` ALPNs, fresh installer GUID), portrait-locked QR scanner, Accent swatch & Files tab fixes
 - **0.5.1** (2027-01-02): Android LocalSend HTTPS `DIGEST_NONE` fix, Wi-Fi link interface ranking & theming, accent/inset layout fixes, and simpler progressive-disclosure Android UX
 - **0.5.0** (2027-01-02): MeldHop Web no-install workspace, PC Web drop (folder browse, tab sync, media remote), LocalSend v2 HTTPS/PIN/multi-recipient/reverse-downloads, Android phone layout refresh, comparison README, and synchronized updates
 - **0.4.0** (2027-01-02): LocalSend v2 discovery and transfer engine, two-way Wi-Fi Web drop portal, Android APK sharing, Easy Access/Accessibility hub, Option E workspace, and Files explorer redesign

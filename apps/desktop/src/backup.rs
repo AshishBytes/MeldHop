@@ -23,7 +23,6 @@ use std::{
 };
 
 const VERSIONS_DIR: &str = ".meldhop-versions";
-const LEGACY_VERSIONS_DIR: &str = ".nexrelay-versions";
 const TRASH_DIR: &str = ".trash";
 const MIN_FREE_MARGIN_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -73,12 +72,7 @@ impl SyncReport {
 
 pub fn default_backup_folder() -> PathBuf {
     if let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
-        let modern = profile.join("Pictures").join("MeldHop Sync");
-        let legacy = profile.join("Pictures").join("NexRelay Sync");
-        if !modern.exists() && legacy.exists() {
-            return legacy;
-        }
-        return modern;
+        return profile.join("Pictures").join("MeldHop Sync");
     }
     PathBuf::from("MeldHop Sync")
 }
@@ -198,13 +192,10 @@ pub fn should_exclude(rel_path: &str, exclusions: &str) -> bool {
     let normalized = rel_path.replace('\\', "/");
     if normalized
         .split('/')
-        .any(|p| p.starts_with(".meldhop-stage-") || p.starts_with(".nexrelay-stage-"))
+        .any(|p| p.starts_with(".meldhop-stage-"))
         || normalized == VERSIONS_DIR
         || normalized.starts_with(&format!("{VERSIONS_DIR}/"))
         || normalized.split('/').any(|seg| seg == VERSIONS_DIR)
-        || normalized == LEGACY_VERSIONS_DIR
-        || normalized.starts_with(&format!("{LEGACY_VERSIONS_DIR}/"))
-        || normalized.split('/').any(|seg| seg == LEGACY_VERSIONS_DIR)
     {
         return true;
     }
@@ -1432,7 +1423,7 @@ async fn two_way_sync_conflicts_exclusions_versions_and_revocation() -> Result<(
     let second = run_sync_with_backend(&backend, &db, &pair, &stop, &events).await?;
     assert_eq!((second.copied_to_pc, second.uploaded_to_phone), (0, 0));
     assert!(!phone_dir.join("shared (1).txt").exists());
-    // Safe deletion: removing sub/shot.png from phone moves PC copy into .nexrelay-versions/.trash & restores cleanly.
+    // Safe deletion: removing sub/shot.png from phone moves PC copy into .meldhop-versions/.trash & restores cleanly.
     fs::remove_file(phone_dir.join("sub/shot.png"))?;
     let report2 = run_sync_with_backend(&backend, &db, &pair, &stop, &events).await?;
     assert_eq!(report2.trashed, 1);

@@ -4,13 +4,12 @@ MeldHop (*Your devices. One workspace.*) moves personal files, messages, folders
 
 Support both `"Resume MeldHop"` and `"Resume NexRelay"` recovery commands by reading [the active checkpoint](docs/roadmap.md#active-execution-checkpoint) and reconciling against the working tree.
 
-### Intentional legacy identifiers preserved for backward compatibility
+### MeldHop identity (v0.6.0+)
 
-- Android `applicationId` / namespace / authority: `dev.nexrelay.sender`, `dev.nexrelay.sender.fileprovider`, Keystore alias `nexrelay.device.storage`, JNI prefix `Java_dev_nexrelay_sender_*`.
-- Wire/mDNS identifiers: `nexrelay/file/1`, `nexrelay/share/1`, `nexrelay/pair/1`, `receiver.nexrelay.invalid`, `_nexrelay._udp.local.`, and `nexrelay-pair:` QR prefix (also accepting `meldhop-pair:`).
-- Windows Inno Setup upgrade `AppId={{8D6D473A-89F1-4E53-A1C9-6F7204D4890B}}`.
-- Idempotent migrations: `%LOCALAPPDATA%\NexRelay` -> `%LOCALAPPDATA%\MeldHop`, Credential Manager `"NexRelay"` -> `"MeldHop"`, HKCU Run `"NexRelay"` -> `"MeldHop"`, Android SQLite `nexrelay<scope>.sqlite3` -> `meldhop<scope>.sqlite3`.
-- External toolchain directory (`%LOCALAPPDATA%\NexRelayBuild`) and GitHub remote repository URLs remain unchanged until moved separately.
+- Android `applicationId` / namespace / authority: `dev.meldhop.app`, `dev.meldhop.app.fileprovider`, Keystore alias `meldhop.device.storage`, JNI prefix `Java_dev_meldhop_app_*`.
+- Wire/mDNS identifiers: `meldhop/file/1`, `meldhop/share/1`, `meldhop/pair/1`, `receiver.meldhop.invalid`, `_meldhop._udp.local.`, and `meldhop-pair:` QR prefix.
+- Windows Inno Setup `AppId={{680A4940-E459-4923-8AD2-17414AB67CA8}}`.
+- Local toolchain directory: `%LOCALAPPDATA%\MeldHopBuild` (`env.ps1`). Historical `v0.1.0`–`v0.5.1` entries in `CHANGELOG.md` and `docs/roadmap.md` remain as recorded.
 
 ## All-phase execution mode
 
@@ -40,7 +39,7 @@ Read [the active checkpoint](docs/roadmap.md#active-execution-checkpoint) first.
 - M1 passed on physical devices. Preserve the CLI harness and use [hotspot-test.md](docs/hotspot-test.md) for regressions. Use [trusted-sharing.md](docs/trusted-sharing.md) for paired app acceptance, mapping older Inbox labels to the current Workspace. Test the actual Windows picker or drop target and Send button. A direct Rust call or manual database insert cannot establish UI acceptance.
 - Read [architecture.md](docs/architecture.md) for platform boundaries. Some future-tense sections describe the M1 implementation. Inspect existing Kotlin, JNI, Rust and SQLite paths before adding equivalents. Preserve the installed user's identity and migrate stored records safely.
 - Follow [protocol.md](docs/protocol.md). Keep the legacy single-file protocol separate from pairing and trusted sharing while respecting their shared file limit. Reuse existing Share variants, pinning, bounds and receipt semantics. Implement the M4 recovery primitives before automatic file retries or sync. Test lost acknowledgments, duplicate delivery and restarts. A disconnected send with unknown receipt must be reconciled before retry.
-- Use the documented Windows GNU setup when applicable. Check for the local NexRelayBuild env.ps1 and installed NDK path before building. Preserve the LLVM-MinGW and LLD setup for Windows and isolate Android builds from Windows linker overrides. Follow [code-signing.md](docs/code-signing.md) for release verification. A debug APK build is development evidence only.
+- Use the documented Windows GNU setup when applicable. Check for the local MeldHopBuild env.ps1 and installed NDK path before building. Preserve the LLVM-MinGW and LLD setup for Windows and isolate Android builds from Windows linker overrides. Follow [code-signing.md](docs/code-signing.md) for release verification. A debug APK build is development evidence only.
 
 ### 1. Figma parity, Windows first
 

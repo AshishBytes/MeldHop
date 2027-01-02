@@ -58,7 +58,7 @@ def check_cert(output, expected):
 
 def apk_metadata(badging, value, code):
     package = one(r"^package: (.*)$", badging, "APK package")
-    for name, expected in (("name", "dev.nexrelay.sender"), ("versionCode", str(code)), ("versionName", value)):
+    for name, expected in (("name", "dev.meldhop.app"), ("versionCode", str(code)), ("versionName", value)):
         require(one(rf"(?:^| ){name}='([^']+)'", package, name) == expected, f"Incorrect APK {name}")
     require(one(r"^native-code:\s+(.+)$", badging, "native ABI").strip() == "'arm64-v8a'", "Wrong APK ABI")
 
