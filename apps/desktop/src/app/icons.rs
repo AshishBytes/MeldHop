@@ -42,6 +42,8 @@ pub enum IconKind {
     Stop,
     Copy,
     ArrowDown,
+    Reply,
+    Trash,
 }
 
 pub fn paint_icon(p: &Painter, r: Rect, kind: IconKind, color: Color32) {
@@ -440,6 +442,24 @@ pub fn paint_icon(p: &Painter, r: Rect, kind: IconKind, color: Color32) {
                 (6.2, 16.5),
                 (8.5, 16.5),
             ]);
+        }
+        Reply => {
+            line(&[(10., 5.), (4., 10.), (10., 15.)]);
+            line(&[
+                (4., 10.),
+                (14., 10.),
+                (17., 11.),
+                (19., 13.),
+                (20., 16.),
+                (20., 19.),
+            ]);
+        }
+        Trash => {
+            line(&[(4., 6.), (20., 6.)]);
+            line(&[(9., 6.), (9., 3.), (15., 3.), (15., 6.)]);
+            line(&[(6., 6.), (7., 20.), (17., 20.), (18., 6.)]);
+            line(&[(10., 10.), (10., 16.)]);
+            line(&[(14., 10.), (14., 16.)]);
         }
         ArrowDown => {
             line(&[(12., 4.5), (12., 19.)]);

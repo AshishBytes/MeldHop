@@ -1,20 +1,14 @@
 package dev.meldhop.app
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.ClipboardManager
 import android.net.Uri
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
-import android.widget.ArrayAdapter
 import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
-import org.json.JSONObject
 import java.io.File
 
 enum class FilesSubTab(val label: String) {
@@ -47,10 +41,6 @@ class FilesScreen(
     private val sessionRevokedRoots: MutableList<SafVault.GrantedRoot>,
     private val cb: FilesCallbacks
 ) {
-    private var browseFilter = "All"
-    private var browseSort = "Name"
-    private var browseFavoritesOnly = false
-
     fun render(
         container: LinearLayout,
         theme: ColorScheme,
@@ -88,7 +78,7 @@ class FilesScreen(
                 else "PC is currently offline. Connect on local Wi-Fi or hotspot to browse."
             ))
             addView(UiKit.primaryButton(activity, theme, "Browse PC folders", enabled = browseOk) {
-                browsePc(theme = theme)
+                PcFolderBrowser(activity, engine, theme, cb).show()
             }, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = d(Dimen.sm) })
@@ -259,6 +249,14 @@ class FilesScreen(
         }
     }
 
+    private var syncRoots = emptyList<SafVault.GrantedRoot>()
+    private var syncStore: InboxStore? = null
+    private var selectedRoot: String? = null
+    private var directionIndex = 0
+    private var policyIndex = 0
+
+    fun syncNeedsRefresh() = syncStore !== engine.store || syncRoots != engine.saf.listRoots()
+
     private fun renderFolderSync(container: LinearLayout, theme: ColorScheme) {
         val d = { v: Int -> UiDraw.dp(activity, v) }
         container.addView(UiKit.surfaceCard(
@@ -283,6 +281,13 @@ class FilesScreen(
         ).apply { bottomMargin = d(Dimen.md) })
 
         val roots = engine.saf.listRoots()
+        if (syncStore !== engine.store) {
+            selectedRoot = null
+            directionIndex = 0
+            policyIndex = 0
+        }
+        syncStore = engine.store
+        syncRoots = roots
         container.addView(UiKit.surfaceCard(activity, theme) {
             addView(TextView(activity).apply {
                 text = "Phone sync preference"
@@ -300,57 +305,46 @@ class FilesScreen(
                     cb.onSubTabChanged(FilesSubTab.THIS_DEVICE)
                 })
             } else {
-                fun spinnerAdapter(items: List<String>) =
-                    object : ArrayAdapter<String>(activity, android.R.layout.simple_spinner_item, items) {
-                        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-                            val tv = super.getView(position, convertView, parent) as TextView
-                            tv.minimumHeight = d(Dimen.target)
-                            tv.setTextColor(theme.onSurface)
-                            tv.role(Type.BodyMd)
-                            tv.setPadding(d(Dimen.md), d(Dimen.md), d(Dimen.md), d(Dimen.md))
-                            return tv
-                        }
-                        override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View {
-                            val tv = super.getDropDownView(position, convertView, parent) as TextView
-                            tv.minimumHeight = d(Dimen.target)
-                            tv.setBackgroundColor(theme.surface)
-                            tv.setTextColor(theme.onSurface)
-                            tv.role(Type.BodyMd)
-                            tv.setPadding(d(Dimen.lg), d(Dimen.md), d(Dimen.lg), d(Dimen.md))
-                            return tv
-                        }
-                    }
-
                 val dirs = listOf("Phone -> PC", "PC -> Phone", "Two-way")
                 val policies = listOf("Keep both", "Keep newer", "Keep phone", "Keep PC")
-
-                val rootSpin = Spinner(activity).apply {
-                    background = UiDraw.card(activity, theme.surface, theme.outlineVariant, Dimen.bubble)
-                    adapter = spinnerAdapter(roots.map { it.name })
-                }
-                val dirSpin = Spinner(activity).apply {
-                    background = UiDraw.card(activity, theme.surface, theme.outlineVariant, Dimen.bubble)
-                    adapter = spinnerAdapter(dirs)
-                }
-                val policySpin = Spinner(activity).apply {
-                    background = UiDraw.card(activity, theme.surface, theme.outlineVariant, Dimen.bubble)
-                    adapter = spinnerAdapter(policies)
-                }
-                for ((lbl, spin) in listOf("Phone folder" to rootSpin, "Direction" to dirSpin, "Conflict policy" to policySpin)) {
+                val owner = engine.store
+                fun choice(label: String, options: List<String>, initial: Int, select: (Int) -> Unit) {
+                    var current = initial
                     addView(TextView(activity).apply {
-                        text = lbl
+                        text = label
                         role(Type.LabelMd)
                         setTextColor(theme.onSurfaceVariant)
                         setPadding(0, d(Dimen.md), 0, d(Dimen.xs))
                     })
-                    addView(spin)
+                    val button = UiKit.secondaryButton(activity, theme, options[current]) {}
+                    fun update() {
+                        button.text = "${options[current]}  ▾"
+                        button.contentDescription = "$label, ${options[current]}"
+                    }
+                    update()
+                    button.setOnClickListener {
+                        UiDraw.themedAlertBuilder(activity, theme).setTitle(label)
+                            .setSingleChoiceItems(options.toTypedArray(), current) { dialog, index ->
+                                if (owner === engine.store) {
+                                    current = index
+                                    select(index)
+                                    update()
+                                }
+                                dialog.dismiss()
+                            }.setNegativeButton("Cancel", null).show()
+                    }
+                    addView(button)
                 }
+                val index = roots.indexOfFirst { it.id == selectedRoot }.coerceAtLeast(0)
+                selectedRoot = roots[index].id
+                choice("Phone folder", roots.map { it.name }, index) { selectedRoot = roots[it].id }
+                choice("Direction", dirs, directionIndex) { directionIndex = it }
+                choice("Conflict policy", policies, policyIndex) { policyIndex = it }
                 addView(UiKit.primaryButton(activity, theme, "Save phone folder preference") {
-                    val r = roots.getOrNull(rootSpin.selectedItemPosition) ?: return@primaryButton
-                    engine.store.insertSyncPair(
-                        r.id, r.name, "Configured on Windows in MeldHop",
-                        dirs[dirSpin.selectedItemPosition], policies[policySpin.selectedItemPosition]
-                    )
+                    if (owner !== engine.store) return@primaryButton
+                    val r = engine.saf.listRoots().firstOrNull { it.id == selectedRoot } ?: return@primaryButton
+                    owner.insertSyncPair(r.id, r.name, "Configured on Windows in MeldHop",
+                        dirs[directionIndex], policies[policyIndex])
                     cb.requestReRender()
                 }, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
@@ -547,215 +541,6 @@ class FilesScreen(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = d(Dimen.md) })
             }
-        }
-    }
-
-    fun browsePc(
-        root: String? = null,
-        folder: String? = null,
-        title: String = "${cb.peerDisplayName()} folders",
-        rootWritable: Boolean = false,
-        theme: ColorScheme
-    ) {
-        val d = { v: Int -> UiDraw.dp(activity, v) }
-        val request = JSONObject().put("kind", if (root == null) "ListRoots" else "ListFolder")
-        if (root != null) request.put("root_id", root).put("folder_id", folder ?: JSONObject.NULL)
-        engine.requestPc(request) { result ->
-            if (activity.isFinishing || activity.isDestroyed) return@requestPc
-            val obj = result.getOrNull()
-            val data = obj?.optJSONArray(if (root == null) "roots" else "entries")
-            if (data == null) {
-                Toast.makeText(activity, "PC unavailable or access revoked", Toast.LENGTH_SHORT).show()
-                return@requestPc
-            }
-            val rawOptions = (0 until data.length()).map { data.getJSONObject(it) }
-            val pcWriteOk = rootWritable && (engine.peerFeatures?.optBoolean("browse_write", false) == true)
-            val box = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(d(Dimen.md), d(Dimen.sm), d(Dimen.md), d(Dimen.sm))
-            }
-            if (root != null) {
-                val free = obj.optLong("free_bytes", -1L)
-                val total = obj.optLong("total_bytes", -1L)
-                if (free >= 0 && total > 0) {
-                    box.addView(TextView(activity).apply {
-                        text = "${engine.formatBytes(free)} free of ${engine.formatBytes(total)}"
-                        role(Type.BodySm)
-                        setTextColor(theme.onSurfaceVariant)
-                        setPadding(0, 0, 0, d(Dimen.sm))
-                    })
-                }
-            }
-            var searchText = ""
-            val listHost = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-            lateinit var dlg: AlertDialog
-
-            fun populateList() {
-                listHost.removeAllViews()
-                val filtered = rawOptions.filter { node ->
-                    val name = node.getString("name")
-                    val matchesSearch = searchText.isBlank() || name.contains(searchText, ignoreCase = true)
-                    val isDir = root == null || node.optBoolean("is_dir")
-                    val matchesFilter = when {
-                        root == null -> !browseFavoritesOnly || engine.store.getPref("pc_fav_${node.getString("id")}") == "true"
-                        browseFilter == "Folders" -> isDir
-                        browseFilter == "Files" -> !isDir
-                        else -> true
-                    }
-                    matchesSearch && matchesFilter
-                }.sortedWith { a, b ->
-                    val ad = if (root == null) true else a.optBoolean("is_dir")
-                    val bd = if (root == null) true else b.optBoolean("is_dir")
-                    if (ad != bd) if (ad) -1 else 1
-                    else when (browseSort) {
-                        "Size" -> b.optLong("size").compareTo(a.optLong("size"))
-                        "Date" -> b.optLong("modified_ms").compareTo(a.optLong("modified_ms"))
-                        else -> a.getString("name").lowercase().compareTo(b.getString("name").lowercase())
-                    }
-                }
-                if (filtered.isEmpty()) {
-                    listHost.addView(TextView(activity).apply {
-                        text = "No matching items."
-                        role(Type.BodyMd)
-                        setTextColor(theme.onSurfaceVariant)
-                        setPadding(d(Dimen.sm), d(Dimen.md), d(Dimen.sm), d(Dimen.md))
-                    })
-                    return
-                }
-                for (node in filtered) {
-                    val name = node.getString("name")
-                    val id = node.getString("id")
-                    val isDir = root == null || node.optBoolean("is_dir")
-                    val rw = if (root == null) node.optBoolean("writable", false) else rootWritable
-                    val row = LinearLayout(activity).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                        minimumHeight = d(Dimen.target)
-                        setPadding(d(Dimen.sm), d(Dimen.sm), d(Dimen.sm), d(Dimen.sm))
-                    }
-                    row.addView(TextView(activity).apply {
-                        text = when {
-                            root == null -> {
-                                val fav = if (engine.store.getPref("pc_fav_$id") == "true") "★ " else ""
-                                "$fav$name${if (rw) " · R/W" else ""} ›"
-                            }
-                            isDir -> "$name ›"
-                            else -> "$name · ${engine.formatBytes(node.optLong("size"))}"
-                        }
-                        role(Type.BodyMd)
-                        setTextColor(theme.onSurface)
-                        setOnClickListener {
-                            dlg.dismiss()
-                            if (root == null) browsePc(id, null, name, rw, theme)
-                            else if (isDir) browsePc(root, id, "$title / $name", rootWritable, theme)
-                            else {
-                                UiDraw.themedAlertBuilder(activity, theme).setTitle(name)
-                                    .setMessage("Copy to this phone's Workspace (resumable)?")
-                                    .setNegativeButton("Cancel", null)
-                                    .setNeutralButton("Properties") { _, _ ->
-                                        UiDraw.themedAlertBuilder(activity, theme).setTitle(name)
-                                            .setMessage("Size: ${engine.formatBytes(node.optLong("size"))}\nToken ID: $id")
-                                            .setPositiveButton("OK", null).show()
-                                    }
-                                    .setPositiveButton("Copy") { _, _ ->
-                                        val store = engine.store
-                                        val dest = runCatching { store.pullDestination(root, id, name) }.getOrElse {
-                                            Toast.makeText(activity, "Cannot prepare a safe destination", Toast.LENGTH_SHORT).show()
-                                            return@setPositiveButton
-                                        }
-                                        val pull = JSONObject().put("kind", "PullFileRange")
-                                            .put("root_id", root).put("file_id", id).put("offset", 0L)
-                                        engine.requestPc(pull, dest) { received ->
-                                            received.onSuccess {
-                                                store.insertInbox(name, engine.peerName, dest, "file", "received", it.getLong("size"), "delivered")
-                                                Toast.makeText(activity, "Saved to Workspace", Toast.LENGTH_SHORT).show()
-                                                cb.requestReRender()
-                                            }.onFailure {
-                                                Toast.makeText(activity, "Copy failed or permission revoked", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    }.show()
-                            }
-                        }
-                    }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-                    if (root == null) {
-                        row.addView(UiKit.compactChip(
-                            activity, theme,
-                            if (engine.store.getPref("pc_fav_$id") == "true") "★" else "☆"
-                        ) {
-                            val cur = engine.store.getPref("pc_fav_$id") == "true"
-                            engine.store.setPref("pc_fav_$id", (!cur).toString())
-                            populateList()
-                        })
-                    } else if (pcWriteOk) {
-                        row.addView(UiKit.compactChip(activity, theme, "Rename") {
-                            var nm = name
-                            val input = UiKit.inputField(activity, theme, "New name", name) { nm = it }
-                            UiDraw.themedAlertBuilder(activity, theme).setTitle("Rename $name").setView(input)
-                                .setNegativeButton("Cancel", null)
-                                .setPositiveButton("Rename") { _, _ ->
-                                    engine.requestPc(JSONObject().put("kind", "RenameEntry").put("root_id", root).put("entry_id", id).put("new_name", nm)) {
-                                        dlg.dismiss()
-                                        browsePc(root, folder, title, rootWritable, theme)
-                                    }
-                                }.show()
-                        })
-                        row.addView(UiKit.compactChip(activity, theme, "Del", bg = theme.errorContainer, border = theme.outlineVariant, fg = theme.onErrorContainer) {
-                            UiDraw.themedAlertBuilder(activity, theme).setTitle("Delete $name?")
-                                .setMessage("Permanently remove '$name' from PC?")
-                                .setNegativeButton("Cancel", null)
-                                .setPositiveButton("Delete") { _, _ ->
-                                    engine.requestPc(JSONObject().put("kind", "DeleteEntry").put("root_id", root).put("entry_id", id)) {
-                                        dlg.dismiss()
-                                        browsePc(root, folder, title, rootWritable, theme)
-                                    }
-                                }.show()
-                        })
-                    }
-                    listHost.addView(row)
-                }
-            }
-
-            box.addView(UiKit.inputField(activity, theme, "Search…", "") { searchText = it; populateList() })
-            val bar = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
-            bar.addView(UiKit.compactChip(activity, theme, "Sort: $browseSort") {
-                browseSort = when (browseSort) { "Name" -> "Size"; "Size" -> "Date"; else -> "Name" }
-                dlg.dismiss(); browsePc(root, folder, title, rootWritable, theme)
-            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = d(Dimen.xs) })
-            if (root != null) {
-                bar.addView(UiKit.compactChip(activity, theme, "Filter: $browseFilter") {
-                    browseFilter = when (browseFilter) { "All" -> "Folders"; "Folders" -> "Files"; else -> "All" }
-                    dlg.dismiss(); browsePc(root, folder, title, rootWritable, theme)
-                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = d(Dimen.xs) })
-                if (pcWriteOk) {
-                    bar.addView(UiKit.compactChip(activity, theme, "+ Folder") {
-                        var fn = ""
-                        val inp = UiKit.inputField(activity, theme, "Folder name", "") { fn = it }
-                        UiDraw.themedAlertBuilder(activity, theme).setTitle("New PC folder").setView(inp)
-                            .setNegativeButton("Cancel", null)
-                            .setPositiveButton("Create") { _, _ ->
-                                engine.requestPc(JSONObject().put("kind", "CreateFolder").put("root_id", root).put("folder_id", folder ?: JSONObject.NULL).put("name", fn)) {
-                                    dlg.dismiss()
-                                    browsePc(root, folder, title, rootWritable, theme)
-                                }
-                            }.show()
-                    }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-                }
-            } else {
-                bar.addView(UiKit.compactChip(activity, theme, if (browseFavoritesOnly) "★ Only" else "All roots") {
-                    browseFavoritesOnly = !browseFavoritesOnly
-                    populateList()
-                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            }
-            box.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = d(Dimen.sm); bottomMargin = d(Dimen.sm)
-            })
-            box.addView(ScrollView(activity).apply { addView(listHost) }, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, d(Dimen.browser)
-            ))
-            populateList()
-            dlg = UiDraw.themedAlertBuilder(activity, theme).setTitle(title).setView(box).setNegativeButton("Close", null).create()
-            dlg.show()
         }
     }
 }

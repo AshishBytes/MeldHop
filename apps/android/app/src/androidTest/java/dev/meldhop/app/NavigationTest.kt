@@ -36,6 +36,27 @@ class NavigationTest {
         val peer = JSONObject(RelayBridge.createIdentity("Test PC")).getJSONObject("peer").toString()
         ActivityScenario.launch(SenderActivity::class.java).use { scenario ->
             visible("Connect another device")
+            tab("Search workspace")
+            onView(withHint("Search messages, files, links…")).perform(replaceText("project"), closeSoftKeyboard())
+            visible("No messages match this filter.")
+            tab("Search workspace")
+            tab("Filter timeline")
+            onView(withText("Link")).check { chip, error ->
+                if (error != null) throw error
+                val strip = chip.parent.parent as android.widget.HorizontalScrollView
+                strip.scrollTo(Int.MAX_VALUE, 0)
+                val offset = strip.scrollX
+                chip.performClick()
+                assertTrue(chip.isAttachedToWindow)
+                assertEquals(offset, strip.scrollX)
+            }
+            tab("Filter timeline")
+            onView(withHint("Message or link…")).check { field, error ->
+                if (error != null) throw error
+                val info = android.view.inputmethod.EditorInfo()
+                assertNotNull(field.onCreateInputConnection(info))
+                assertTrue("image/*" in androidx.core.view.inputmethod.EditorInfoCompat.getContentMimeTypes(info))
+            }
             onView(withText("Clipboard")).perform(click())
             visible("Clipboard items you share or receive appear here.")
             onView(withText("History")).perform(click())

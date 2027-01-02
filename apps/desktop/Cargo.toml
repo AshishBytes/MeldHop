@@ -12,7 +12,7 @@ description.workspace = true
 [target.'cfg(windows)'.dependencies]
 anyhow.workspace = true
 arboard = "3.7"
-eframe = { version = "0.33.3", default-features = false, features = ["default_fonts", "wgpu"] }
+eframe = { version = "0.33.3", default-features = false, features = ["accesskit", "default_fonts", "wgpu"] }
 if-addrs = "0.15"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 keyring = { version = "3.6", features = ["windows-native"] }
@@ -21,7 +21,7 @@ meldhop-transfer.workspace = true
 qrcode = { version = "0.14", default-features = false }
 rcgen = { version = "0.13.2", default-features = false, features = ["ring"] }
 rfd = { version = "0.18", default-features = false }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache"] }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

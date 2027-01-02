@@ -407,7 +407,7 @@ class DevicesScreen(
             addView(UiKit.sectionHeader(
                 activity, theme,
                 "Clipboard sync & history",
-                "Auto-sync is off by default; Android 10+ monitors foreground clipboard when focused."
+                "When enabled, share text and images while MeldHop is open. On Android 8+, returning also shares the latest copy from the last two minutes."
             ))
             addView(UiKit.switchRow(
                 activity, theme,
@@ -470,7 +470,7 @@ class DevicesScreen(
                         btns.addView(UiKit.compactChip(activity, theme, "Copy") {
                             try {
                                 val cm = activity.getSystemService(ClipboardManager::class.java)
-                                val uri = FileProvider.getUriForFile(activity, "dev.meldhop.app.fileprovider", File(e.filePath))
+                                val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", File(e.filePath))
                                 cm?.setPrimaryClip(ClipData.newUri(activity.contentResolver, "MeldHop", uri))
                                 Toast.makeText(activity, "Copied image to clipboard", Toast.LENGTH_SHORT).show()
                             } catch (ex: Exception) {

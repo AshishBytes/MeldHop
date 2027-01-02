@@ -499,6 +499,14 @@ object UiKit {
         )
     }
 
+    fun styleFilterPill(view: TextView, theme: ColorScheme, selected: Boolean) {
+        view.isSelected = selected
+        view.setTextColor(if (selected) theme.onPrimaryContainer else theme.onSurfaceVariant)
+        view.background = UiDraw.pill(view.context,
+            if (selected) theme.primaryContainer else theme.surfaceContainerLow,
+            Dimen.chip, theme.outlineVariant)
+    }
+
     fun filterPill(
         ctx: Context,
         theme: ColorScheme,
@@ -514,13 +522,7 @@ object UiKit {
             minimumHeight = d(targetDp())
             gravity = Gravity.CENTER
             role(Type.LabelMd)
-            setTextColor(if (selected) theme.onPrimaryContainer else theme.onSurfaceVariant)
-            background = UiDraw.pill(
-                ctx,
-                bg = if (selected) theme.primaryContainer else theme.surfaceContainerLow,
-                radiusDp = Dimen.chip,
-                stroke = theme.outlineVariant
-            )
+            styleFilterPill(this, theme, selected)
             setPadding(d(Dimen.md), d(Dimen.sm), d(Dimen.md), d(Dimen.sm))
             minimumWidth = d(Dimen.target)
             isFocusable = true

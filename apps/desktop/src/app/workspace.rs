@@ -1131,7 +1131,12 @@ impl MeldHopApp {
         let look = active_look();
         let outgoing = item.direction == "sent";
         let failed = outgoing && item.is_failed();
-        let card_w = (avail_w * 0.72).min(460.).max(260_f32.min(avail_w));
+        let card_w = if is_img {
+            300.
+        } else {
+            384_f32.min(avail_w * 0.72)
+        }
+        .min((avail_w - SECTION - MD * 2. - LG).max(100.));
         let card_fill = visual::frosted_fill(
             p.surface_container_low,
             look.card_alpha(p.is_dark),
@@ -1163,28 +1168,72 @@ impl MeldHopApp {
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
                             ui.set_max_width(card_w);
-                            if let Some(tex) = thumb {
-                                let orig = tex.size_vec2();
-                                let scale = (PREVIEW_WIDTH.min(card_w) / orig.x.max(1.0))
-                                    .min(THUMB_HEIGHT / orig.y.max(1.0))
-                                    .min(1.0);
-                                let sz = orig * scale;
-                                let img_resp = ui.add(
-                                    egui::Image::new((tex.id(), sz))
-                                        .corner_radius(CornerRadius::same(R_CHIP))
-                                        .sense(egui::Sense::click()),
-                                );
-                                if img_resp
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .clicked()
-                                    && let Some(path) = &item.file
-                                {
-                                    self.open_preview_modal(ctx, item, path);
-                                }
-                                ui.add_space(SM);
-                            }
-
-                            if let Some(path) = &item.file {
+                            if let (Some(tex), Some(path)) = (thumb, &item.file)
+                                && !failed
+                            {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = MD;
+                                    let orig = tex.size_vec2();
+                                    let scale = ((card_w * 0.38) / orig.x.max(1.0))
+                                        .min(112. / orig.y.max(1.0))
+                                        .min(1.);
+                                    let sz = orig * scale;
+                                    let image = ui
+                                        .add(
+                                            egui::Image::new((tex.id(), sz))
+                                                .corner_radius(CornerRadius::same(R_CHIP))
+                                                .sense(egui::Sense::click()),
+                                        )
+                                        .on_hover_text("Preview image")
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new((card_w - sz.x - MD).max(56.), 0.),
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.y = XS;
+                                            let name = ui
+                                                .add(
+                                                    egui::Label::new(
+                                                        RichText::new(&item.title)
+                                                            .role(Type::TitleSm)
+                                                            .color(p.on_surface),
+                                                    )
+                                                    .truncate()
+                                                    .sense(egui::Sense::click()),
+                                                )
+                                                .on_hover_text(&item.title)
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                            let mut parts = Vec::new();
+                                            if let Some(bytes) = item.size_bytes {
+                                                parts.push(format_bytes(bytes.max(0) as u64));
+                                            }
+                                            parts.push(short_time.clone());
+                                            ui.label(
+                                                RichText::new(parts.join(" · "))
+                                                    .role(Type::BodySm)
+                                                    .color(p.on_surface_variant),
+                                            );
+                                            if outgoing {
+                                                let status = match item.receipt.as_str() {
+                                                    "delivered" | "confirmed" => "Delivered",
+                                                    "queued" => "Queued",
+                                                    "sending" => "Sending…",
+                                                    _ => "Awaiting confirmation",
+                                                };
+                                                ui.label(
+                                                    RichText::new(status)
+                                                        .role(Type::BodySm)
+                                                        .color(p.on_surface_variant),
+                                                );
+                                            }
+                                            if (image.clicked() || name.clicked()) && path.is_file()
+                                            {
+                                                self.open_preview_modal(ctx, item, path);
+                                            }
+                                        },
+                                    );
+                                });
+                            } else if let Some(path) = &item.file {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = MD;
                                     let (tile, _) = ui.allocate_exact_size(
@@ -1379,11 +1428,60 @@ impl MeldHopApp {
         item: &InboxItem,
     ) {
         let (pinned, saved) = (item.pinned, item.saved);
-        if ui.button("Reply").clicked() {
+        ui.spacing_mut().item_spacing.y = 1.;
+        ui.spacing_mut().button_padding = egui::vec2(SM, XS);
+        ui.spacing_mut().interact_size.y = 28.;
+        let p = self.palette;
+        let height = if self.accessibility.spacious_controls {
+            40.
+        } else {
+            32.
+        };
+        let action = |ui: &mut egui::Ui, icon: IconKind, label: &str| {
+            let size = Vec2::new(184. * text_scale_factor(), height);
+            let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+            resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+            });
+            if resp.hovered() || resp.has_focus() {
+                ui.painter()
+                    .rect_filled(rect, R_SM, p.surface_container_high);
+            }
+            let color = if icon == IconKind::Trash {
+                p.error
+            } else {
+                p.on_surface
+            };
+            paint_icon(
+                ui.painter(),
+                egui::Rect::from_center_size(
+                    rect.left_center() + egui::vec2(17., 0.),
+                    Vec2::splat(17.),
+                ),
+                icon,
+                color,
+            );
+            let text =
+                egui::WidgetText::from(RichText::new(label).role(Type::LabelLg).color(color))
+                    .into_galley(
+                        ui,
+                        Some(egui::TextWrapMode::Truncate),
+                        size.x - 38.,
+                        egui::TextStyle::Button,
+                    );
+            ui.painter().galley(
+                rect.left_center() + egui::vec2(34., -text.size().y / 2.),
+                text,
+                color,
+            );
+            resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+        };
+        if action(ui, IconKind::Reply, "Reply") {
             self.reply_quote = Some(item.title.chars().take(140).collect());
             ui.close();
         }
-        if item.file.is_none() && ui.button("Copy").clicked() {
+        if item.file.is_none() && action(ui, IconKind::Copy, "Copy") {
             let text = item
                 .link_url()
                 .map(str::to_string)
@@ -1394,24 +1492,24 @@ impl MeldHopApp {
         if let Some(path) = &item.file
             && path.exists()
         {
-            if ui.button("Open file").clicked() {
+            if action(ui, IconKind::File, "Open file") {
                 if let Err(e) = storage::open_local_file(path) {
                     self.error_banner = e.to_string();
                 }
                 ui.close();
             }
-            if ui.button("Show in folder").clicked() {
+            if action(ui, IconKind::Folder, "Show in folder") {
                 if let Err(e) = storage::reveal_local_file(path) {
                     self.error_banner = e.to_string();
                 }
                 ui.close();
             }
-            if ui.button("Share Wi-Fi link…").clicked() {
+            if action(ui, IconKind::Send, "Share Wi-Fi link…") {
                 self.open_lan_share_picker(path.clone());
                 ui.close();
             }
         }
-        if item.receipt == "queued" && ui.button("Cancel queued send").clicked() {
+        if item.receipt == "queued" && action(ui, IconKind::Stop, "Cancel queued send") {
             let _ = storage::update_inbox_receipt(
                 &self.db,
                 item.id,
@@ -1423,7 +1521,7 @@ impl MeldHopApp {
             }
             ui.close();
         }
-        if ui.button(if pinned { "Unpin" } else { "Pin" }).clicked() {
+        if action(ui, IconKind::Pin, if pinned { "Unpin" } else { "Pin" }) {
             if let Ok(items) = storage::mark_item(&self.db, item.id, !pinned, saved, false)
                 .and_then(|_| storage::list_inbox(&self.db))
             {
@@ -1431,10 +1529,11 @@ impl MeldHopApp {
             }
             ui.close();
         }
-        if ui
-            .button(if saved { "Remove from saved" } else { "Save" })
-            .clicked()
-        {
+        if action(
+            ui,
+            IconKind::Bookmark,
+            if saved { "Unsave" } else { "Save" },
+        ) {
             if let Ok(items) = storage::mark_item(&self.db, item.id, pinned, !saved, false)
                 .and_then(|_| storage::list_inbox(&self.db))
             {
@@ -1442,8 +1541,11 @@ impl MeldHopApp {
             }
             ui.close();
         }
-        if self.in_flight_items.is_empty() && self.active_transfer.is_none() {
-            ui.menu_button("Forward to…", |ui| {
+        if !self.peers.is_empty()
+            && self.in_flight_items.is_empty()
+            && self.active_transfer.is_none()
+        {
+            let forward = ui.menu_button("       Forward to…", |ui| {
                 for peer in self.peers.clone() {
                     if ui
                         .button(format!(
@@ -1473,8 +1575,18 @@ impl MeldHopApp {
                     }
                 }
             });
+            paint_icon(
+                ui.painter(),
+                egui::Rect::from_center_size(
+                    forward.response.rect.left_center() + egui::vec2(17., 0.),
+                    Vec2::splat(17.),
+                ),
+                IconKind::Send,
+                p.on_surface,
+            );
         }
-        if ui.button("Delete from this timeline").clicked() {
+        ui.separator();
+        if action(ui, IconKind::Trash, "Remove for me") {
             if let Ok(items) = storage::mark_item(&self.db, item.id, false, false, true)
                 .and_then(|_| storage::list_inbox(&self.db))
             {

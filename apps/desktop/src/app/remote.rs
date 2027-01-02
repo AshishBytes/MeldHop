@@ -189,6 +189,13 @@ impl MeldHopApp {
                                             egui::vec2(ui.available_width(), TOUCHPAD),
                                             egui::Sense::click_and_drag(),
                                         );
+                                        pad_resp.widget_info(|| {
+                                            egui::WidgetInfo::labeled(
+                                                egui::WidgetType::Other,
+                                                ui.is_enabled(),
+                                                "Remote touchpad",
+                                            )
+                                        });
                                         ui.painter().rect(
                                             pad_rect,
                                             CornerRadius::same(R_CARD),

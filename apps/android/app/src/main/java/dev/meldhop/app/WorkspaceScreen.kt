@@ -1,7 +1,6 @@
 package dev.meldhop.app
 
 import android.app.Activity
-import android.graphics.Bitmap
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
@@ -21,9 +20,8 @@ import java.util.Date
 import java.util.Locale
 
 data class WorkspaceCallbacks(
-    val loadThumb: (String) -> Bitmap?,
+    val thumbnail: (String) -> View,
     val peerDisplayName: () -> String,
-    val isHttpUrl: (String) -> Boolean,
     val openLocalFile: (String, String) -> Unit,
     val exportToDownloads: (String, String) -> Unit,
     val openValidatedLink: (String) -> Unit,
@@ -47,13 +45,17 @@ class WorkspaceScreen(
         "All", "Saved", "File", "Screenshot", "Photo", "Video", "Document", "Link", "Note", "Clipboard"
     )
 
+    private var activeCategory = "All"
+    private var filterScroll: HorizontalScrollView? = null
     var section = 0
     var searchEdit: EditText? = null
         private set
     private var timelineHost: LinearLayout? = null
+    private var visibleItems: List<InboxStore.InboxItem>? = null
 
     fun render(
         container: LinearLayout,
+        tools: LinearLayout,
         theme: ColorScheme,
         searchQuery: String,
         selectedCategory: String,
@@ -61,6 +63,11 @@ class WorkspaceScreen(
         filtersExpanded: Boolean
     ) {
         val d = { v: Int -> UiDraw.dp(activity, v) }
+        val previousX = filterScroll?.scrollX ?: 0
+        val previousSearch = searchEdit?.takeIf { it.hasFocus() }?.selectionStart
+        activeCategory = selectedCategory
+        filterScroll = null
+        tools.removeAllViews()
         container.removeAllViews()
         searchEdit = null
 
@@ -91,7 +98,15 @@ class WorkspaceScreen(
                 hint = "Search messages, files, links…"
                 setText(searchQuery)
                 setSelection(text.length)
-                minLines = 1
+                setSingleLine()
+                imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+                setOnEditorActionListener { view, action, _ ->
+                    if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) false else {
+                        activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                            ?.hideSoftInputFromWindow(view.windowToken, 0)
+                        true
+                    }
+                }
                 minimumHeight = d(Dimen.target)
                 role(Type.BodyMd)
                 setTextColor(theme.onSurface)
@@ -103,12 +118,16 @@ class WorkspaceScreen(
                     override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
                     override fun afterTextChanged(s: Editable?) {
                         cb.onSearchChanged(s?.toString() ?: "")
-                        refreshTimelineOnly(theme, s?.toString() ?: "", selectedCategory)
+                        refreshTimelineOnly(theme, s?.toString() ?: "", activeCategory)
                     }
                 })
             }
             searchEdit = edit
-            container.addView(edit, LinearLayout.LayoutParams(
+            if (previousSearch != null) {
+                edit.setSelection(previousSearch.coerceIn(0, edit.length()))
+                edit.requestFocus()
+            }
+            tools.addView(edit, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = d(Dimen.sm) })
         }
@@ -137,17 +156,26 @@ class WorkspaceScreen(
                 )
             }
             if (filtersExpanded) {
+                val pills = mutableListOf<TextView>()
                 for (cat in if (section == 1) listOf("All", "Saved") else categories) {
                     val chip = UiKit.filterPill(activity, theme, cat, selectedCategory == cat) {
+                        activeCategory = cat
+                        for (pill in pills) {
+                            UiKit.styleFilterPill(pill, theme, pill.text == cat)
+                        }
                         cb.onCategoryChanged(cat)
+                        refreshTimelineOnly(theme, searchEdit?.text?.toString().orEmpty(), cat)
                     }
+                    pills.add(chip)
                     chipRow.addView(chip, LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
                     ).apply { rightMargin = d(Dimen.sm) })
                 }
             }
             chipScroll.addView(chipRow)
-            container.addView(chipScroll, LinearLayout.LayoutParams(
+            filterScroll = chipScroll
+            chipScroll.post { chipScroll.scrollTo(previousX, 0) }
+            tools.addView(chipScroll, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = d(Dimen.sm) })
         }
@@ -157,6 +185,7 @@ class WorkspaceScreen(
         }
         val host = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         timelineHost = host
+        visibleItems = null
         container.addView(host)
         refreshTimelineOnly(theme, searchQuery, selectedCategory)
     }
@@ -164,25 +193,22 @@ class WorkspaceScreen(
     fun refreshTimelineOnly(theme: ColorScheme, searchQuery: String, selectedCategory: String) {
         val host = timelineHost ?: return
         val d = { v: Int -> UiDraw.dp(activity, v) }
+        val q = searchQuery.trim()
+        val byType = selectedCategory != "All" && selectedCategory != "Saved"
+        val peer = cb.peerDisplayName()
+        val filtered = engine.store.listInbox(
+            clipboardOnly = section == 1, savedOnly = selectedCategory == "Saved",
+            matches = if (q.isEmpty() && !byType) null else { item ->
+                val recipient = item.sender.ifBlank { peer }
+                val direction = if (item.direction == "sent") "to" else "from"
+                (!byType || item.category == selectedCategory) && (q.isEmpty() ||
+                    item.title.contains(q, true) || item.category.contains(q, true) ||
+                    "$direction $recipient".contains(q, true))
+            }
+        )
+        if (filtered.isNotEmpty() && filtered == visibleItems && engine.activeTransferId == 0L) return
+        visibleItems = filtered
         host.removeAllViews()
-
-        val q = searchQuery.trim().lowercase()
-        val allItems = engine.store.listInbox()
-        val filtered = allItems.filter { item ->
-            if (engine.store.getPref("hidden_${item.id}") == "true") return@filter false
-            if (section == 1 && item.category != "Clipboard" && item.kind != "clipboard") return@filter false
-            val peer = item.sender.ifBlank { cb.peerDisplayName() }
-            val dirText = if (item.direction == "sent") "to $peer" else "from $peer"
-            val matchesQuery = q.isEmpty() ||
-                item.title.lowercase().contains(q) ||
-                item.sender.lowercase().contains(q) ||
-                item.category.lowercase().contains(q) ||
-                dirText.lowercase().contains(q)
-            val matchesCat = selectedCategory == "All" ||
-                item.category == selectedCategory ||
-                (selectedCategory == "Saved" && engine.store.getPref("saved_${item.id}") == "true")
-            matchesQuery && matchesCat
-        }
 
         if (filtered.isEmpty()) {
             host.addView(UiKit.surfaceCard(activity, theme) {
@@ -270,7 +296,9 @@ class WorkspaceScreen(
         val queued = item.receipt == "queued"
 
         val localPath = item.filePath?.takeIf { File(it).exists() }
-        val thumbPath = localPath ?: engine.store.thumbFileFor(item.id).takeIf { it.exists() }?.absolutePath
+        val isImage = item.category in setOf("Screenshot", "Photo") ||
+            (item.kind == "clipboard" && localPath != null)
+        val thumbPath = if (isImage) localPath ?: engine.store.thumbFileFor(item.id).takeIf { it.isFile }?.absolutePath else null
         val peer = item.sender.ifBlank { cb.peerDisplayName() }
 
         val fileCard = item.kind == "file" || item.category in setOf("Screenshot", "Photo", "Document", "Video")
@@ -320,20 +348,17 @@ class WorkspaceScreen(
             }
         }
 
-        val isLink = item.category == "Link" || cb.isHttpUrl(item.title)
+        val address = MessageLink.parse(item.title)
 
         // Media preview (Photo/Screenshot thumbnail) OR Document/Link/Note body
-        if (thumbPath != null && item.category in setOf("Screenshot", "Photo")) {
-            val bmp = cb.loadThumb(thumbPath)
-            if (bmp != null) {
+        if (thumbPath != null) {
+            run {
                 val frame = FrameLayout(activity).apply {
                     background = UiDraw.card(activity, theme.surfaceContainer, theme.outlineVariant, Dimen.bubble)
                     setPadding(d(Dimen.xs), d(Dimen.xs), d(Dimen.xs), d(Dimen.xs))
                 }
-                frame.addView(ImageView(activity).apply {
+                frame.addView(cb.thumbnail(thumbPath).apply {
                     contentDescription = item.title
-                    setImageBitmap(bmp)
-                    scaleType = ImageView.ScaleType.CENTER_CROP
                     clipToOutline = true
                     outlineProvider = UiDraw.roundedOutline(activity, Dimen.bubble)
                     setOnClickListener { cb.showImagePreview(item, thumbPath, localPath) }
@@ -385,25 +410,39 @@ class WorkspaceScreen(
                     ).apply { bottomMargin = d(Dimen.xs) }
                 )
             }
-            bubble.addView(TextView(activity).apply {
-                role(Type.BodyMd)
-                setTextColor(if (isLink) link else body)
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                    breakStrategy = android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE
-                }
-                if (isLink) {
-                    text = item.title
-                    maxLines = 4
-                    ellipsize = TextUtils.TruncateAt.END
-                    paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
+            if (address != null) {
+                bubble.addView(LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    minimumHeight = d(Dimen.target)
+                    gravity = Gravity.CENTER_VERTICAL
+                    contentDescription = "Open link to ${address.domain}"
                     setOnClickListener { cb.openValidatedLink(item.title) }
-                } else {
+                    setOnLongClickListener { cb.onMessageActions(item); true }
+                    addView(TextView(activity).apply {
+                        role(Type.TitleSm)
+                        text = address.domain
+                        setTextColor(link)
+                        maxLines = 2
+                        ellipsize = TextUtils.TruncateAt.MIDDLE
+                    })
+                    addView(TextView(activity).apply {
+                        role(Type.BodySm)
+                        text = address.path
+                        setTextColor(detail)
+                        setSingleLine()
+                        ellipsize = TextUtils.TruncateAt.MIDDLE
+                    })
+                })
+            } else {
+                bubble.addView(TextView(activity).apply {
+                    role(Type.BodyMd)
+                    setTextColor(body)
                     autoLinkMask = Linkify.WEB_URLS
                     linksClickable = true
                     setLinkTextColor(link)
                     text = item.title
-                }
-            })
+                })
+            }
         }
 
         // Progress indicator or failure note
@@ -459,15 +498,10 @@ class WorkspaceScreen(
             actionChips.addView(UiKit.compactChip(activity, theme, "Save") {
                 cb.exportToDownloads(localPath, item.title)
             })
-        } else if (thumbPath != null && item.category in setOf("Screenshot", "Photo")) {
+        } else if (thumbPath != null) {
             actionChips.addView(UiKit.compactChip(activity, theme, "View") {
                 cb.showImagePreview(item, thumbPath, localPath)
             })
-        } else if (isLink) {
-            actionChips.addView(UiKit.compactChip(
-                activity, theme, "Open link",
-                bg = theme.surfaceContainerLow, border = theme.outlineVariant, fg = theme.primary
-            ) { cb.openValidatedLink(item.title) })
         }
         if (actionChips.childCount > 0) {
             bubble.addView(actionChips)

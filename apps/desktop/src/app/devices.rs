@@ -56,6 +56,8 @@ impl MeldHopApp {
                                 self.render_pairing_panel(ui, ctx);
                                 ui.add_space(MD);
                                 self.render_nearby_devices_card(ui, ctx);
+                                ui.add_space(MD);
+                                self.render_connection_doctor_card(ui, ctx);
                             });
                             return;
                         }
@@ -175,6 +177,8 @@ impl MeldHopApp {
                                 self.render_permissions_card(ui,&peer);
                                 ui.add_space(MD);
                                 self.render_nearby_devices_card(ui, ctx);
+                                ui.add_space(MD);
+                                self.render_connection_doctor_card(ui, ctx);
                                 return;
                             }
                             ui.columns(2, |cols| {
@@ -189,6 +193,8 @@ impl MeldHopApp {
                             });
                             ui.add_space(MD);
                             self.render_nearby_devices_card(ui, ctx);
+                            ui.add_space(MD);
+                            self.render_connection_doctor_card(ui, ctx);
                         }
                     });
             });
@@ -470,11 +476,7 @@ impl MeldHopApp {
                 }
             });
             for iface in &self.local_ifaces {
-                let tag = if iface.likely_hotspot {
-                    "Hotspot"
-                } else {
-                    "LAN/Wi-Fi"
-                };
+                let tag = iface.kind_label();
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(format!("{} ({tag})", iface.name)).role(Type::BodySm));
                     ui.label(
@@ -563,6 +565,17 @@ impl MeldHopApp {
                         .role(Type::BodySm)
                         .color(p.on_surface_variant),
                 );
+                if matches!(self.firewall_status, crate::system::FirewallStatus::Ok) {
+                    ui.label(
+                        RichText::new(
+                            "If Windows prompts for firewall access, allow both Private and Public networks.",
+                        )
+                        .role(Type::BodySm)
+                        .color(p.on_surface_variant),
+                    );
+                } else {
+                    self.firewall_notice(ui);
+                }
                 ui.add_space(SM);
                 if components::secondary_button(ui, &p, "Cancel QR").clicked() {
                     self.stop_pairing();
@@ -574,13 +587,13 @@ impl MeldHopApp {
                         .role(Type::BodyMd)
                         .color(p.on_surface_variant),
                 );
+                if !matches!(self.firewall_status, crate::system::FirewallStatus::Ok) {
+                    ui.add_space(SM);
+                    self.firewall_notice(ui);
+                }
                 ui.add_space(SM);
                 for iface in &self.local_ifaces {
-                    let tag = if iface.likely_hotspot {
-                        "Hotspot"
-                    } else {
-                        "Wi-Fi/LAN"
-                    };
+                    let tag = iface.kind_label();
                     let ip = iface.ip.to_string();
                     let selected = self.pairing_ip_input.trim() == ip;
                     let (fill, ink) = if selected {
@@ -606,6 +619,7 @@ impl MeldHopApp {
                 }
                 if components::secondary_button(ui, &p, "Refresh IPs").clicked() {
                     self.local_ifaces = net::local_interfaces();
+                    self.firewall_status = crate::system::current_firewall_status();
                 }
                 ui.add_space(SM);
                 ui.vertical_centered(|ui| {
@@ -615,6 +629,7 @@ impl MeldHopApp {
                             .desired_width(PANE_MIN),
                     );
                     if components::primary_button(ui, &p, true, "Show pairing QR").clicked() {
+                        self.firewall_status = crate::system::current_firewall_status();
                         match self.pairing_ip_input.trim().parse::<Ipv4Addr>() {
                             Ok(addr) => {
                                 self.error_banner.clear();
@@ -629,5 +644,287 @@ impl MeldHopApp {
                 });
             }
         });
+    }
+
+    fn firewall_notice(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette;
+        let (fill, ink, heading, detail) = match &self.firewall_status {
+            crate::system::FirewallStatus::Blocked { profiles } => (
+                p.error_container,
+                p.on_error_container,
+                format!("Windows Firewall is blocking MeldHop ({profiles})"),
+                "Pairing will time out until you allow or delete the Block rule for this app in Windows Defender Firewall (Advanced settings → Inbound Rules).",
+            ),
+            crate::system::FirewallStatus::PrivateOnly => (
+                p.surface_container,
+                p.warning_text(),
+                "Windows Firewall only allows MeldHop on Private networks".into(),
+                "Hotspots and USB tethering default to Public. Allow Public too if pairing times out.",
+            ),
+            crate::system::FirewallStatus::Ok => return,
+        };
+        egui::Frame::new()
+            .fill(fill)
+            .corner_radius(R_CHIP)
+            .inner_margin(SM as i8)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(heading).role(Type::LabelLg).color(ink));
+                ui.label(RichText::new(detail).role(Type::BodySm).color(ink));
+                ui.add_space(XS);
+                ui.horizontal_wrapped(|ui| {
+                    if components::secondary_button(ui, &p, "Open Firewall").clicked() {
+                        crate::system::open_firewall_settings();
+                    }
+                    if components::secondary_button(ui, &p, "Re-check").clicked() {
+                        self.firewall_status = crate::system::current_firewall_status();
+                    }
+                });
+            });
+    }
+
+    fn render_connection_doctor_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        use std::sync::{Arc, Mutex};
+
+        type DoctorRunResult = (
+            Vec<net::LocalInterface>,
+            crate::system::FirewallStatus,
+            Vec<crate::diagnostics::DoctorCheck>,
+        );
+
+        #[derive(Clone, Default)]
+        struct DoctorUiState {
+            expanded: bool,
+            running: bool,
+            pending: Option<Arc<Mutex<Option<DoctorRunResult>>>>,
+            checks: Vec<crate::diagnostics::DoctorCheck>,
+            last_ifaces: Vec<net::LocalInterface>,
+            last_firewall: Option<crate::system::FirewallStatus>,
+            save_status: Option<(bool, String)>,
+        }
+
+        let id = egui::Id::new("meldhop_connection_doctor");
+        let mut state: DoctorUiState =
+            ctx.data_mut(|d| d.get_temp::<DoctorUiState>(id).unwrap_or_default());
+
+        let completed = state
+            .pending
+            .as_ref()
+            .and_then(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).take());
+        if let Some((ifaces, firewall, checks)) = completed {
+            self.local_ifaces = ifaces.clone();
+            self.firewall_status = firewall.clone();
+            state.last_ifaces = ifaces;
+            state.last_firewall = Some(firewall);
+            state.checks = checks;
+            state.running = false;
+            state.expanded = true;
+            state.pending = None;
+        }
+
+        let p = self.palette;
+        components::surface_card(&p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.vertical(|ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("Connection doctor & diagnostics")
+                                .role(Type::TitleMd)
+                                .color(p.on_surface),
+                        )
+                        .wrap(),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Check adapters, firewall rules, and UDP discovery. Exported reports redact IPs, names, tokens, and user paths.",
+                            )
+                            .role(Type::BodySm)
+                            .color(p.on_surface_variant),
+                        )
+                        .wrap(),
+                    );
+                });
+            });
+            ui.add_space(SM);
+            ui.horizontal_wrapped(|ui| {
+                let run_label = if state.running {
+                    "Checking..."
+                } else {
+                    "Run check"
+                };
+                if components::primary_button(ui, &p, !state.running, run_label).clicked() {
+                    let manual_ip = {
+                        let trimmed = self.manual_ip_input.trim();
+                        (!trimmed.is_empty()).then(|| trimmed.to_string())
+                    };
+                    let slot: Arc<Mutex<Option<DoctorRunResult>>> = Arc::new(Mutex::new(None));
+                    let slot_bg = slot.clone();
+                    let ctx_bg = ctx.clone();
+                    state.running = true;
+                    state.save_status = None;
+                    state.pending = Some(slot);
+                    std::thread::spawn(move || {
+                        let ifaces = net::local_interfaces();
+                        let firewall = crate::system::current_firewall_status();
+                        let checks = crate::diagnostics::run_connection_doctor(
+                            &ifaces,
+                            manual_ip.as_deref(),
+                            &firewall,
+                        );
+                        *slot_bg.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some((ifaces, firewall, checks));
+                        ctx_bg.request_repaint();
+                    });
+                }
+
+                if components::secondary_button(ui, &p, "Save redacted report").clicked() {
+                    let ifaces = if state.last_ifaces.is_empty() {
+                        self.local_ifaces.clone()
+                    } else {
+                        state.last_ifaces.clone()
+                    };
+                    let firewall = state
+                        .last_firewall
+                        .clone()
+                        .unwrap_or_else(crate::system::current_firewall_status);
+                    let checks = if state.checks.is_empty() {
+                        let manual_ip = {
+                            let trimmed = self.manual_ip_input.trim();
+                            (!trimmed.is_empty()).then(|| trimmed.to_string())
+                        };
+                        crate::diagnostics::run_connection_doctor(
+                            &ifaces,
+                            manual_ip.as_deref(),
+                            &firewall,
+                        )
+                    } else {
+                        state.checks.clone()
+                    };
+                    let mut recent_errors: Vec<&str> = Vec::new();
+                    if !self.probe_error.trim().is_empty() {
+                        recent_errors.push(self.probe_error.trim());
+                    }
+                    if !self.error_banner.trim().is_empty() {
+                        recent_errors.push(self.error_banner.trim());
+                    }
+                    let peer_id = self.peer.as_ref().map(trusted::peer_id);
+                    let report = crate::diagnostics::build_redacted_report(
+                        &crate::diagnostics::RedactedReportContext {
+                            app_version: env!("CARGO_PKG_VERSION"),
+                            install_mode: crate::diagnostics::detect_install_mode(),
+                            ifaces: &ifaces,
+                            firewall: &firewall,
+                            checks: &checks,
+                            peer_id: peer_id.as_deref(),
+                            peer_name: self.peer.as_ref().map(|peer| peer.name.as_str()),
+                            recent_errors: &recent_errors,
+                        },
+                    );
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Diagnostics report", &["txt", "log"])
+                        .set_file_name("meldhop-diagnostics.txt")
+                        .save_file()
+                    {
+                        match crate::diagnostics::export_redacted_report(&path, &report) {
+                            Ok(()) => {
+                                let name = path
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("meldhop-diagnostics.txt");
+                                state.save_status =
+                                    Some((true, format!("Saved redacted report as {name}.")));
+                            }
+                            Err(err) => {
+                                let safe = crate::diagnostics::sanitize_text(&err.to_string());
+                                state.save_status =
+                                    Some((false, format!("Could not save report: {safe}")));
+                            }
+                        }
+                    } else {
+                        state.save_status = Some((true, "Save canceled.".into()));
+                    }
+                }
+
+                if !state.checks.is_empty() {
+                    let toggle_label = if state.expanded {
+                        "Hide results"
+                    } else {
+                        "Show results"
+                    };
+                    if components::secondary_button(ui, &p, toggle_label).clicked() {
+                        state.expanded = !state.expanded;
+                    }
+                }
+            });
+
+            if let Some((ok, msg)) = &state.save_status {
+                ui.add_space(XS);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(msg).role(Type::BodySm).color(if *ok {
+                            p.on_surface_variant
+                        } else {
+                            p.error
+                        }),
+                    )
+                    .wrap(),
+                );
+            }
+
+            if state.expanded && !state.checks.is_empty() {
+                ui.add_space(SM);
+                for check in &state.checks {
+                    let (bg, fg, dot) = match check.status {
+                        crate::diagnostics::DoctorStatus::Ok => {
+                            (p.success_container, p.success, p.success)
+                        }
+                        crate::diagnostics::DoctorStatus::Warn => {
+                            (p.on_warning, p.warning, p.warning)
+                        }
+                        crate::diagnostics::DoctorStatus::Fail => {
+                            (p.error_container, p.on_error_container, p.error)
+                        }
+                    };
+                    egui::Frame::new()
+                        .fill(p.surface_container)
+                        .corner_radius(R_CHIP)
+                        .inner_margin(SM as i8)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                components::pill_badge(ui, check.status.label(), bg, fg, Some(dot));
+                                ui.label(
+                                    RichText::new(&check.name)
+                                        .role(Type::LabelMd)
+                                        .color(p.on_surface),
+                                );
+                            });
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&check.detail)
+                                        .role(Type::BodySm)
+                                        .color(p.on_surface),
+                                )
+                                .wrap(),
+                            );
+                            if let Some(hint) = &check.hint {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(hint)
+                                            .role(Type::BodySm)
+                                            .color(p.on_surface_variant),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        });
+                    ui.add_space(XS);
+                }
+            }
+        });
+
+        ctx.data_mut(|d| d.insert_temp(id, state));
     }
 }

@@ -923,21 +923,124 @@ pub fn unique_file_destination(
     Ok((dir, path))
 }
 
+fn normalize_shell_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let stripped = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.into_owned()
+    };
+    stripped.replace('/', r"\")
+}
+
+#[cfg(windows)]
+fn to_wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn ShellExecuteW(
+        hwnd: *mut std::ffi::c_void,
+        lp_operation: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show_cmd: i32,
+    ) -> isize;
+    fn ILCreateFromPathW(psz_path: *const u16) -> *mut std::ffi::c_void;
+    fn ILFree(pidl: *mut std::ffi::c_void);
+    fn SHOpenFolderAndSelectItems(
+        pidl_folder: *const std::ffi::c_void,
+        cidl: u32,
+        apidl: *const *const std::ffi::c_void,
+        dw_flags: u32,
+    ) -> i32;
+}
+
+#[cfg(windows)]
+#[link(name = "ole32")]
+unsafe extern "system" {
+    fn CoInitializeEx(pv_reserved: *mut std::ffi::c_void, dw_co_init: u32) -> i32;
+    fn CoUninitialize();
+}
+
 pub fn open_local_file(path: &Path) -> Result<()> {
-    Command::new("explorer.exe")
-        .arg(path)
-        .spawn()
-        .context("launch explorer")?;
-    Ok(())
+    let normalized = normalize_shell_path(path);
+    #[cfg(windows)]
+    {
+        const SW_SHOWNORMAL: i32 = 1;
+        let op = to_wide_null("open");
+        let file = to_wide_null(&normalized);
+        let res = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                op.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if res <= 32 {
+            bail!("Could not open file (ShellExecuteW code {res})");
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = normalized;
+        Command::new("explorer.exe")
+            .arg(path)
+            .spawn()
+            .context("launch explorer")?;
+        Ok(())
+    }
 }
 
 pub fn reveal_local_file(path: &Path) -> Result<()> {
-    let arg = format!("/select,{}", path.display());
-    Command::new("explorer.exe")
-        .arg(arg)
-        .spawn()
-        .context("reveal in explorer")?;
-    Ok(())
+    let normalized = normalize_shell_path(path);
+    #[cfg(windows)]
+    {
+        const COINIT_APARTMENTTHREADED: u32 = 0x2;
+        const S_OK: i32 = 0;
+        const S_FALSE: i32 = 1;
+        let hr_com = unsafe { CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED) };
+        let should_uninit = hr_com == S_OK || hr_com == S_FALSE;
+        let wide = to_wide_null(&normalized);
+        let pidl = unsafe { ILCreateFromPathW(wide.as_ptr()) };
+        let hr = if !pidl.is_null() {
+            let result = unsafe { SHOpenFolderAndSelectItems(pidl, 0, std::ptr::null(), 0) };
+            unsafe { ILFree(pidl) };
+            result
+        } else {
+            -1
+        };
+        if should_uninit {
+            unsafe { CoUninitialize() };
+        }
+        if hr >= 0 {
+            return Ok(());
+        }
+        use std::os::windows::process::CommandExt;
+        Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{normalized}\""))
+            .spawn()
+            .context("reveal in explorer")?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let arg = format!("/select,{normalized}");
+        Command::new("explorer.exe")
+            .arg(arg)
+            .spawn()
+            .context("reveal in explorer")?;
+        Ok(())
+    }
 }
 
 pub fn open_validated_url(url: &str) -> Result<()> {

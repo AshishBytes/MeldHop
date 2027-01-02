@@ -23,6 +23,11 @@ type Bool = i32;
 type Lresult = isize;
 
 const HKEY_CURRENT_USER: Hkey = (-2_147_483_647i32) as isize as Hkey;
+const HKEY_LOCAL_MACHINE: Hkey = (-2_147_483_646i32) as isize as Hkey;
+const ERROR_MORE_DATA: i32 = 234;
+const ERROR_NO_MORE_ITEMS: i32 = 259;
+const FIREWALL_RULES_SUBKEY: &str =
+    r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules";
 const KEY_QUERY_VALUE: Dword = 0x0001;
 const KEY_SET_VALUE: Dword = 0x0002;
 const KEY_READ: Dword = 0x0002_0019;
@@ -511,6 +516,16 @@ unsafe extern "system" {
         lpcb_data: *mut Dword,
     ) -> i32;
     fn RegDeleteValueW(h_key: Hkey, lp_value_name: *const u16) -> i32;
+    fn RegEnumValueW(
+        h_key: Hkey,
+        dw_index: Dword,
+        lp_value_name: *mut u16,
+        lpcch_value_name: *mut Dword,
+        lp_reserved: *mut Dword,
+        lp_type: *mut Dword,
+        lp_data: *mut u8,
+        lpcb_data: *mut Dword,
+    ) -> i32;
     fn RegCloseKey(h_key: Hkey) -> i32;
 }
 
@@ -1020,9 +1035,239 @@ impl Drop for TrayController {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FirewallStatus {
+    Blocked { profiles: String },
+    PrivateOnly,
+    Ok,
+}
+
+fn normalize_win_path(raw: &str) -> String {
+    raw.trim()
+        .trim_start_matches(r"\\?\")
+        .replace('/', r"\")
+        .to_lowercase()
+}
+
+pub fn evaluate_firewall_rules<'a>(
+    exe_path: &Path,
+    rules: impl IntoIterator<Item = &'a str>,
+) -> FirewallStatus {
+    let target = normalize_win_path(&exe_path.to_string_lossy());
+    if target.is_empty() {
+        return FirewallStatus::Ok;
+    }
+    let mut block_private = false;
+    let mut block_public = false;
+    let mut block_domain = false;
+    let mut block_all = false;
+    let mut saw_allow = false;
+    let mut allow_private = false;
+    let mut allow_public = false;
+    let mut allow_all = false;
+
+    for rule in rules {
+        let mut active = false;
+        let mut inbound = false;
+        let mut action = "";
+        let mut app = "";
+        let mut protocol = "";
+        let mut has_profile = false;
+        let mut prof_private = false;
+        let mut prof_public = false;
+        let mut prof_domain = false;
+
+        for field in rule.split('|') {
+            let Some((k, v)) = field.split_once('=') else {
+                continue;
+            };
+            if k.eq_ignore_ascii_case("Active") {
+                active = v.eq_ignore_ascii_case("TRUE");
+            } else if k.eq_ignore_ascii_case("Dir") {
+                inbound = v.eq_ignore_ascii_case("In");
+            } else if k.eq_ignore_ascii_case("Action") {
+                action = v;
+            } else if k.eq_ignore_ascii_case("App") {
+                app = v;
+            } else if k.eq_ignore_ascii_case("Protocol") {
+                protocol = v;
+            } else if k.eq_ignore_ascii_case("Profile") {
+                has_profile = true;
+                if v.eq_ignore_ascii_case("Private") {
+                    prof_private = true;
+                } else if v.eq_ignore_ascii_case("Public") {
+                    prof_public = true;
+                } else if v.eq_ignore_ascii_case("Domain") {
+                    prof_domain = true;
+                }
+            }
+        }
+
+        if !active || !inbound || app.is_empty() {
+            continue;
+        }
+        // Only UDP (17), Any (256), or unspecified rules affect QUIC pairing.
+        if !protocol.is_empty() && protocol != "17" && protocol != "256" {
+            continue;
+        }
+        if normalize_win_path(app) != target {
+            continue;
+        }
+
+        if action.eq_ignore_ascii_case("Block") {
+            if !has_profile {
+                block_all = true;
+            } else {
+                block_private |= prof_private;
+                block_public |= prof_public;
+                block_domain |= prof_domain;
+            }
+        } else if action.eq_ignore_ascii_case("Allow") {
+            saw_allow = true;
+            if !has_profile {
+                allow_all = true;
+            } else {
+                allow_private |= prof_private;
+                allow_public |= prof_public;
+            }
+        }
+    }
+
+    if block_all || block_private || block_public || block_domain {
+        let profiles = if block_all {
+            "all networks".to_string()
+        } else {
+            let mut names = Vec::new();
+            if block_private {
+                names.push("Private");
+            }
+            if block_public {
+                names.push("Public");
+            }
+            if block_domain {
+                names.push("Domain");
+            }
+            names.join(", ")
+        };
+        return FirewallStatus::Blocked { profiles };
+    }
+    if saw_allow && !allow_all && allow_private && !allow_public {
+        return FirewallStatus::PrivateOnly;
+    }
+    FirewallStatus::Ok
+}
+
+/// Read-only inspection of Windows Defender Firewall inbound rules for the current executable.
+/// Needs no administrator privileges and spawns no external processes.
+pub fn current_firewall_status() -> FirewallStatus {
+    let Ok(exe_path) = std::env::current_exe() else {
+        return FirewallStatus::Ok;
+    };
+    firewall_status_for_exe(&exe_path)
+}
+
+pub fn firewall_status_for_exe(exe_path: &Path) -> FirewallStatus {
+    let sub_w = to_wide(FIREWALL_RULES_SUBKEY);
+    let mut hkey: Hkey = ptr::null_mut();
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            sub_w.as_ptr(),
+            0,
+            KEY_QUERY_VALUE,
+            &raw mut hkey,
+        )
+    };
+    if status != ERROR_SUCCESS || hkey.is_null() {
+        return FirewallStatus::Ok;
+    }
+    let _guard = RegKeyGuard(hkey);
+    let mut rules = Vec::new();
+    let mut name_buf = vec![0u16; 512];
+    let mut data_buf = vec![0u8; 8192];
+    for idx in 0u32..50_000 {
+        let mut name_len = name_buf.len() as Dword;
+        let mut data_len = data_buf.len() as Dword;
+        let mut val_type: Dword = 0;
+        let res = unsafe {
+            RegEnumValueW(
+                hkey,
+                idx,
+                name_buf.as_mut_ptr(),
+                &raw mut name_len,
+                ptr::null_mut(),
+                &raw mut val_type,
+                data_buf.as_mut_ptr(),
+                &raw mut data_len,
+            )
+        };
+        if res == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        if res == ERROR_MORE_DATA || res != ERROR_SUCCESS {
+            continue;
+        }
+        if val_type != REG_SZ || data_len < 2 {
+            continue;
+        }
+        let units = (data_len as usize) / 2;
+        let wide: Vec<u16> = data_buf[..units * 2]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
+            .take_while(|&u| u != 0)
+            .collect();
+        let val = String::from_utf16_lossy(&wide);
+        if val.to_ascii_lowercase().contains("meldhop") {
+            rules.push(val);
+        }
+    }
+    evaluate_firewall_rules(exe_path, rules.iter().map(String::as_str))
+}
+
+pub fn open_firewall_settings() {
+    let _ = std::process::Command::new("control.exe")
+        .arg("firewall.cpl")
+        .spawn();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn firewall_rule_evaluation_detects_block_and_private_only() {
+        let exe = Path::new(r"\\?\C:\Users\Test\target\release\meldhop-desktop.exe");
+        let blocked = [
+            r"v2.10|Action=Allow|Active=TRUE|Dir=In|Protocol=17|Profile=Private|Profile=Public|App=C:\users\test\target\release\meldhop-desktop.exe|",
+            r"v2.10|Action=Block|Active=TRUE|Dir=In|Protocol=17|Profile=Private|Profile=Public|App=C:\users\test\target\release\meldhop-desktop.exe|",
+        ];
+        assert_eq!(
+            evaluate_firewall_rules(exe, blocked),
+            FirewallStatus::Blocked {
+                profiles: "Private, Public".into()
+            }
+        );
+
+        let private_only = [
+            r"v2.10|Action=Allow|Active=TRUE|Dir=In|Protocol=17|Profile=Private|App=C:\Users\Test\target\release\meldhop-desktop.exe|",
+        ];
+        assert_eq!(
+            evaluate_firewall_rules(exe, private_only),
+            FirewallStatus::PrivateOnly
+        );
+
+        let tcp_only_and_other = [
+            r"v2.10|Action=Block|Active=TRUE|Dir=In|Protocol=6|Profile=Private|Profile=Public|App=C:\Users\Test\target\release\meldhop-desktop.exe|",
+            r"v2.10|Action=Block|Active=TRUE|Dir=In|Protocol=17|Profile=Public|App=C:\Users\Test\other\meldhop-desktop.exe|",
+            r"v2.10|Action=Allow|Active=TRUE|Dir=In|Protocol=17|Profile=Private|Profile=Public|App=C:\Users\Test\target\release\meldhop-desktop.exe|",
+        ];
+        assert_eq!(
+            evaluate_firewall_rules(exe, tcp_only_and_other),
+            FirewallStatus::Ok
+        );
+    }
 
     #[test]
     fn startup_registry_roundtrip_in_isolated_key() -> Result<()> {

@@ -32,6 +32,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import androidx.core.view.OneShotPreDrawListener
+import android.widget.HorizontalScrollView
 import com.journeyapps.barcodescanner.ScanOptions
 import java.io.File
 
@@ -74,6 +76,7 @@ class SenderActivity : Activity() {
     private lateinit var mainColumn: LinearLayout
     private lateinit var topHeaderBar: LinearLayout
     private lateinit var workspaceTabs: LinearLayout
+    private lateinit var workspaceTools: LinearLayout
     private var workspaceSection = 0
     private lateinit var headerLogoView: ImageView
     private lateinit var headerTitleView: TextView
@@ -138,6 +141,7 @@ class SenderActivity : Activity() {
     private var lanShareDialogBody: LinearLayout? = null
 
     // Shared UI state
+    private var pendingPaste: File? = null
     private var pendingShareUris: List<Uri> = emptyList()
     private var pendingShareText: String? = null
     private var inboxSearch: String = ""
@@ -166,7 +170,10 @@ class SenderActivity : Activity() {
     private var approvalBar: LinearLayout? = null
     private var remoteActiveBar: LinearLayout? = null
 
-    private val thumbCache = LruCache<String, Bitmap>(40)
+    private val imageDecoder = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val thumbCache = object : LruCache<String, Bitmap>(12 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+    }
     private val observer: () -> Unit = { render() }
 
     private var exportSource: String? = null
@@ -277,6 +284,8 @@ class SenderActivity : Activity() {
         multicastLock = null
         appUpdater.onStateChanged = null
         if (engine.remoteHostUiBridge === remoteHost) engine.remoteHostUiBridge = null
+        imageDecoder.shutdownNow()
+        thumbCache.evictAll()
         engine.removeObserver(observer)
         super.onDestroy()
     }
@@ -357,6 +366,7 @@ class SenderActivity : Activity() {
                 )
             },
             onOpenClipboardModal = { openClipboardReviewModal() },
+            onPasteImage = ::reviewPastedImage,
             onSendNote = sendNote@{ text ->
                 if (awaitingNoteConfirmation) return@sendNote
                 val submittedDraft = noteDraft
@@ -384,9 +394,8 @@ class SenderActivity : Activity() {
             activity = this,
             engine = engine,
             cb = WorkspaceCallbacks(
-                loadThumb = ::loadCachedThumbnail,
+                thumbnail = ::timelineImage,
                 peerDisplayName = ::peerDisplayName,
-                isHttpUrl = ::isHttpUrl,
                 openLocalFile = ::openLocalFile,
                 exportToDownloads = ::exportToDownloadsWithDialog,
                 openValidatedLink = ::openValidatedLink,
@@ -397,11 +406,14 @@ class SenderActivity : Activity() {
                 onOpenDevices = { switchTab(AppTab.DEVICES) },
                 onOpenWebDrop = { openWebDropPortal() },
                 onReviewClipboard = { openClipboardReviewModal() },
-                onSearchChanged = { inboxSearch = it },
+                onSearchChanged = {
+                    inboxSearch = it
+                    contentScroll.scrollTo(0, 0)
+                },
                 onCategoryChanged = {
                     inboxCategory = it
-                    forceRebuild = true
-                    render()
+                    shouldScrollWorkspaceToBottom = false
+                    contentScroll.scrollTo(0, 0)
                 }
             )
         )
@@ -788,7 +800,11 @@ class SenderActivity : Activity() {
 
         headerSearchBtn = UiKit.iconButton(this, theme, AppIcon.SEARCH, "Search workspace", false) {
             searchExpanded = !searchExpanded
-            if (!searchExpanded) inboxSearch = ""
+            if (!searchExpanded) {
+                inboxSearch = ""
+                getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                    ?.hideSoftInputFromWindow(headerSearchBtn.windowToken, 0)
+            }
             shouldScrollWorkspaceToBottom = false
             forceRebuild = true
             render()
@@ -808,7 +824,7 @@ class SenderActivity : Activity() {
             if (!filtersExpanded) inboxCategory = "All"
             forceRebuild = true
             render()
-            if (filtersExpanded) contentScroll.post { contentScroll.scrollTo(0, 0) }
+
         }
         topHeaderBar.addView(headerFilterBtn)
 
@@ -830,6 +846,11 @@ class SenderActivity : Activity() {
             setPadding(dp(Dimen.page), 0, dp(Dimen.page), dp(Dimen.xs))
         }
         mainColumn.addView(workspaceTabs)
+        workspaceTools = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(Dimen.page), 0, dp(Dimen.page), 0)
+        }
+        mainColumn.addView(workspaceTools)
         rebuildWorkspaceTabs()
 
         // Dismissible Error Banner
@@ -1052,7 +1073,7 @@ class SenderActivity : Activity() {
     private fun switchTab(target: AppTab) {
         if (tab != target) {
             tab = target
-            if (target == AppTab.WORKSPACE) shouldScrollWorkspaceToBottom = workspaceSection != 2
+            if (target == AppTab.WORKSPACE) shouldScrollWorkspaceToBottom = workspaceSection != 2 && !searchExpanded
             engine.clearError()
         }
         forceRebuild = true
@@ -1078,6 +1099,7 @@ class SenderActivity : Activity() {
 
         val inWorkspace = !settingsOpen && tab == AppTab.WORKSPACE
         workspaceTabs.visibility = if (inWorkspace) View.VISIBLE else View.GONE
+        workspaceTools.visibility = workspaceTabs.visibility
         headerTitleView.role(if (inWorkspace) Type.TitleMd else Type.HeadlineMd)
         headerLogoView.visibility = if (inWorkspace) View.VISIBLE else View.GONE
         headerSearchBtn.visibility = if (inWorkspace) View.VISIBLE else View.GONE
@@ -1131,6 +1153,15 @@ class SenderActivity : Activity() {
             tab == AppTab.DEVICES -> {
                 headerTitleView.text = "Devices"
                 headerStatusPill.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun horizontalRows(parent: android.view.ViewGroup): List<HorizontalScrollView> = buildList {
+        for (index in 0 until parent.childCount) {
+            when (val child = parent.getChildAt(index)) {
+                is HorizontalScrollView -> add(child)
+                is android.view.ViewGroup -> horizontalRows(child).let { addAll(it) }
             }
         }
     }
@@ -1245,57 +1276,57 @@ class SenderActivity : Activity() {
         updateSharePreviewModal()
 
         workspaceScreen.section = workspaceSection
-        val key = "${workspaceSection}|${settingsOpen}|${settingsScreen.accessibilityOpen}|${tab}|${filesSub}|${engine.peerJson != null}|${searchExpanded}|${filtersExpanded}|${inboxCategory}|${pendingShareText != null}"
-        if (!A11yState.current.reduceMotion && renderedScreenKey?.substringBeforeLast("|") != key.substringBeforeLast("|")) {
+        // Distinguish navigation from data refreshes, including focus notifications
+        // from Android dialogs. Only navigation starts at the top.
+        val page = when {
+            settingsOpen -> "settings/${settingsScreen.accessibilityOpen}"
+            inWorkspace -> "chat/$workspaceSection"
+            tab == AppTab.FILES -> "files/$filesSub"
+            else -> tab.name
+        }
+        val key = "$page|${engine.peerFingerprint}"
+        val staying = renderedScreenKey == key
+        val rebuild = forceRebuild || renderedTheme !== theme || !staying
+        forceRebuild = false
+        if (!rebuild) {
+            if (inWorkspace) {
+                workspaceScreen.refreshTimelineOnly(theme, inboxSearch, inboxCategory)
+                scrollIfRequested()
+                return
+            }
+            // Hold the attached editor and its selection through background events.
+            if (contentContainer.findFocus() is EditText) return
+            if (tab == AppTab.FILES && !settingsOpen && filesSub == FilesSubTab.FOLDER_SYNC &&
+                !filesScreen.syncNeedsRefresh()) return
+        }
+        val savedScrollY = if (staying) contentScroll.scrollY else 0
+        val rows = if (staying) horizontalRows(contentContainer)
+            .map { it.scrollX }.toList() else emptyList()
+        if (!staying && !A11yState.current.reduceMotion) {
             contentContainer.animate().cancel()
             contentContainer.alpha = 0f
             contentContainer.animate().alpha(1f).setDuration(Motion.enter)
                 .setInterpolator(Motion.easeOut).start()
         }
-        val sameWorkspaceScreen = !forceRebuild &&
-            renderedTheme === theme &&
-            inWorkspace &&
-            renderedScreenKey == key
-
-        if (sameWorkspaceScreen) {
-            workspaceScreen.refreshTimelineOnly(theme, inboxSearch, inboxCategory)
-            scrollIfRequested()
-            return
-        }
-
-        val stayingOnSettings = settingsOpen && renderedScreenKey == key && renderedTheme === theme
-        val savedScrollY = if (stayingOnSettings) contentScroll.scrollY else 0
-
-        val rebuildRequested = forceRebuild
-        forceRebuild = false
         renderedTheme = theme
         renderedScreenKey = key
-
+        scrollToLatestBtn.visibility = View.GONE
         when {
-            settingsOpen -> {
-                scrollToLatestBtn.visibility = View.GONE
-                if (stayingOnSettings && currentFocus is EditText && !rebuildRequested) return
-                settingsScreen.render(contentContainer, theme, appearance)
-                contentScroll.post { contentScroll.scrollTo(0, savedScrollY) }
-            }
-            tab == AppTab.WORKSPACE -> {
-                workspaceScreen.render(contentContainer, theme, inboxSearch, inboxCategory, searchExpanded, filtersExpanded)
-                scrollIfRequested()
-            }
-            tab == AppTab.FILES -> {
-                scrollToLatestBtn.visibility = View.GONE
-                filesScreen.render(contentContainer, theme, filesSub, dlUrlDraft, dlNameDraft)
-                contentScroll.post { contentScroll.scrollTo(0, 0) }
-            }
-            tab == AppTab.REMOTE -> {
-                scrollToLatestBtn.visibility = View.GONE
-                remoteScreen.render(contentContainer, theme)
-                contentScroll.post { contentScroll.scrollTo(0, 0) }
-            }
-            tab == AppTab.DEVICES -> {
-                scrollToLatestBtn.visibility = View.GONE
-                devicesScreen.render(contentContainer, theme, manualIpDraft)
-                contentScroll.post { contentScroll.scrollTo(0, 0) }
+            settingsOpen -> settingsScreen.render(contentContainer, theme, appearance)
+            inWorkspace -> workspaceScreen.render(contentContainer, workspaceTools, theme,
+                inboxSearch, inboxCategory, searchExpanded, filtersExpanded)
+            tab == AppTab.FILES -> filesScreen.render(contentContainer, theme, filesSub, dlUrlDraft, dlNameDraft)
+            tab == AppTab.REMOTE -> remoteScreen.render(contentContainer, theme)
+            tab == AppTab.DEVICES -> devicesScreen.render(contentContainer, theme, manualIpDraft)
+        }
+        horizontalRows(contentContainer).forEachIndexed { i, row ->
+            rows.getOrNull(i)?.let { x -> row.post { row.scrollTo(x, 0) } }
+        }
+        if (inWorkspace && shouldScrollWorkspaceToBottom && !searchExpanded && workspaceSection != 2) {
+            scrollIfRequested()
+        } else {
+            OneShotPreDrawListener.add(contentScroll) {
+                if (renderedScreenKey == key) contentScroll.scrollTo(0, savedScrollY)
             }
         }
     }
@@ -1304,7 +1335,8 @@ class SenderActivity : Activity() {
         if (shouldScrollWorkspaceToBottom && workspaceSection != 2 && !searchExpanded) {
             shouldScrollWorkspaceToBottom = false
             contentScroll.post {
-                contentScroll.fullScroll(View.FOCUS_DOWN)
+                if (searchExpanded || settingsOpen || tab != AppTab.WORKSPACE || workspaceSection == 2) return@post
+                contentScroll.scrollTo(0, contentContainer.height)
                 scrollToLatestBtn.visibility = View.GONE
             }
         } else {
@@ -1451,7 +1483,11 @@ class SenderActivity : Activity() {
             renderedShareUrisRef = null
             shouldScrollWorkspaceToBottom = true
             forceRebuild = true
-            engine.sendFiles(toSend, overrideNames = names)
+            val paste = pendingPaste
+            pendingPaste = null
+            engine.sendFiles(toSend, overrideNames = names) { success, _ ->
+                if (success) paste?.delete()
+            }
         }
         sharePreviewSheet.addView(sharePreviewSendBtn, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
@@ -1462,6 +1498,7 @@ class SenderActivity : Activity() {
                 pendingShareUris = emptyList()
                 renderedShareUrisRef = null
                 updateSharePreviewModal()
+                pendingPaste = null // The active Wi-Fi link still needs its source.
                 openLanShareSetupDialog(uris)
             }
         }, LinearLayout.LayoutParams(
@@ -1589,6 +1626,8 @@ class SenderActivity : Activity() {
     }
 
     private fun dismissSharePreview() {
+        pendingPaste?.delete()
+        pendingPaste = null
         pendingShareUris = emptyList()
         renderedShareUrisRef = null
         sharePreviewOverlay.showSurface(false)
@@ -1653,22 +1692,83 @@ class SenderActivity : Activity() {
         ))
     }
 
+    private fun reviewPastedImage(uri: Uri, release: () -> Unit) {
+        val owner = engine.store
+        // A keyboard's content grant may expire as soon as it loses focus.
+        // Finish copying it before releasing the grant or showing a preview.
+        Thread({
+            val file = try {
+                runCatching { ImagePaste.copy(this, uri) }.getOrNull()
+            } finally {
+                runCatching { release() }
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || owner !== engine.store || pendingShareUris.isNotEmpty()) {
+                    file?.delete()
+                } else if (file == null) {
+                    Toast.makeText(this, "Cannot paste this image. Try attaching it from Photos.", Toast.LENGTH_LONG).show()
+                } else {
+                    pendingPaste = file
+                    shareSourceTag = "Pasted image"
+                    pendingShareUris = listOf(FileProvider.getUriForFile(this, "$packageName.fileprovider", file))
+                    getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                        ?.hideSoftInputFromWindow(composerBar.editText.windowToken, 0)
+                    renderedShareUrisRef = null
+                    updateSharePreviewModal()
+                }
+            }
+        }, "meldhop-paste").start()
+    }
+
+    private var reviewingClipboard = false
     private fun openClipboardReviewModal() {
+        if (reviewingClipboard) return
         val text = engine.safeClipboard()
         if (text.isNullOrEmpty()) {
-            val cm = getSystemService(android.content.ClipboardManager::class.java)
-            val hasImage = cm?.primaryClipDescription?.let { desc ->
-                (0 until desc.mimeTypeCount).any { desc.getMimeType(it).startsWith("image/") }
-            } == true
-            if (hasImage) {
-                UiDraw.themedAlertBuilder(this, theme)
-                    .setTitle("Send clipboard image?")
-                    .setMessage("Review before sending the current clipboard image to ${peerDisplayName()}.")
-                    .setPositiveButton("Send") { _, _ -> engine.sendClipboardNow() }
-                    .setNegativeButton("Cancel", null)
-                    .show()
-            } else {
-                engine.sendClipboardNow()
+            if (engine.peerJson == null) {
+                Toast.makeText(this, "Pair a PC in Devices first.", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val owner = engine.store
+            reviewingClipboard = true
+            imageDecoder.execute {
+                val image = engine.safeClipboardImage()
+                val bitmap = image?.let { decodeFullPreviewBitmap(it.first.path, 900) }
+                runOnUiThread {
+                    reviewingClipboard = false
+                    if (isFinishing || isDestroyed || owner !== engine.store) {
+                        image?.first?.delete()
+                        return@runOnUiThread
+                    }
+                    if (image == null || bitmap == null) {
+                        image?.first?.delete()
+                        Toast.makeText(this, "No shareable clipboard item. For images over 16 MB, use Attach.", Toast.LENGTH_LONG).show()
+                        return@runOnUiThread
+                    }
+                    // Keep the displayed snapshot even if the system clipboard changes.
+                    val preview = ImageView(this).apply {
+                        setImageBitmap(bitmap)
+                        adjustViewBounds = true
+                        maxHeight = resources.displayMetrics.heightPixels / 3
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        setPadding(dp(16), dp(8), dp(16), dp(8))
+                    }
+                    var sent = false
+                    UiDraw.themedAlertBuilder(this, theme)
+                        .setTitle("Send image to ${peerDisplayName()}?")
+                        .setView(preview)
+                        .setPositiveButton("Send") { _, _ ->
+                            if (owner === engine.store && engine.peerJson != null && engine.activeTransferId == 0L) {
+                                engine.sendClipboardImageFile(image.first, image.second, image.third)
+                                sent = true
+                            } else {
+                                Toast.makeText(this, "Check the active device and try again.", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .setOnDismissListener { if (!sent) image.first.delete() }
+                        .show()
+                }
             }
             return
         }
@@ -1751,8 +1851,24 @@ class SenderActivity : Activity() {
     }
 
     private fun showImagePreview(item: InboxStore.InboxItem, displayPath: String, localPath: String?) {
-        val bmp = decodeFullPreviewBitmap(displayPath) ?: return
+        val source = if (localPath == null) engine.sentImageSource(item.id) else null
+        val owner = engine.store
         previewingImageItem = item
+        imageDecoder.execute {
+            val bmp = source?.let { decodePreviewBitmap(it, item.title, 2048) }
+                ?: decodeFullPreviewBitmap(displayPath)
+            runOnUiThread {
+                if (owner !== engine.store || isDestroyed || isFinishing || previewingImageItem !== item) return@runOnUiThread
+                if (bmp == null) {
+                    Toast.makeText(this, "Image is no longer available.", Toast.LENGTH_SHORT).show()
+                } else {
+                    presentPreview(item, localPath, bmp)
+                }
+            }
+        }
+    }
+
+    private fun presentPreview(item: InboxStore.InboxItem, localPath: String?, bmp: Bitmap) {
         previewingImageLocalPath = localPath
         imagePreviewTitle.text = item.title
         val sizePart = item.sizeBytes?.let { " · ${engine.formatBytes(it)}" } ?: ""
@@ -1763,7 +1879,7 @@ class SenderActivity : Activity() {
             imagePreviewSentNote.visibility = View.GONE
         } else {
             imagePreviewActionsRow.visibility = View.GONE
-            imagePreviewSentNote.text = "Sent to ${item.sender.ifBlank { peerDisplayName() }} · Cached thumbnail"
+            imagePreviewSentNote.text = "Sent to ${item.sender.ifBlank { peerDisplayName() }}"
             imagePreviewSentNote.visibility = View.VISIBLE
         }
         imagePreviewOverlay.showSurface(true)
@@ -2363,25 +2479,45 @@ class SenderActivity : Activity() {
         }
     }
 
-    private fun loadCachedThumbnail(path: String): Bitmap? {
-        thumbCache.get(path)?.let { return it }
-        if (!File(path).exists()) return null
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(path, bounds)
-        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
-        val sample = if (maxDim > 192) (maxDim / 128).coerceAtLeast(1) else 1
-        val bmp = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
-        if (bmp != null) thumbCache.put(path, bmp)
-        return bmp
+    // ScrollView keeps every row attached. Draw only visible photos and avoid
+    // holding a bitmap per message outside the byte-limited cache.
+    private fun timelineImage(path: String): View {
+        val file = File(path)
+        val key = "$path/${file.lastModified()}/${file.length()}"
+        val target = dp(Dimen.mediaThumb).coerceIn(384, 640)
+        return object : View(this) {
+            private val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+            private var pending = false
+            private var failed = false
+            override fun onDraw(canvas: android.graphics.Canvas) {
+                val bitmap = thumbCache.get(key)
+                if (bitmap != null) {
+                    val scale = minOf(width.toFloat() / bitmap.width, height.toFloat() / bitmap.height)
+                    val dx = (width - bitmap.width * scale) / 2
+                    val dy = (height - bitmap.height * scale) / 2
+                    canvas.drawBitmap(bitmap, null, android.graphics.RectF(dx, dy, width - dx, height - dy), paint)
+                } else if (!pending && !failed && !imageDecoder.isShutdown) {
+                    pending = true
+                    imageDecoder.execute {
+                        val result = thumbCache.get(key) ?: decodeFullPreviewBitmap(path, target)
+                        if (result != null) thumbCache.put(key, result)
+                        post {
+                            pending = false
+                            failed = result == null
+                            if (!failed) invalidate()
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    private fun decodeFullPreviewBitmap(path: String): Bitmap? {
+    private fun decodeFullPreviewBitmap(path: String, target: Int = 2048): Bitmap? {
         if (!File(path).exists()) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(path, bounds)
         val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
-        var sample = 1
-        while (maxDim / sample > 1080) sample *= 2
+        val sample = ImagePreview.sample(maxDim, target)
         return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 
@@ -2410,8 +2546,7 @@ class SenderActivity : Activity() {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
             val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
-            var sample = 1
-            while (maxDim > 0 && maxDim / sample > targetMaxPx) sample *= 2
+            val sample = ImagePreview.sample(maxDim, targetMaxPx)
             contentResolver.openInputStream(uri)?.use {
                 BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
             }
@@ -2450,13 +2585,12 @@ class SenderActivity : Activity() {
     }
 
     private fun isHttpUrl(value: String): Boolean {
-        val lower = value.trim().lowercase()
-        return lower.startsWith("http://") || lower.startsWith("https://")
+        return MessageLink.parse(value) != null
     }
 
     private fun openLocalFile(path: String, displayName: String) {
         try {
-            val uri = FileProvider.getUriForFile(this, "dev.meldhop.app.fileprovider", File(path))
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", File(path))
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, guessMime(displayName))
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

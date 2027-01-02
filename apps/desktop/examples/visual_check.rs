@@ -1,4 +1,4 @@
-//! Developer-only W1–W36 visual render harness. Does not open installed credentials or start a listener.
+//! Developer-only W1–W41 visual render harness. Does not open installed credentials or start a listener.
 #[cfg(not(windows))]
 fn main() {}
 
@@ -11,6 +11,9 @@ mod backup;
 #[cfg(windows)]
 #[path = "../src/device.rs"]
 mod device;
+#[cfg(windows)]
+#[path = "../src/diagnostics.rs"]
+mod diagnostics;
 #[cfg(windows)]
 #[path = "../src/download_manager.rs"]
 mod download_manager;
@@ -194,7 +197,9 @@ mod fixture {
             Ok(Self {
                 _root: dir,
                 app,
-                page: if std::env::args().any(|arg| arg == "--web-drop") {
+                page: if std::env::args().any(|arg| arg == "--usability") {
+                    37
+                } else if std::env::args().any(|arg| arg == "--web-drop") {
                     36
                 } else {
                     1
@@ -210,6 +215,22 @@ mod fixture {
             use egui::Event;
             let hover = Event::PointerMoved(egui::pos2(80., 24.));
             match self.page {
+                41 if (5..=7).contains(&self.frame) => {
+                    let pos = if std::env::args().any(|arg| arg == "--compact") {
+                        egui::pos2(245., 401.)
+                    } else {
+                        egui::pos2(789., 159.)
+                    };
+                    input.events.push(Event::PointerMoved(pos));
+                    if self.frame > 5 {
+                        input.events.push(Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: self.frame == 6,
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                    }
+                }
                 30 => input.events.push(Event::PointerGone),
                 31 => input
                     .events
@@ -360,6 +381,43 @@ mod fixture {
                             _ => navigation::SettingsPage::Shortcuts,
                         };
                     }
+                    37 | 38 => {
+                        self.app.apply_theme(ctx, ThemeMode::Dark);
+                        self.app.tab = NavTab::Files;
+                        self.app.files_tab = if self.page == 37 {
+                            FilesSubTab::PairedDevice
+                        } else {
+                            FilesSubTab::FolderSync
+                        };
+                        self.app.file_grid = false;
+                        self.app.sidebar_collapsed = true;
+                    }
+                    41 => {
+                        ctx.input_mut(|i| {
+                            i.events.push(egui::Event::Key {
+                                key: egui::Key::Escape,
+                                physical_key: None,
+                                pressed: true,
+                                repeat: false,
+                                modifiers: egui::Modifiers::NONE,
+                            })
+                        });
+                    }
+                    39 | 40 => {
+                        self.app.tab = NavTab::Workspace;
+                        self.app.accessibility.always_show_actions = true;
+                        if self.page == 40 {
+                            let image = self
+                                .app
+                                .inbox_items
+                                .iter()
+                                .find(|i| i.title.ends_with(".png"))
+                                .unwrap()
+                                .clone();
+                            self.app
+                                .open_preview_modal(ctx, &image, image.file.as_ref().unwrap());
+                        }
+                    }
                     36 => {
                         self.app = MeldHopApp::from_profile(
                             Arc::new(Runtime::new().unwrap()),
@@ -437,6 +495,8 @@ mod fixture {
             if self.frame == 20
                 && self.page_started.elapsed().as_millis()
                     < match self.page {
+                        39 | 40 => 1250,
+                        41 => 450,
                         30 => 1150,
                         31..=34 => 530,
                         _ => 0,
@@ -531,7 +591,10 @@ mod fixture {
                 self.page += 1;
                 self.page_started = std::time::Instant::now();
             }
-            if self.page > 36 || self.frame > 120 {
+            if self.page > 41
+                || (self.page == 37 && !std::env::args().any(|a| a == "--usability"))
+                || self.frame > 120
+            {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             ctx.request_repaint();

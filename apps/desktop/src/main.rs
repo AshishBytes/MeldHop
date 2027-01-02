@@ -7,6 +7,8 @@ mod backup;
 #[cfg(windows)]
 mod device;
 #[cfg(windows)]
+mod diagnostics;
+#[cfg(windows)]
 mod download_manager;
 #[cfg(windows)]
 mod lan_share;

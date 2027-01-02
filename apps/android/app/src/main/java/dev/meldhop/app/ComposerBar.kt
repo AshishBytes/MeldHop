@@ -17,6 +17,7 @@ class ComposerBar(
     private val onClearStaged: () -> Unit,
     private val onOpenAttachmentMenu: () -> Unit,
     private val onOpenClipboardModal: () -> Unit,
+    private val onPasteImage: (android.net.Uri, () -> Unit) -> Unit,
     private val onSendNote: (String) -> Unit
 ) {
     lateinit var rootView: LinearLayout
@@ -74,7 +75,7 @@ class ComposerBar(
             minimumHeight = d(Dimen.target)
             setOnClickListener { onOpenAttachmentMenu() }
         }
-        editText = EditText(activity).apply {
+        editText = ImagePaste(activity, onPasteImage).apply {
             hint = "Message or link…"
             background = null
             setText(initialDraft)
@@ -213,8 +214,13 @@ class ComposerBar(
                         val cm = activity.getSystemService(android.content.ClipboardManager::class.java)
                         val clip = cm?.primaryClip
                         val sensitive = clip?.description?.extras?.getBoolean("android.content.extra.IS_SENSITIVE", false) == true
+                        if (!sensitive && clip != null && clip.itemCount > 0 &&
+                            clip.description.hasMimeType("image/*") && clip.getItemAt(0).uri != null) {
+                            onPasteImage(clip.getItemAt(0).uri) {}
+                            return@setItems
+                        }
                         val t = if (!sensitive && clip != null && clip.itemCount > 0) {
-                            clip.getItemAt(0)?.coerceToText(activity)?.toString()
+                            clip.getItemAt(0)?.text?.toString()
                         } else {
                             null
                         }

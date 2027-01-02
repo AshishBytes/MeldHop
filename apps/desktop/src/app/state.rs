@@ -227,6 +227,7 @@ pub struct MeldHopApp {
     pub(crate) adding_device: bool,
     pub(super) pairing_ip_input: String,
     pub(super) local_ifaces: Vec<LocalInterface>,
+    pub(super) firewall_status: crate::system::FirewallStatus,
     pub(super) qr: Option<egui::TextureHandle>,
     pub(super) confirm_forget: bool,
     pub(super) confirm_forget_peer: Option<Peer>,
@@ -295,7 +296,6 @@ pub struct MeldHopApp {
     pub file_grid: bool,
     pub(super) file_favs_only: bool,
     pub(super) files_split_view: bool,
-    pub(super) open_file_menu_id: Option<String>,
     pub(super) request_folder_modal: Option<(String, bool)>,
     pub(super) selected_file_ids: std::collections::HashSet<String>,
     pub(super) file_clipboard: Option<(String, meldhop_protocol::RemoteEntry)>,
@@ -315,7 +315,7 @@ pub struct MeldHopApp {
     pub(super) sync_schedule: sync::Schedule,
     pub(super) sync_pairs: Vec<SyncPair>,
     pub(super) sync_pc_folder_input: String,
-    pub(super) sync_phone_folder_idx: usize,
+    pub(super) sync_phone_folder_id: Option<String>,
     pub(super) sync_direction_idx: usize,
     pub(super) sync_conflict_idx: usize,
     pub(super) sync_exclusions_input: String,
@@ -632,8 +632,15 @@ impl MeldHopApp {
     }
 
     pub fn load(runtime: Arc<Runtime>) -> Result<Self> {
-        if storage::read_credential::<Identity>("identity")?.is_none() {
-            storage::save_credential("identity", &Identity::create("My PC".into())?)?;
+        match storage::read_credential::<Identity>("identity")? {
+            Some(id) if id.matches_server_name() => {}
+            existing => {
+                let name = existing
+                    .map(|id| id.peer.name)
+                    .filter(|n| !n.trim().is_empty())
+                    .unwrap_or_else(|| "My PC".into());
+                storage::save_credential("identity", &Identity::create(name)?)?;
+            }
         }
         let base = storage::app_root()?;
         let catalog = storage::open_db(&base)?;
@@ -718,11 +725,8 @@ impl MeldHopApp {
         let minimize_to_tray =
             storage::get_setting(&db, "minimize_to_tray")?.as_deref() == Some("true");
         let start_with_windows = crate::system::is_startup_enabled();
-        let default_pair_ip = local_ifaces
-            .iter()
-            .find(|i| !i.likely_hotspot)
-            .or_else(|| local_ifaces.first())
-            .map(|i| i.ip.to_string())
+        let default_pair_ip = net::preferred_pair_ip(&local_ifaces)
+            .map(|ip| ip.to_string())
             .unwrap_or_default();
 
         storage::fail_stale_sending_items(&db)?;
@@ -806,6 +810,7 @@ impl MeldHopApp {
             adding_device: false,
             pairing_ip_input: default_pair_ip,
             local_ifaces,
+            firewall_status: crate::system::current_firewall_status(),
             qr: None,
             confirm_forget: false,
             confirm_forget_peer: None,
@@ -868,7 +873,6 @@ impl MeldHopApp {
             file_grid: false,
             file_favs_only: false,
             files_split_view: false,
-            open_file_menu_id: None,
             request_folder_modal: None,
             selected_file_ids: std::collections::HashSet::new(),
             file_clipboard: None,
@@ -886,7 +890,7 @@ impl MeldHopApp {
             sync_schedule: Default::default(),
             sync_pairs,
             sync_pc_folder_input: String::new(),
-            sync_phone_folder_idx: 0,
+            sync_phone_folder_id: None,
             sync_direction_idx: 1,
             sync_conflict_idx: 3,
             sync_exclusions_input: "*.tmp,*.part,Thumbs.db,.DS_Store".into(),
@@ -990,6 +994,7 @@ impl MeldHopApp {
         }
         self.clear_phone_folder();
         self.phone_roots.clear();
+        self.sync_phone_folder_id = None;
         self.reset_control();
         self.listening = false;
         self.reachable_ip = None;

@@ -13,6 +13,15 @@ import java.util.Set;
 
 /** Pure-Java helpers for the temporary LocalSend-style Wi-Fi browser file share server. */
 public final class LanSharePolicy {
+    public static final int DEFAULT_TTL_MINUTES = 15;
+    public static final String PLAIN_HTTP_WARNING =
+        "Unencrypted local HTTP \u2014 use only on trusted Wi-Fi or hotspot.";
+    public static final String SELF_SIGNED_HTTPS_NOTE =
+        "Your browser will warn about the local self-signed certificate \u2014 compare the SHA-256 fingerprint shown below.";
+    public static final String SESSION_COOKIE_NAME = "meldhop_session";
+    public static final String SHARE_COOKIE_NAME = "meldhop_share";
+    public static final String BROWSER_COOKIE_NAME = "meldhop_browser";
+
     private static final SecureRandom RNG = new SecureRandom();
 
     private LanSharePolicy() {}
@@ -184,6 +193,68 @@ public final class LanSharePolicy {
             }
         }
         return null;
+    }
+
+    public static String formatFingerprint(String rawHex) {
+        if (rawHex == null) return "";
+        StringBuilder clean = new StringBuilder(rawHex.length());
+        for (int i = 0; i < rawHex.length(); i++) {
+            char c = rawHex.charAt(i);
+            if (c == ':' || Character.isWhitespace(c)) continue;
+            if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+                clean.append(Character.toUpperCase(c));
+            } else {
+                return "";
+            }
+        }
+        if (clean.length() == 0 || (clean.length() % 2) != 0) return "";
+        StringBuilder out = new StringBuilder(clean.length() + clean.length() / 2);
+        for (int i = 0; i < clean.length(); i += 2) {
+            if (i > 0) out.append(':');
+            out.append(clean.charAt(i)).append(clean.charAt(i + 1));
+        }
+        return out.toString();
+    }
+
+    public static String buildSessionCookieHeader(String name, String value, boolean secure) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("Set-Cookie: ").append(name).append('=').append(value)
+            .append("; Path=/; HttpOnly; SameSite=Strict");
+        if (secure) sb.append("; Secure");
+        return sb.toString();
+    }
+
+    public static String buildClearCookieHeader(String name, boolean secure) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("Set-Cookie: ").append(name).append("=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
+        if (secure) sb.append("; Secure");
+        return sb.toString();
+    }
+
+    public static boolean isPrefetchHeader(String secPurpose, String purpose) {
+        String sp = secPurpose == null ? "" : secPurpose.toLowerCase(Locale.ROOT);
+        String p = purpose == null ? "" : purpose.toLowerCase(Locale.ROOT);
+        return sp.contains("prefetch") || sp.contains("preview")
+            || p.contains("prefetch") || p.contains("preview");
+    }
+
+    public static String buildSecurityBannerHtml(boolean useHttps, String formattedFingerprint) {
+        if (useHttps) {
+            String fp = htmlEscape(formattedFingerprint == null ? "" : formattedFingerprint);
+            return "<div class=\"mh-tls\" role=\"status\"><strong>Encrypted local HTTPS</strong>"
+                + " (self-signed certificate). Compare SHA-256 fingerprint with host: "
+                + "<code class=\"mh-fp\">" + fp + "</code></div>";
+        }
+        return "<div class=\"mh-warn\" role=\"alert\"><strong>Unencrypted local HTTP</strong>"
+            + " \u2014 use only on trusted Wi-Fi or hotspot.</div>";
+    }
+
+    public static String buildHistoryStripScript() {
+        return "<script>try{if(location.pathname.startsWith('/s/')){"
+            + "history.replaceState(null,'','/p/');"
+            + "}else if(location.hash){"
+            + "history.replaceState(null,'',location.pathname+location.search);"
+            + "}}catch{}</script>";
     }
 
     public static String formatBytes(long bytes) {

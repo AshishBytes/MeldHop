@@ -377,32 +377,39 @@ class InboxStore(private val context: Context, val scope: String = "") :
         "WHERE receipt='queued' AND direction='sent' AND kind IN ('text','file') ORDER BY id LIMIT 1"
     ).firstOrNull()
 
-    fun listInbox(): List<InboxItem> = readInbox(
-        "WHERE NOT EXISTS (SELECT 1 FROM prefs WHERE key='hidden_'||inbox.id AND value='true') " +
-            "ORDER BY EXISTS (SELECT 1 FROM prefs WHERE key='pinned_'||inbox.id AND value='true') DESC,id DESC LIMIT 200"
-    )
+    // Apply the display limit after matching so an older file is still searchable.
+    fun listInbox(clipboardOnly: Boolean = false, savedOnly: Boolean = false,
+                  matches: ((InboxItem) -> Boolean)? = null): List<InboxItem> {
+        val query = buildString {
+            append("WHERE NOT EXISTS (SELECT 1 FROM prefs WHERE key='hidden_'||inbox.id AND value='true') ")
+            if (clipboardOnly) append("AND kind='clipboard' ")
+            if (savedOnly) append("AND EXISTS (SELECT 1 FROM prefs WHERE key='saved_'||inbox.id AND value='true') ")
+            append("ORDER BY EXISTS (SELECT 1 FROM prefs WHERE key='pinned_'||inbox.id AND value='true') DESC,id DESC")
+            if (matches == null) append(" LIMIT 200")
+        }
+        return readInbox(query, matches)
+    }
 
-    private fun readInbox(filter: String): List<InboxItem> {
+    private fun readInbox(filter: String, matches: ((InboxItem) -> Boolean)? = null): List<InboxItem> {
         val out = mutableListOf<InboxItem>()
         readableDatabase.rawQuery(
             "SELECT id, title, sender, arrived, file_path, kind, direction, size_bytes, receipt, status_detail FROM inbox $filter",
             null
         ).use { c ->
-            while (c.moveToNext()) {
-                out.add(
-                    InboxItem(
-                        id = c.getLong(0),
-                        title = c.getString(1),
-                        sender = c.getString(2),
-                        arrived = c.getString(3),
-                        filePath = c.getString(4),
-                        kind = c.getString(5),
-                        direction = c.getString(6),
-                        sizeBytes = if (c.isNull(7)) null else c.getLong(7),
-                        receipt = c.getString(8),
-                        statusDetail = c.getString(9)
-                    )
+            while (out.size < 200 && c.moveToNext()) {
+                val item = InboxItem(
+                    id = c.getLong(0),
+                    title = c.getString(1),
+                    sender = c.getString(2),
+                    arrived = c.getString(3),
+                    filePath = c.getString(4),
+                    kind = c.getString(5),
+                    direction = c.getString(6),
+                    sizeBytes = if (c.isNull(7)) null else c.getLong(7),
+                    receipt = c.getString(8),
+                    statusDetail = c.getString(9)
                 )
+                if (matches == null || matches(item)) out.add(item)
             }
         }
         return out

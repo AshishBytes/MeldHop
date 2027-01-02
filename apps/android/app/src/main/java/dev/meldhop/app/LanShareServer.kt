@@ -6,6 +6,8 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import org.json.JSONObject
 import com.google.zxing.BarcodeFormat
 import com.journeyapps.barcodescanner.BarcodeEncoder
@@ -17,9 +19,20 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.Principal
+import java.security.PrivateKey
+import java.security.cert.X509Certificate
+import java.security.spec.ECGenParameterSpec
 import java.util.concurrent.Executors
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLEngine
+import javax.net.ssl.SSLServerSocketFactory
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.X509ExtendedKeyManager
 
 /**
  * Temporary, opt-in LocalSend-style Wi-Fi browser file share server on Android.
@@ -44,6 +57,23 @@ class LanShareServer(appContext: Context) {
         var decision: Decision
     )
 
+    data class BrowserSessionEntry(
+        val id: String,
+        val label: String,
+        val peerIp: String,
+        val clientHint: String,
+        val connectedAtMs: Long,
+        val approvedAtMs: Long?,
+        val requestId: String?,
+        val revoked: Boolean
+    )
+
+    private class PortalSession(
+        var entry: BrowserSessionEntry,
+        val cookieToken: String,
+        var pwAuthed: Boolean
+    )
+
     data class WebReceived(val sender: String, val title: String, val sizeBytes: Long, val isFile: Boolean)
 
     data class Snapshot(
@@ -61,8 +91,56 @@ class LanShareServer(appContext: Context) {
         val uploadsCompleted: Int,
         val statusNote: String,
         val requests: List<RequestEntry>,
-        val qrBitmap: Bitmap?
+        val qrBitmap: Bitmap?,
+        val useHttps: Boolean = false,
+        val certFingerprint: String? = null,
+        val certFingerprintHex: String? = null,
+        val bootstrapConsumed: Boolean = false,
+        val sessions: List<BrowserSessionEntry> = emptyList()
     )
+
+    companion object {
+        private const val TLS_ALIAS = "meldhop.lanshare.tls.v1"
+        private const val PORTAL_BASE = "/p"
+        private const val MAX_PORTAL_SESSIONS = 64
+
+        @Synchronized
+        private fun createTlsServer(): Pair<String, SSLServerSocketFactory> {
+            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            if (!store.containsAlias(TLS_ALIAS)) {
+                val spec = KeyGenParameterSpec.Builder(TLS_ALIAS, KeyProperties.PURPOSE_SIGN)
+                    .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                    .setDigests(
+                        KeyProperties.DIGEST_NONE,
+                        KeyProperties.DIGEST_SHA256,
+                        KeyProperties.DIGEST_SHA384,
+                        KeyProperties.DIGEST_SHA512
+                    )
+                    .build()
+                KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
+                    initialize(spec)
+                    generateKeyPair()
+                }
+            }
+            val cert = store.getCertificate(TLS_ALIAS) as X509Certificate
+            val key = store.getKey(TLS_ALIAS, null) as PrivateKey
+            val manager = object : X509ExtendedKeyManager() {
+                override fun getClientAliases(type: String?, issuers: Array<out Principal>?) = null
+                override fun chooseClientAlias(types: Array<out String>?, issuers: Array<out Principal>?, socket: Socket?) = null
+                override fun getServerAliases(type: String?, issuers: Array<out Principal>?) =
+                    if (type == "EC") arrayOf(TLS_ALIAS) else null
+                override fun chooseServerAlias(type: String?, issuers: Array<out Principal>?, socket: Socket?) =
+                    if (type == "EC") TLS_ALIAS else null
+                override fun chooseEngineServerAlias(type: String?, issuers: Array<out Principal>?, engine: SSLEngine?) =
+                    if (type == "EC") TLS_ALIAS else null
+                override fun getCertificateChain(alias: String?) = if (alias == TLS_ALIAS) arrayOf(cert) else null
+                override fun getPrivateKey(alias: String?) = if (alias == TLS_ALIAS) key else null
+            }
+            val tls = SSLContext.getInstance("TLS")
+            tls.init(arrayOf(manager), null, null)
+            return LanSharePolicy.sha256Hex(cert.encoded) to tls.serverSocketFactory
+        }
+    }
 
     private val ctx = appContext.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -87,8 +165,14 @@ class LanShareServer(appContext: Context) {
     private var uploadsCompleted = 0
     private var statusNote = "Waiting for devices on your local network."
     private var qrBitmap: Bitmap? = null
+    private var useHttps = false
+    private var certFingerprintHex: String? = null
+    private var certFingerprintFormatted: String? = null
+    private var bootstrapConsumed = false
+    private var nextSessionNum = 1
     private val requests = mutableListOf<RequestEntry>()
     private val authSessions = mutableListOf<String>()
+    private val portalSessions = mutableListOf<PortalSession>()
     private val failedAuth = mutableMapOf<String, Pair<Int, Long>>()
 
     var onChanged: (() -> Unit)? = null
@@ -117,7 +201,12 @@ class LanShareServer(appContext: Context) {
             uploadsCompleted = uploadsCompleted,
             statusNote = statusNote,
             requests = requests.map { it.copy() },
-            qrBitmap = qrBitmap
+            qrBitmap = qrBitmap,
+            useHttps = useHttps,
+            certFingerprint = certFingerprintFormatted,
+            certFingerprintHex = certFingerprintHex,
+            bootstrapConsumed = bootstrapConsumed,
+            sessions = portalSessions.map { it.entry.copy() }
         )
     }
 
@@ -130,8 +219,58 @@ class LanShareServer(appContext: Context) {
     }
 
     fun setDecision(reqId: String, decision: Decision) {
+        val now = System.currentTimeMillis()
         synchronized(lock) {
             requests.firstOrNull { it.id == reqId }?.decision = decision
+            for (ps in portalSessions) {
+                if (ps.entry.requestId == reqId) {
+                    if (decision == Decision.APPROVED) {
+                        ps.entry = ps.entry.copy(approvedAtMs = now, revoked = false)
+                    } else {
+                        ps.entry = ps.entry.copy(revoked = true)
+                        ps.pwAuthed = false
+                    }
+                }
+            }
+        }
+        notifyChanged()
+    }
+
+    fun revokeSession(sessionId: String) {
+        synchronized(lock) {
+            var linkedReq: String? = null
+            for (ps in portalSessions) {
+                if (ps.entry.id == sessionId) {
+                    linkedReq = ps.entry.requestId
+                    ps.entry = ps.entry.copy(revoked = true)
+                    ps.pwAuthed = false
+                }
+            }
+            if (linkedReq != null) {
+                requests.firstOrNull { it.id == linkedReq }?.decision = Decision.DENIED
+            }
+        }
+        notifyChanged()
+    }
+
+    fun revokeAllSessions() {
+        synchronized(lock) {
+            for (ps in portalSessions) {
+                ps.entry = ps.entry.copy(revoked = true)
+                ps.pwAuthed = false
+            }
+            authSessions.clear()
+            for (req in requests) {
+                req.decision = Decision.DENIED
+            }
+            bootstrapConsumed = true
+        }
+        notifyChanged()
+    }
+
+    fun allowAdditionalBrowser() {
+        synchronized(lock) {
+            bootstrapConsumed = false
         }
         notifyChanged()
     }
@@ -155,9 +294,10 @@ class LanShareServer(appContext: Context) {
         password: String?,
         initialMode: ApprovalMode,
         oneTimeDownload: Boolean,
-        ttlMinutes: Int?,
+        ttlMinutes: Int? = LanSharePolicy.DEFAULT_TTL_MINUTES,
         allowBrowserUpload: Boolean = true,
-        message: String = ""
+        message: String = "",
+        enableHttps: Boolean = false
     ): Result<String> {
         if (message.length > 3000) return Result.failure(IllegalArgumentException("Shorten the message to 3,000 characters."))
         if (uris.isEmpty() && !allowBrowserUpload && message.isBlank()) return Result.failure(IllegalArgumentException("Choose at least one file or enable browser uploads."))
@@ -188,9 +328,20 @@ class LanShareServer(appContext: Context) {
 
         stop()
         return runCatching {
-            val sock = ServerSocket(0, 16, inet)
+            val (fpHex, fpFmt, sock) = if (enableHttps) {
+                val (hex, factory) = createTlsServer()
+                val fmt = LanSharePolicy.formatFingerprint(hex)
+                Triple(hex, fmt, factory.createServerSocket(0, 16, inet))
+            } else {
+                Triple(null, null, ServerSocket(0, 16, inet))
+            }
             val tok = LanSharePolicy.randomTokenHex(16)
-            val url = "http://$trimmedIp:${sock.localPort}/s/$tok"
+            val scheme = if (enableHttps) "https" else "http"
+            val url = if (fpHex != null) {
+                "$scheme://$trimmedIp:${sock.localPort}/s/$tok#fp=$fpHex"
+            } else {
+                "$scheme://$trimmedIp:${sock.localPort}/s/$tok"
+            }
             val qr = runCatching {
                 BarcodeEncoder().encodeBitmap(url, BarcodeFormat.QR_CODE, 480, 480)
             }.getOrNull()
@@ -218,8 +369,14 @@ class LanShareServer(appContext: Context) {
                 uploadsCompleted = 0
                 statusNote = "Waiting for devices on your local network."
                 qrBitmap = qr
+                useHttps = enableHttps
+                certFingerprintHex = fpHex
+                certFingerprintFormatted = fpFmt
+                bootstrapConsumed = false
+                nextSessionNum = 1
                 requests.clear()
                 authSessions.clear()
+                portalSessions.clear()
                 failedAuth.clear()
             }
             pool.execute { acceptLoop(sock) }
@@ -347,6 +504,10 @@ class LanShareServer(appContext: Context) {
 
     private fun handleClient(socket: Socket) {
         socket.soTimeout = 5000
+        if (socket is SSLSocket) {
+            socket.useClientMode = false
+            socket.startHandshake()
+        }
         val input = BufferedInputStream(socket.getInputStream())
         val out = socket.getOutputStream()
         val req = readRequest(input) ?: run {
@@ -358,10 +519,12 @@ class LanShareServer(appContext: Context) {
             return
         }
         val (stateSnap, curToken) = synchronized(lock) { snapshot() to token }
-        val base = "/s/$curToken"
+        val tlsOn = stateSnap.useHttps
+        val fpFmt = stateSnap.certFingerprint
+        val tokenBase = "/s/$curToken"
         if (!stateSnap.active || (stateSnap.expiresInSecs != null && stateSnap.expiresInSecs <= 0L)) {
             writeResponse(out, "410 Gone", "text/html; charset=utf-8", emptyList(),
-                pageShell("Link ended", "<h1>Share ended</h1><p>This link expired or was stopped.</p>").toByteArray())
+                pageShell("Link ended", "<h1>Share ended</h1><p>This link expired or was stopped.</p>", tlsOn, fpFmt).toByteArray())
             return
         }
         val qIdx = req.target.indexOf('?')
@@ -382,37 +545,161 @@ class LanShareServer(appContext: Context) {
             if (index == null || index !in 0 until stateSnap.fileCount) {
                 return writeResponse(out, "404 Not Found", "text/plain", emptyList(), ByteArray(0))
             }
-            path = "$base/file"
+            path = "$tokenBase/file"
             query = "req=$id&i=$index"
         }
-        if (!path.startsWith(base)) {
-            writeResponse(out, "404 Not Found", "text/plain; charset=utf-8", emptyList(), "Not found".toByteArray())
+
+        val incomingSessionTok = LanSharePolicy.extractCookie(req.headers["cookie"], LanSharePolicy.SESSION_COOKIE_NAME)
+
+        // One-time bootstrap exchange: trade /s/<token> for an HttpOnly; SameSite=Strict
+        // session cookie on Path=/ and redirect to /p/ so the secret leaves the URL bar,
+        // history, screenshots, and Referer headers immediately.
+        if (req.method == "GET" && (path == tokenBase || path == "$tokenBase/")) {
+            if (LanSharePolicy.isPrefetchHeader(req.headers["sec-purpose"], req.headers["purpose"])) {
+                writeResponse(out, "204 No Content", "text/plain", emptyList(), ByteArray(0))
+                return
+            }
+            val ua = req.headers["user-agent"] ?: ""
+            var outcome = "issued"
+            var issuedCookie = ""
+            synchronized(lock) {
+                val existing = incomingSessionTok?.let { tok ->
+                    portalSessions.firstOrNull {
+                        it.entry.peerIp == peerIp && LanSharePolicy.constantTimeEquals(it.cookieToken, tok)
+                    }
+                }
+                when {
+                    existing != null && existing.entry.revoked -> outcome = "revoked"
+                    existing != null -> outcome = "reuse"
+                    bootstrapConsumed && (approvalMode == ApprovalMode.MANUAL_APPROVE || oneTime) -> outcome = "consumed"
+                    portalSessions.size >= MAX_PORTAL_SESSIONS -> outcome = "full"
+                    else -> {
+                        val cookieTok = LanSharePolicy.randomTokenHex(24)
+                        val sessId = LanSharePolicy.randomTokenHex(8)
+                        val now = System.currentTimeMillis()
+                        val label = "Browser #${nextSessionNum++}"
+                        bootstrapConsumed = true
+                        portalSessions.add(
+                            PortalSession(
+                                entry = BrowserSessionEntry(
+                                    id = sessId,
+                                    label = label,
+                                    peerIp = peerIp,
+                                    clientHint = LanSharePolicy.summarizeClient(ua),
+                                    connectedAtMs = now,
+                                    approvedAtMs = if (approvalMode == ApprovalMode.ALLOW_EVERYONE) now else null,
+                                    requestId = null,
+                                    revoked = false
+                                ),
+                                cookieToken = cookieTok,
+                                pwAuthed = passwordHash == null
+                            )
+                        )
+                        issuedCookie = cookieTok
+                    }
+                }
+            }
+            notifyChanged()
+            when (outcome) {
+                "reuse" -> writeResponse(out, "303 See Other", "text/plain; charset=utf-8",
+                    listOf("Location: $PORTAL_BASE/"), ByteArray(0))
+                "issued" -> writeResponse(out, "303 See Other", "text/plain; charset=utf-8",
+                    listOf(
+                        LanSharePolicy.buildSessionCookieHeader(LanSharePolicy.SESSION_COOKIE_NAME, issuedCookie, tlsOn),
+                        "Location: $PORTAL_BASE/"
+                    ), ByteArray(0))
+                "revoked" -> writeResponse(out, "403 Forbidden", "text/html; charset=utf-8",
+                    listOf(LanSharePolicy.buildClearCookieHeader(LanSharePolicy.SESSION_COOKIE_NAME, tlsOn)),
+                    pageShell("Access revoked", "<h1>Access revoked</h1><p>The host ended this browser session.</p>", tlsOn, fpFmt).toByteArray())
+                "consumed" -> writeResponse(out, "410 Gone", "text/html; charset=utf-8", emptyList(),
+                    pageShell("Link already used", "<h1>Link already used</h1><p>This one-time link has already started a browser session. Ask the host to allow another browser or create a new link.</p>", tlsOn, fpFmt).toByteArray())
+                else -> writeResponse(out, "429 Too Many Requests", "text/plain; charset=utf-8", emptyList(),
+                    "Too many browser sessions".toByteArray())
+            }
             return
         }
-        val providedTok = path.removePrefix("/s/").substringBefore('/')
-        if (!LanSharePolicy.constantTimeEquals(providedTok, curToken)) {
-            writeResponse(out, "404 Not Found", "text/plain; charset=utf-8", emptyList(), "Not found".toByteArray())
-            return
+
+        val isPortal = path == PORTAL_BASE || path.startsWith("$PORTAL_BASE/")
+        val base: String
+        val subpath: String
+        var activeSessionId: String? = null
+        var sessionPwAuthed = false
+        if (isPortal) {
+            if (incomingSessionTok == null) {
+                writeResponse(out, "403 Forbidden", "text/html; charset=utf-8", emptyList(),
+                    pageShell("Session required", "<h1>Open link from host</h1><p>Scan the QR code or open the link from the host device to start a session.</p>", tlsOn, fpFmt).toByteArray())
+                return
+            }
+            val found = synchronized(lock) {
+                portalSessions.firstOrNull {
+                    it.entry.peerIp == peerIp && LanSharePolicy.constantTimeEquals(it.cookieToken, incomingSessionTok)
+                }?.let { Triple(it.entry.id, it.entry.revoked, it.pwAuthed) }
+            }
+            if (found == null) {
+                writeResponse(out, "403 Forbidden", "text/plain; charset=utf-8",
+                    listOf(LanSharePolicy.buildClearCookieHeader(LanSharePolicy.SESSION_COOKIE_NAME, tlsOn)),
+                    "Invalid session".toByteArray())
+                return
+            }
+            if (found.second) {
+                writeResponse(out, "403 Forbidden", "text/html; charset=utf-8",
+                    listOf(LanSharePolicy.buildClearCookieHeader(LanSharePolicy.SESSION_COOKIE_NAME, tlsOn)),
+                    pageShell("Access revoked", "<h1>Access revoked</h1><p>The host ended this browser session.</p>", tlsOn, fpFmt).toByteArray())
+                return
+            }
+            activeSessionId = found.first
+            sessionPwAuthed = found.third
+            base = PORTAL_BASE
+            subpath = path.removePrefix(PORTAL_BASE)
+        } else {
+            if (!path.startsWith(tokenBase)) {
+                writeResponse(out, "404 Not Found", "text/plain; charset=utf-8", emptyList(), "Not found".toByteArray())
+                return
+            }
+            val providedTok = path.removePrefix("/s/").substringBefore('/')
+            if (!LanSharePolicy.constantTimeEquals(providedTok, curToken)) {
+                writeResponse(out, "404 Not Found", "text/plain; charset=utf-8", emptyList(), "Not found".toByteArray())
+                return
+            }
+            if (incomingSessionTok != null) {
+                val found = synchronized(lock) {
+                    portalSessions.firstOrNull {
+                        it.entry.peerIp == peerIp && LanSharePolicy.constantTimeEquals(it.cookieToken, incomingSessionTok)
+                    }?.let { Triple(it.entry.id, it.entry.revoked, it.pwAuthed) }
+                }
+                if (found != null && found.second) {
+                    writeResponse(out, "403 Forbidden", "text/plain; charset=utf-8",
+                        listOf(LanSharePolicy.buildClearCookieHeader(LanSharePolicy.SESSION_COOKIE_NAME, tlsOn)),
+                        "Access revoked".toByteArray())
+                    return
+                }
+                if (found != null) {
+                    activeSessionId = found.first
+                    sessionPwAuthed = found.third
+                }
+            }
+            base = tokenBase
+            subpath = path.removePrefix(tokenBase)
         }
-        val subpath = path.removePrefix(base)
+
         val authed = synchronized(lock) {
-            if (passwordHash == null) true
+            if (passwordHash == null || sessionPwAuthed) true
             else {
-                val cookie = LanSharePolicy.extractCookie(req.headers["cookie"], "meldhop_share")
+                val cookie = LanSharePolicy.extractCookie(req.headers["cookie"], LanSharePolicy.SHARE_COOKIE_NAME)
                 cookie != null && authSessions.any { LanSharePolicy.constantTimeEquals(it, cookie) }
             }
         }
 
         if (subpath == "/unlock" && req.method == "POST") {
-            handleUnlock(out, peerIp, base, req.body)
+            handleUnlock(out, peerIp, base, req.body, activeSessionId, tlsOn, fpFmt)
             return
         }
         if (!authed) {
             val html = pageShell("Password required",
-                "<h1>MeldHop Share</h1><p>Enter the password or PIN from the phone.</p>" +
+                "<h1>MeldHop Share</h1><p>Enter the password or PIN from the host device.</p>" +
                     "<form method=\"post\" action=\"$base/unlock\">" +
                     "<input type=\"password\" name=\"password\" placeholder=\"Password or PIN\" required autofocus>" +
-                    "<button class=\"btn\" type=\"submit\">Unlock</button></form>")
+                    "<button class=\"btn\" type=\"submit\">Unlock</button></form>", tlsOn, fpFmt)
             writeResponse(out, "200 OK", "text/html; charset=utf-8", emptyList(), html.toByteArray())
             return
         }
@@ -425,13 +712,13 @@ class LanShareServer(appContext: Context) {
                     "<form method=\"post\" action=\"$base/request\"><button class=\"btn\" type=\"submit\">Request access</button></form>" +
                     "<p>The host must approve your request before sharing starts.</p>"
             }
-            writeResponse(out, "200 OK", "text/html; charset=utf-8", emptyList(), pageShell("Local share", body).toByteArray())
+            writeResponse(out, "200 OK", "text/html; charset=utf-8", emptyList(), pageShell("Local share", body, tlsOn, fpFmt).toByteArray())
             return
         }
 
         if (subpath == "/request" && req.method == "POST") {
             if (stateSnap.approvalMode == ApprovalMode.ALLOW_EVERYONE) {
-                writeResponse(out, "303 See Other", "text/plain; charset=utf-8", listOf("Location: $base"), ByteArray(0))
+                writeResponse(out, "303 See Other", "text/plain; charset=utf-8", listOf("Location: $base/"), ByteArray(0))
                 return
             }
             val ua = req.headers["user-agent"] ?: ""
@@ -439,7 +726,13 @@ class LanShareServer(appContext: Context) {
             val queued = synchronized(lock) {
                 if (requests.size >= 32) false
                 else {
-                    requests.add(RequestEntry(reqId, peerIp, LanSharePolicy.summarizeClient(ua), Decision.PENDING))
+                    val hint = LanSharePolicy.summarizeClient(ua)
+                    requests.add(RequestEntry(reqId, peerIp, hint, Decision.PENDING))
+                    if (activeSessionId != null) {
+                        portalSessions.firstOrNull { it.entry.id == activeSessionId }?.let { ps ->
+                            ps.entry = ps.entry.copy(requestId = reqId, clientHint = hint)
+                        }
+                    }
                     true
                 }
             }
@@ -465,16 +758,17 @@ class LanShareServer(appContext: Context) {
                     listOf("Refresh: 2; url=$base/wait?req=$reqId"),
                     pageShell("Waiting for approval",
                         "<h1>Waiting for host approval…</h1>" +
-                            "<p>Approve this device in MeldHop on Android. This page updates automatically.</p>").toByteArray()
+                            "<div class=\"file\">Match this code on the host <strong>${LanSharePolicy.sha256Hex(reqId.toByteArray()).take(6).uppercase(java.util.Locale.ROOT)}</strong></div>" +
+                            "<p>Approve this device in MeldHop on Android. This page updates automatically.</p>", tlsOn, fpFmt).toByteArray()
                 )
                 Decision.APPROVED -> {
                     val suffix = if (stateSnap.approvalMode == ApprovalMode.MANUAL_APPROVE) "req=$reqId" else ""
                     val html = shareContents(base, suffix, stateSnap, curToken)
                     writeResponse(out, "200 OK", "text/html; charset=utf-8", emptyList(),
-                        pageShell("Approved", html).toByteArray())
+                        pageShell("Approved", html, tlsOn, fpFmt).toByteArray())
                 }
                 else -> writeResponse(out, "200 OK", "text/html; charset=utf-8", emptyList(),
-                    pageShell("Denied", "<h1>Request denied</h1><p>The host did not approve this download.</p>").toByteArray())
+                    pageShell("Denied", "<h1>Request denied</h1><p>The host did not approve this download.</p>", tlsOn, fpFmt).toByteArray())
             }
             return
         }
@@ -503,7 +797,7 @@ class LanShareServer(appContext: Context) {
             notifyChanged()
             val reqQ = LanSharePolicy.queryParam(query, "req")?.takeIf { it.matches(Regex("[a-f0-9]{16}")) }?.let { "/wait?req=$it" } ?: ""
             writeResponse(out, "200 OK", "text/html; charset=utf-8", listOf("X-MeldHop-Accepted: note"),
-                pageShell("Sent", "<h1>Message sent</h1><div class=\"file\">${LanSharePolicy.htmlEscape(text)}</div><a class=\"btn\" href=\"$base$reqQ\">Back to portal</a>").toByteArray())
+                pageShell("Sent", "<h1>Message sent</h1><div class=\"file\">${LanSharePolicy.htmlEscape(text)}</div><a class=\"btn\" href=\"$base$reqQ\">Back to portal</a>", tlsOn, fpFmt).toByteArray())
             return
         }
 
@@ -550,6 +844,7 @@ class LanShareServer(appContext: Context) {
             }
             val sharedList = synchronized(lock) {
                 if (!active || curToken != token) return
+                if (activeSessionId != null && portalSessions.firstOrNull { it.entry.id == activeSessionId }?.entry?.revoked == true) return
                 if (apiDownload && downloadDecision(curToken, peerIp,
                         LanSharePolicy.queryParam(query, "req").orEmpty()) != Decision.APPROVED) return
                 files
@@ -558,7 +853,7 @@ class LanShareServer(appContext: Context) {
                 val head = "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\n" +
                     "Content-Disposition: attachment; filename=\"meldhop-share.zip\"\r\n" +
                     "X-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\n" +
-                    "Referrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
+                    "Referrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nConnection: close\r\n\r\n"
                 out.write(head.toByteArray(StandardCharsets.UTF_8))
                 ZipOutputStream(out).use { zos ->
                     val buf = ByteArray(32 * 1024)
@@ -588,7 +883,7 @@ class LanShareServer(appContext: Context) {
                 val head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n$lenHeader" +
                     "Content-Disposition: attachment; filename=\"${item.asciiName}\"\r\n" +
                     "X-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\n" +
-                    "Referrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
+                    "Referrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nConnection: close\r\n\r\n"
                 out.write(head.toByteArray(StandardCharsets.UTF_8))
                 val buf = ByteArray(32 * 1024)
                 openUriStream(item.uri)?.use { ins ->
@@ -616,7 +911,15 @@ class LanShareServer(appContext: Context) {
         }
     }
 
-    private fun handleUnlock(out: OutputStream, peerIp: String, base: String, body: String) {
+    private fun handleUnlock(
+        out: OutputStream,
+        peerIp: String,
+        base: String,
+        body: String,
+        activeSessionId: String?,
+        tlsOn: Boolean,
+        fpFmt: String?
+    ) {
         val now = System.currentTimeMillis()
         val (salt, expectedHash, locked) = synchronized(lock) {
             val fail = failedAuth[peerIp]
@@ -624,12 +927,12 @@ class LanShareServer(appContext: Context) {
             Triple(passwordSalt, passwordHash, isLocked)
         }
         if (salt == null || expectedHash == null) {
-            writeResponse(out, "303 See Other", "text/plain; charset=utf-8", listOf("Location: $base"), ByteArray(0))
+            writeResponse(out, "303 See Other", "text/plain; charset=utf-8", listOf("Location: $base/"), ByteArray(0))
             return
         }
         if (locked) {
             writeResponse(out, "429 Too Many Requests", "text/html; charset=utf-8", emptyList(),
-                pageShell("Locked", "<h1>Temporarily locked</h1><p>Too many wrong passwords. Wait a minute.</p>").toByteArray())
+                pageShell("Locked", "<h1>Temporarily locked</h1><p>Too many wrong passwords. Wait a minute.</p>", tlsOn, fpFmt).toByteArray())
             return
         }
         val pw = LanSharePolicy.parseFormField(body, "password") ?: ""
@@ -639,9 +942,15 @@ class LanShareServer(appContext: Context) {
             synchronized(lock) {
                 failedAuth.remove(peerIp)
                 authSessions.add(sess)
+                if (activeSessionId != null) {
+                    portalSessions.firstOrNull { it.entry.id == activeSessionId }?.pwAuthed = true
+                }
             }
             writeResponse(out, "303 See Other", "text/plain; charset=utf-8",
-                listOf("Set-Cookie: meldhop_share=$sess; Path=$base; HttpOnly; SameSite=Strict", "Location: $base"),
+                listOf(
+                    LanSharePolicy.buildSessionCookieHeader(LanSharePolicy.SHARE_COOKIE_NAME, sess, tlsOn),
+                    "Location: $base/"
+                ),
                 ByteArray(0))
             return
         }
@@ -662,7 +971,7 @@ class LanShareServer(appContext: Context) {
             "<h1>Protected share</h1><p class=\"err\">$msg</p>" +
                 "<form method=\"post\" action=\"$base/unlock\">" +
                 "<input type=\"password\" name=\"password\" placeholder=\"Password or PIN\" required>" +
-                "<button class=\"btn\" type=\"submit\">Unlock</button></form>")
+                "<button class=\"btn\" type=\"submit\">Unlock</button></form>", tlsOn, fpFmt)
         writeResponse(out, code, "text/html; charset=utf-8", emptyList(), html.toByteArray())
     }
 
@@ -781,7 +1090,27 @@ class LanShareServer(appContext: Context) {
             }
         }
 
-    private fun pageShell(title: String, bodyHtml: String): String =
-        shell[0].replace("{{version}}", BuildConfig.VERSION_NAME)
-            .replace("{{title}}", LanSharePolicy.htmlEscape(title)) + bodyHtml + shell[1]
+    private fun pageShell(title: String, bodyHtml: String, useHttps: Boolean, certFingerprint: String?): String {
+        val styleExtra = "<style>" +
+            ".mh-warn,.mh-tls{border-radius:12px;padding:10px 14px;margin-bottom:14px;font-size:13px;line-height:1.4;overflow-wrap:anywhere}" +
+            ".mh-warn{background:#fff3cd;color:#5c3d00;border:1px solid #e6c665}" +
+            ".mh-tls{background:#e7f0ff;color:#15366b;border:1px solid #9ab9ee}" +
+            "@media(prefers-color-scheme:dark){.mh-warn{background:#3d2f0a;color:#fde68a;border-color:#926f1d}.mh-tls{background:#172947;color:#bfdbfe;border-color:#355996}}" +
+            ".mh-fp{font-family:ui-monospace,Consolas,monospace;font-size:12px;word-break:break-all}" +
+            "</style>"
+        val head = shell[0]
+            .replace("{{version}}", BuildConfig.VERSION_NAME)
+            .replace("{{title}}", LanSharePolicy.htmlEscape(title))
+            .replace("</head>", "$styleExtra</head>")
+        val banner = LanSharePolicy.buildSecurityBannerHtml(useHttps, certFingerprint)
+        val footerText = if (useHttps) {
+            "Direct over local Wi-Fi · Encrypted local HTTPS (self-signed certificate). Compare SHA-256 fingerprint with host."
+        } else {
+            "Direct over local Wi-Fi · Unencrypted local HTTP — use only on trusted Wi-Fi or hotspot."
+        }
+        val tail = shell[1]
+            .replace(Regex("<footer>.*?</footer>", RegexOption.DOT_MATCHES_ALL), "<footer>$footerText</footer>")
+            .replace("</body>", LanSharePolicy.buildHistoryStripScript() + "</body>")
+        return head + banner + bodyHtml + tail
+    }
 }

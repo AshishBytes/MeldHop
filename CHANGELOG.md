@@ -9,13 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.6.0] - 2027-01-02
 
-Fresh **MeldHop** identity everywhere (`dev.meldhop.app`, `meldhop/*` wire ALPNs, `_meldhop._udp.local.`, `meldhop-pair:`, fresh Windows installer GUID), portrait-locked QR scanner, and Android UI polish.
+Fresh **MeldHop** identity everywhere (`dev.meldhop.app`, `meldhop/*` wire ALPNs, `_meldhop._udp.local.`, `meldhop-pair:`, fresh Windows installer GUID), automatic stale-identity rotation, Connection doctor & redacted diagnostics, guest-link hardening with optional HTTPS, `rusqlite 0.43.0` (SQLite `3.54.1`), Windows screen-reader (`accesskit`) support, portrait-locked QR scanner, and Android/Windows UI polish.
+
+### Added
+- **Connection doctor & redacted diagnostics export (`diagnostics.rs`):** Checks network adapters/virtual ranking, Windows Firewall (`Ok`/`PrivateOnly`/`Blocked`), UDP/mDNS multicast (`224.0.0.251:5353`), and bounded manual peer route, and exports redacted `.txt`/`.log` reports masking usernames, RFC1918 host octets, tokens, and peer IDs (refusing symlinks/reparse points).
+- **Read-only Windows Firewall check (`system.rs`):** Detects `Inbound Block` and `PrivateOnly` rules on the Pair screen with **Open Firewall** and **Re-check** controls (no admin prompt or subprocesses).
+- **Optional HTTPS guest links (`Files → Link security`):** Adds opt-in self-signed HTTPS with SHA-256 certificate fingerprint display (`#fp=<hex>`), approved-browser access log, **Allow another browser**, and **Revoke / Revoke all** (`portal.rs` folder browsing and media remote remain HTTP-only for now).
+- **Windows screen-reader support (`accesskit`):** Enabled `eframe`'s `accesskit` feature and added an accessible `"Remote touchpad"` label.
+- **Android keyboard image paste (`ImagePaste.kt`):** Supports pasting images from keyboards such as Gboard with preview before sending, plus improved clipboard syncing.
+- **Web accessibility & status snapshot:** Added keyboard `"Skip to content"` links to `site/index.html` and `site/web.html`, `ACCESSIBILITY.md`, and `docs/status.md`.
 
 ### Changed
 - **Full MeldHop identity migration (breaking):** Renamed Android `applicationId`/`namespace`/package/provider/JNI exports from `dev.nexrelay.sender` to `dev.meldhop.app`, Keystore alias to `meldhop.device.storage`, wire ALPNs to `meldhop/file/1`, `meldhop/share/1`, `meldhop/pair/1`, server name to `receiver.meldhop.invalid`, mDNS service to `_meldhop._udp.local.`, pairing QR URI scheme to `meldhop-pair:`, and Windows Inno Setup `AppId` to a fresh GUID (`{680A4940-E459-4923-8AD2-17414AB67CA8}`).
 - Removed legacy `NexRelay` fallback/migration code across Android and Windows. Because `dev.meldhop.app` is a new Android application ID and uses `meldhop/*` wire identifiers, **update both Windows and Android to `v0.6.0+` and pair again** (uninstall any older `dev.nexrelay.sender` APK if you no longer need it).
+- **Guest-link hardening (Windows & Android):** Shortened default expiry to **15 minutes**, exchanged one-time `/s/<token>` URLs for `HttpOnly; SameSite=Strict` cookies (`Secure` on HTTPS), added `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, and `X-Frame-Options: DENY`, scrubbed URL tokens via `history.replaceState`, added 6-char matching codes, and sharpened plain-HTTP warnings.
+- **Optional Android camera:** Changed `android.hardware.camera` to `android:required="false"` so camera-less devices can install MeldHop and pair manually.
+- **Upgraded SQLite (`rusqlite 0.43.0` / SQLite `3.54.1`):** Closed `RUSTSEC-2026-0459` and cleared the ignore from `deny.toml`.
+- **Android & Windows UI polish:** Fixed Workspace search/filter and device-toggle scroll positions, used original images when available for higher quality, turned chat links into compact cards, fixed the conflict-policy selector, redesigned PC file browsing on both platforms, simplified Windows folder sync setup, reduced image preview sizing, and made the Windows message menu compact.
 
 ### Fixed
+- **Stale `receiver.nexrelay.invalid` Windows identity rotation (`trusted.rs`, `state.rs`):** On startup, Windows now checks that the stored Credential Manager identity certificate matches `receiver.meldhop.invalid` and automatically rotates stale `v0.5.x` certificates (preserving display name and SQLite history) instead of failing pairing with `error 42: invalid peer certificate`.
+- **Windows virtual/WSL adapter ranking (`net.rs`):** Ranks Wi-Fi, hotspot, and physical LAN ahead of `vEthernet (WSL)` / virtual adapters and labels virtual adapters **`Virtual`**.
+- **Windows preview `Open` and `Show in folder` (`transfers.rs`, `storage.rs`):** Switched the image preview to `egui::Modal` (displaying errors inline instead of behind the scrim) and replaced `explorer.exe` spawning with native `ShellExecuteW` and `ILCreateFromPathW` + `SHOpenFolderAndSelectItems` (handling spaces, commas, Unicode, and extended paths).
 - **Portrait-locked QR scanner (`QrCaptureActivity`):** Scanning a pairing QR code on Android no longer tilts sideways into landscape.
 - **Settings Accent swatch circles:** Restored full `48 dp` width/height on all 6 color swatches alongside the full `Custom` button.
 - **`Files` segmented tabs:** Tightened tab padding so all 4 tabs (`This device`, `Paired PC`, `Folder sync`, `Downloads`) fit visibly at `1080×2400 @ 450 dpi`.

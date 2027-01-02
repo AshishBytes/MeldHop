@@ -85,6 +85,8 @@ class RelayEngine(private val context: Context) {
 
     @Volatile var lastSharedClipText: String? = null
     @Volatile var lastSharedImageHash: String? = null
+    private val sentImages = android.util.LruCache<Long, Uri>(200)
+    fun sentImageSource(id: Long): Uri? = sentImages.get(id)
     private val retryFileUris = java.util.concurrent.ConcurrentHashMap<Long, Uri>()
     private val retryDownloadPayloads = java.util.concurrent.ConcurrentHashMap<Long, RetryDownload>()
 
@@ -123,6 +125,8 @@ class RelayEngine(private val context: Context) {
         }
     }
 
+    private var clipboardAwaySince = 0L
+    private var clipboardAwayOwner: InboxStore? = null
     private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
         if (windowFocused && isSharedClipboardEnabled() && peerJson != null && activeTransferId == 0L) {
             val text = safeClipboard()
@@ -131,13 +135,13 @@ class RelayEngine(private val context: Context) {
                 lastSharedImageHash = null
                 sendTextItem("Clipboard", text)
             } else if (text == null) {
+                val owner = store
                 // Decode/copy clipboard images off the UI thread so copying feels instant.
                 Thread({
                     val img = safeClipboardImage() ?: return@Thread
                     mainHandler.post {
-                        if (activeTransferId == 0L && peerJson != null && img.second != lastSharedImageHash) {
-                            lastSharedImageHash = img.second
-                            lastSharedClipText = null
+                        if (owner === store && windowFocused && isSharedClipboardEnabled() &&
+                            activeTransferId == 0L && peerJson != null && img.second != lastSharedImageHash) {
                             sendClipboardImageFile(img.first, img.second, img.third)
                         } else {
                             img.first.delete()
@@ -154,18 +158,21 @@ class RelayEngine(private val context: Context) {
         val cm = context.getSystemService(ClipboardManager::class.java)
         val data = cm.primaryClip ?: return null
         if (data.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE",false) == true || data.itemCount == 0) return null
+        if (data.description.hasMimeType("image/*") && data.getItemAt(0).uri != null) return null
         return data.getItemAt(0).text?.toString()?.takeIf { it.length <= 65536 && RelayBridge.safeClip(it) }
     }
 
-    private fun safeClipboardImage(): Triple<File, String, Long>? {
+    internal fun safeClipboardImage(): Triple<File, String, Long>? {
         val cm = context.getSystemService(ClipboardManager::class.java) ?: return null
         val data = cm.primaryClip ?: return null
         if (data.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE", false) == true || data.itemCount == 0) return null
         val item = data.getItemAt(0)
-        if (!item.text.isNullOrEmpty()) return null
+        if (!item.text.isNullOrEmpty() && !data.description.hasMimeType("image/*")) return null
         val uri = item.uri ?: return null
-        val mime = context.contentResolver.getType(uri) ?: ""
+        if (uri.scheme != "content") return null
+        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull() ?: ""
         if (!mime.startsWith("image/")) return null
+        var partial: File? = null
         return try {
             val outDir = File(context.filesDir, "inbox")
             if (!outDir.isDirectory && !outDir.mkdirs()) return null
@@ -179,7 +186,8 @@ class RelayEngine(private val context: Context) {
             val shaHex: String
             if (directExt != null) {
                 // Stream already-compressed clipboard images directly to avoid slow PNG re-encoding.
-                outFile = File(outDir, "Clipboard-${System.currentTimeMillis()}.$directExt")
+                outFile = File.createTempFile("Clipboard-", ".$directExt", outDir)
+                partial = outFile
                 val md = java.security.MessageDigest.getInstance("SHA-256")
                 var total = 0L
                 val ok = context.contentResolver.openInputStream(uri)?.use outer@{ ins ->
@@ -205,8 +213,12 @@ class RelayEngine(private val context: Context) {
                 }
                 shaHex = md.digest().joinToString("") { "%02x".format(it) }
             } else {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outWidth.toLong() * bounds.outHeight > 16_000_000L) return null
                 val bmp = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } ?: return null
-                outFile = File(outDir, "Clipboard-${System.currentTimeMillis()}.png")
+                outFile = File.createTempFile("Clipboard-", ".png", outDir)
+                partial = outFile
                 outFile.outputStream().use { fos ->
                     if (!bmp.compress(Bitmap.CompressFormat.PNG, 95, fos)) return null
                 }
@@ -216,9 +228,12 @@ class RelayEngine(private val context: Context) {
                 }
                 shaHex = sha256FileHex(outFile)
             }
+            partial = null
             Triple(outFile, shaHex, outFile.length())
         } catch (_: Exception) {
             null
+        } finally {
+            partial?.delete()
         }
     }
 
@@ -239,6 +254,15 @@ class RelayEngine(private val context: Context) {
         val cm = context.getSystemService(ClipboardManager::class.java)
         cm.removePrimaryClipChangedListener(clipboardListener)
         if (focused && isSharedClipboardEnabled()) cm.addPrimaryClipChangedListener(clipboardListener)
+        // Only catch up on a new copy made while away from this same opted-in chat.
+        // Never read a pre-existing clip on launch, pairing or enabling sync.
+        val returning = focused && !windowFocused && clipboardAwayOwner === store
+        if (!focused && windowFocused && isSharedClipboardEnabled() && peerJson != null) {
+            clipboardAwaySince = System.currentTimeMillis()
+            clipboardAwayOwner = store
+        } else if (focused || !isSharedClipboardEnabled()) {
+            clipboardAwayOwner = null
+        }
         windowFocused = focused
         if (!focused) {
             approval?.result?.offer(false)
@@ -251,6 +275,13 @@ class RelayEngine(private val context: Context) {
                 applyClipboardToSystem(pending)
             }
             val pendingImg = store.getPref("pending_clip_image_apply")
+            if (returning && pending.isNullOrEmpty() && pendingImg.isNullOrEmpty() &&
+                Build.VERSION.SDK_INT >= 26 && activeTransferId == 0L) {
+                val copied = cm.primaryClipDescription?.timestamp ?: 0L
+                if (isFreshClipboardCopy(clipboardAwaySince, copied, System.currentTimeMillis())) {
+                    clipboardListener.onPrimaryClipChanged()
+                }
+            }
             if (!pendingImg.isNullOrEmpty()) {
                 store.setPref("pending_clip_image_apply", "")
                 try {
@@ -358,6 +389,8 @@ class RelayEngine(private val context: Context) {
                 reachableRttMs = null
                 peerFeatures = null
                 lastSharedClipText = null
+                sentImages.evictAll()
+                lastSharedImageHash = null
                 retryFileUris.clear()
                 retryDownloadPayloads.clear()
                 scopeId = key
@@ -580,6 +613,7 @@ class RelayEngine(private val context: Context) {
         saf.revokeAll()
         store.setPref("shared_clipboard", "false")
         store.setPref("pending_clip_apply", "")
+        store.setPref("pending_clip_image_apply", "")
         store.setPref("phone_status", "false")
         listOf("perm_browse", "perm_browse_write", "perm_media_controls", "perm_remote_control", "perm_notifications", "perm_contacts", "perm_calls")
             .forEach { store.setPref(it, "") }
@@ -683,7 +717,7 @@ class RelayEngine(private val context: Context) {
                         val size = tempFile.length()
                         val name = overrideNames?.getOrNull(idx)?.takeIf { it.isNotBlank() } ?: metaName
                         store.updateInboxFileInfo(rowId, name, size)
-                        saveImageThumbnailIfApplicable(rowId, name, tempFile)
+                        saveImageThumbnailIfApplicable(rowId, name, tempFile, uri)
                         if (queueOffline) {
                             store.updateInboxReceipt(rowId,"queued","Waiting for device")
                             allOk=false
@@ -1017,26 +1051,6 @@ class RelayEngine(private val context: Context) {
         }.start()
     }
 
-    fun sendClipboardNow() {
-        val text = safeClipboard()
-        if (!text.isNullOrEmpty()) {
-            if (text.toByteArray().size > 65536) {
-                errorMessage = "Clipboard text exceeds 64 KiB limit."
-                notifyObservers()
-                return
-            }
-            sendTextItem("Clipboard", text)
-            return
-        }
-        val img = safeClipboardImage()
-        if (img != null) {
-            sendClipboardImageFile(img.first, img.second, img.third)
-            return
-        }
-        errorMessage = "Clipboard is empty, private or unavailable."
-        notifyObservers()
-    }
-
     fun sendClipboardImageFile(file: File, sha256Hex: String? = null, sizeBytes: Long = file.length()) {
         val pj = peerJson
         if (pj == null) {
@@ -1110,7 +1124,9 @@ class RelayEngine(private val context: Context) {
     }
 
     fun applyClipboardToSystem(text: String) {
+        val owner = store
         mainHandler.post {
+            if (owner !== store) return@post
             try {
                 val cm = context.getSystemService(ClipboardManager::class.java)
                 if (!windowFocused || !isSharedClipboardEnabled() || !RelayBridge.safeClip(text)) return@post
@@ -1123,13 +1139,15 @@ class RelayEngine(private val context: Context) {
     }
 
     fun applyClipboardImageToSystem(savedPath: String, sha256Hex: String) {
+        val owner = store
         mainHandler.post {
+            if (owner !== store) return@post
             try {
                 val cm = context.getSystemService(ClipboardManager::class.java)
                 if (!windowFocused || !isSharedClipboardEnabled()) return@post
                 val file = File(savedPath)
                 if (!file.isFile) return@post
-                val uri = FileProvider.getUriForFile(context, "dev.meldhop.app.fileprovider", file)
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                 lastSharedImageHash = sha256Hex
                 lastSharedClipText = null
                 cm?.setPrimaryClip(ClipData.newUri(context.contentResolver, "MeldHop", uri))
@@ -1170,22 +1188,33 @@ class RelayEngine(private val context: Context) {
         return name to size
     }
 
-    private fun saveImageThumbnailIfApplicable(rowId: Long, fileName: String, file: File) {
+    private fun saveImageThumbnailIfApplicable(rowId: Long, fileName: String, file: File, source: Uri) {
         val ext = fileName.substringAfterLast('.', "").lowercase()
         if (ext !in setOf("png", "jpg", "jpeg", "webp", "gif", "heic", "bmp")) return
         try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, bounds)
             val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
-            val sample = if (maxDim > 256) (maxDim / 192).coerceAtLeast(1) else 1
-            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            val bmp = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return
+            if (maxDim <= 0) return
+            sentImages.put(rowId, source)
+            val preview = store.thumbFileFor(rowId)
+            val temp = File.createTempFile("preview-", ".part", preview.parentFile)
             try {
-                store.thumbFileFor(rowId).outputStream().use { out ->
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                // Preserve small original screenshots byte-for-byte without allocating a bitmap.
+                if (ext in setOf("png", "jpg", "jpeg", "webp") && file.length() <= 1024 * 1024 && maxDim <= 3072) {
+                    file.inputStream().use { input -> temp.outputStream().use { input.copyTo(it) } }
+                } else {
+                    val opts = BitmapFactory.Options().apply { inSampleSize = ImagePreview.sample(maxDim, 1600) }
+                    val bmp = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return
+                    try {
+                        temp.outputStream().use { out -> check(bmp.compress(Bitmap.CompressFormat.JPEG, 94, out)) }
+                    } finally {
+                        bmp.recycle()
+                    }
                 }
+                check(temp.renameTo(preview))
             } finally {
-                bmp.recycle()
+                temp.delete()
             }
         } catch (_: Exception) {
         }
@@ -1555,6 +1584,7 @@ class RelayEngine(private val context: Context) {
             store.insertClipboard("received", text, peerName.ifBlank { "My PC" })
             store.insertInbox(text, peerName.ifBlank { "My PC" }, null, "clipboard", "received", text.length.toLong(), "delivered")
             if (isSharedClipboardEnabled()) {
+                store.setPref("pending_clip_image_apply", "")
                 if (windowFocused) {
                     applyClipboardToSystem(text)
                 } else {
@@ -1576,6 +1606,7 @@ class RelayEngine(private val context: Context) {
             store.insertClipboard("received", "Image · $name", peerName.ifBlank { "My PC" }, savedPath)
             store.insertInbox(name, peerName.ifBlank { "My PC" }, savedPath, "clipboard", "received", file.length(), "delivered")
             if (isSharedClipboardEnabled()) {
+                store.setPref("pending_clip_apply", "")
                 if (windowFocused) {
                     applyClipboardImageToSystem(savedPath, sha256Hex)
                 } else {
@@ -1799,3 +1830,8 @@ class RelayEngine(private val context: Context) {
         }
     }
 }
+
+
+/** Never sync an old clipboard item just because the app was opened. */
+internal fun isFreshClipboardCopy(leftAt: Long, copiedAt: Long, now: Long): Boolean =
+    leftAt > 0 && copiedAt > leftAt && copiedAt <= now && now - copiedAt <= 120_000L
