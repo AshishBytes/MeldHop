@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.6.0] - 2027-01-02
 
-Fresh MeldHop identity everywhere, a built-in Connection doctor, optional HTTPS guest links, screen-reader support, Android keyboard image paste, and cleaner UI across Windows and Android.
+Fresh MeldHop identity everywhere, a built-in Connection doctor, optional HTTPS guest links, screen-reader support, Android keyboard image paste, and cleaner UI across Windows and Android (#55).
 
 > **Upgrading from v0.5.x:** MeldHop v0.6.0 uses a new Android app ID and network protocol. Update both Windows and Android to v0.6.0+ and pair again. You can uninstall the old NexRelay app once you're done.
 
