@@ -979,7 +979,9 @@ class SenderActivity : Activity() {
             val leftInset: Int
             val rightInset: Int
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val sys = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
+                val sys = insets.getInsets(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.ime() or WindowInsets.Type.displayCutout()
+                )
                 topInset = sys.top; bottomInset = sys.bottom; leftInset = sys.left; rightInset = sys.right
             } else {
                 @Suppress("DEPRECATION")
@@ -1962,56 +1964,109 @@ class SenderActivity : Activity() {
             role(Type.BodyMd)
             setTextColor(theme.onSurface)
         })
-        root.addView(TextView(this).apply {
-            text = "Network: ${netInfo.ipv4Addresses[0]}"
+        val tint = android.content.res.ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(theme.primary, theme.onSurfaceVariant)
+        )
+        val firstAddr = netInfo.ipv4Addresses[0]
+        val isCarrierDefault = Regex("""\((rmnet|ccmni|pdp|tun|ppp)""", RegexOption.IGNORE_CASE).containsMatchIn(firstAddr)
+        var moreExpanded = isCarrierDefault
+        val netLabel = TextView(this).apply {
+            text = "Network: $firstAddr"
             role(Type.MonoSm)
             setTextColor(theme.onSurfaceVariant)
             setPadding(0, d(Dimen.xs), 0, d(Dimen.sm))
-        })
-        val ipGroup = android.widget.RadioGroup(this)
-        if (netInfo.ipv4Addresses.size > 1) {
-            netInfo.ipv4Addresses.forEachIndexed { idx, addr ->
-                ipGroup.addView(android.widget.RadioButton(this).apply {
-                    text = addr
-                    id = idx + 1
-                    isChecked = idx == 0
-                    setTextColor(theme.onSurface)
-                })
-            }
-            ipGroup.setOnCheckedChangeListener { _, checkedId -> selectedIpIdx = (checkedId - 1).coerceAtLeast(0) }
-            root.addView(ipGroup)
         }
+        root.addView(netLabel)
         val messageInput = UiKit.inputField(this, theme, "Optional message or link for the browser", "") {}.apply {
             setSingleLine(false)
             maxLines = 4
             filters = arrayOf(android.text.InputFilter.LengthFilter(3000))
         }
         root.addView(messageInput)
+        val defaultsSummary = TextView(this).apply {
+            val askWord = if (mode == LanShareServer.ApprovalMode.MANUAL_APPROVE) "ask before access" else "allow everyone"
+            val replyWord = if (allowUploadDefault) "replies on" else "send only"
+            text = "Safe defaults: $askWord · $replyWord · expires in 15 min · plain HTTP (trusted Wi-Fi only)."
+            role(Type.BodySm)
+            setTextColor(theme.onSurfaceVariant)
+            setPadding(0, d(Dimen.sm), 0, d(Dimen.xs))
+        }
+        root.addView(defaultsSummary)
+
+        val moreBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (moreExpanded) View.VISIBLE else View.GONE
+            setPadding(0, d(Dimen.xs), 0, 0)
+        }
+        lateinit var moreToggle: android.widget.Button
+        moreToggle = UiKit.secondaryButton(
+            this, theme,
+            if (moreExpanded) "Hide more options" else "More options (network, PIN, expiry)"
+        ) {
+            moreExpanded = !moreExpanded
+            moreBox.visibility = if (moreExpanded) View.VISIBLE else View.GONE
+            moreToggle.text = if (moreExpanded) {
+                "Hide more options"
+            } else {
+                "More options (network, PIN, expiry)"
+            }
+        }
+        root.addView(moreToggle, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = d(Dimen.xs); bottomMargin = d(Dimen.xs) })
+
+        val ipGroup = android.widget.RadioGroup(this)
+        if (netInfo.ipv4Addresses.size > 1) {
+            moreBox.addView(TextView(this).apply {
+                text = "Choose network"
+                role(Type.LabelMd)
+                setTextColor(theme.onSurface)
+                setPadding(0, d(Dimen.xs), 0, 0)
+            })
+            netInfo.ipv4Addresses.forEachIndexed { idx, addr ->
+                ipGroup.addView(android.widget.RadioButton(this).apply {
+                    text = addr
+                    id = idx + 1
+                    isChecked = idx == 0
+                    buttonTintList = tint
+                    setTextColor(theme.onSurface)
+                })
+            }
+            ipGroup.setOnCheckedChangeListener { _, checkedId ->
+                selectedIpIdx = (checkedId - 1).coerceAtLeast(0)
+                netLabel.text = "Network: ${netInfo.ipv4Addresses.getOrElse(selectedIpIdx) { firstAddr }}"
+            }
+            moreBox.addView(ipGroup)
+        }
         val askToggle = android.widget.CheckBox(this).apply {
             text = "Ask me before each access (recommended)"
             isChecked = mode == LanShareServer.ApprovalMode.MANUAL_APPROVE
+            buttonTintList = tint
             setTextColor(theme.onSurface)
             setOnCheckedChangeListener { _, checked ->
                 mode = if (checked) LanShareServer.ApprovalMode.MANUAL_APPROVE else LanShareServer.ApprovalMode.ALLOW_EVERYONE
             }
         }
-        root.addView(askToggle)
+        moreBox.addView(askToggle)
         val allowUploadBox = android.widget.CheckBox(this).apply {
             text = "Allow browser uploads & messages (two-way)"
             isChecked = allowUploadDefault
+            buttonTintList = tint
             setTextColor(theme.onSurface)
         }
-        root.addView(allowUploadBox)
+        moreBox.addView(allowUploadBox)
         val oneTimeBox = android.widget.CheckBox(this).apply {
             text = "One-time download (stop after 1 download)"
             isChecked = false
+            buttonTintList = tint
             setTextColor(theme.onSurface)
         }
-        root.addView(oneTimeBox)
+        moreBox.addView(oneTimeBox)
         val pwInput = UiKit.inputField(this, theme, "Optional password / PIN", "") {}.apply {
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
-        root.addView(pwInput, LinearLayout.LayoutParams(
+        moreBox.addView(pwInput, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = d(Dimen.sm) })
         val ttlSpinner = android.widget.Spinner(this).apply {
@@ -2027,15 +2082,10 @@ class SenderActivity : Activity() {
                 override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
             }
         }
-        root.addView(ttlSpinner)
-        root.addView(TextView(this).apply {
-            text = "Note: Browser Wi-Fi links use plain HTTP (not encrypted). Use MeldHop pairing for encrypted transfers."
-            role(Type.BodySm)
-            setTextColor(theme.onSurfaceVariant)
-            setPadding(0, d(Dimen.sm), 0, 0)
-        })
-        UiDraw.themedAlertBuilder(this, theme)
-            .setTitle("Share via Wi-Fi link")
+        moreBox.addView(ttlSpinner)
+        root.addView(moreBox)
+        val setupDlg = UiDraw.themedAlertBuilder(this, theme)
+            .setTitle("Share via browser link")
             .setView(android.widget.ScrollView(this).apply { addView(root) })
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Start sharing") { _, _ ->
@@ -2060,7 +2110,9 @@ class SenderActivity : Activity() {
                         Toast.makeText(this, err.message ?: "Could not start Wi-Fi share", Toast.LENGTH_LONG).show()
                     }
             }
-            .show()
+            .create()
+        setupDlg.show()
+        UiDraw.styleDialog(setupDlg, theme)
     }
 
     private fun showActiveLanShareDialog() {
@@ -2074,7 +2126,7 @@ class SenderActivity : Activity() {
         }
         lanShareDialogBody = body
         renderActiveLanShareBody()
-        lanShareDialog = UiDraw.themedAlertBuilder(this, theme)
+        val dlg = UiDraw.themedAlertBuilder(this, theme)
             .setTitle("Wi-Fi share link")
             .setView(android.widget.ScrollView(this).apply { addView(body) })
             .setNegativeButton("Hide", null)
@@ -2083,7 +2135,10 @@ class SenderActivity : Activity() {
                 lanShareDialog = null
                 lanShareDialogBody = null
             }
-            .show()
+            .create()
+        dlg.show()
+        UiDraw.styleDialog(dlg, theme)
+        lanShareDialog = dlg
     }
 
     private fun renderActiveLanShareBody() {

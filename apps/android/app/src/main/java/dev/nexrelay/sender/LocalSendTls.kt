@@ -16,7 +16,8 @@ import javax.net.ssl.X509ExtendedKeyManager
 
 /** Dedicated to LocalSend. Never offer MeldHop's paired identity to a LAN client. */
 internal object LocalSendTls {
-    private const val ALIAS = "meldhop.localsend.tls"
+    private const val LEGACY_ALIAS = "meldhop.localsend.tls"
+    private const val ALIAS = "meldhop.localsend.tls.v2"
 
     fun fingerprint(cert: X509Certificate): String =
         MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString("") { "%02x".format(it) }
@@ -24,10 +25,19 @@ internal object LocalSendTls {
     @Synchronized
     fun server(): Pair<String, SSLServerSocketFactory> {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        // Rotate pre-v0.5.1 keys generated without DIGEST_NONE, which Conscrypt requires for TLS NONEwithECDSA.
+        if (store.containsAlias(LEGACY_ALIAS)) {
+            runCatching { store.deleteEntry(LEGACY_ALIAS) }
+        }
         if (!store.containsAlias(ALIAS)) {
             val spec = KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
                 .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-                .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
+                .setDigests(
+                    KeyProperties.DIGEST_NONE,
+                    KeyProperties.DIGEST_SHA256,
+                    KeyProperties.DIGEST_SHA384,
+                    KeyProperties.DIGEST_SHA512
+                )
                 .build()
             KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
                 initialize(spec)

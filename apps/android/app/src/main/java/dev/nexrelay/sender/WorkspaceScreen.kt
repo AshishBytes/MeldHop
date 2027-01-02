@@ -72,14 +72,14 @@ class WorkspaceScreen(
                     setTextColor(theme.onSurface)
                 })
                 addView(TextView(activity).apply {
-                    text = "Pair your Windows PC, or share with any browser on this Wi-Fi using Web drop."
+                    text = "Send via a browser link (no app needed on the other device), or pair your Windows PC once."
                     role(Type.BodyMd)
                     setTextColor(theme.onSurfaceVariant)
                     setPadding(0, d(Dimen.sm), 0, d(Dimen.md))
                 })
                 addView(UiFlowLayout(activity, d(Dimen.sm), d(Dimen.sm)).apply {
-                    addView(UiKit.primaryButton(activity, theme, "Add device") { cb.onOpenDevices() })
-                    addView(UiKit.tonalButton(activity, theme, "Web drop") { cb.onOpenWebDrop() })
+                    addView(UiKit.primaryButton(activity, theme, "Pair Windows PC") { cb.onOpenDevices() })
+                    addView(UiKit.tonalButton(activity, theme, "Browser link (no app)") { cb.onOpenWebDrop() })
                 })
             }, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT

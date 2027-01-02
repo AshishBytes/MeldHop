@@ -150,7 +150,18 @@ class LocalSendService(appContext: Context) {
                     }
                     pool.execute {
                         try {
-                            client.use { if (id == generation) runCatching { handleHttp(it) } }
+                            client.use {
+                                if (id == generation) {
+                                    try {
+                                        handleHttp(it)
+                                    } catch (e: Exception) {
+                                        if (id == generation && running.get() && e !is java.io.EOFException) {
+                                            val cause = e.cause?.javaClass?.simpleName?.let { c -> " ($c)" }.orEmpty()
+                                            log("${protocol.uppercase()} request failed: ${e.javaClass.simpleName}$cause")
+                                        }
+                                    }
+                                }
+                            }
                         } finally {
                             receiveSlots.release()
                         }

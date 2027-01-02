@@ -13,8 +13,24 @@ object NetworkStatus {
         val wifiConnected: Boolean
     )
 
+    fun rankInterface(name: String, host: String): Int {
+        val n = name.lowercase()
+        val isPrivate = host.startsWith("192.168.") || host.startsWith("10.") ||
+            Regex("""^172\.(1[6-9]|2\d|3[0-1])\.""").containsMatchIn(host)
+        if (n.startsWith("rmnet") || n.startsWith("ccmni") || n.startsWith("pdp") ||
+            n.startsWith("tun") || n.startsWith("ppp")
+        ) return 4
+        if (n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("softap") ||
+            n.contains("wlan1") || host.startsWith("192.168.43.") || host.startsWith("192.168.137.")
+        ) return 0
+        if (n.startsWith("wlan")) return 1
+        if (n.startsWith("rndis") || n.startsWith("eth") || n.startsWith("usb")) return 2
+        if (isPrivate) return 3
+        return 5
+    }
+
     fun inspect(context: Context): LocalNetInfo {
-        val ips = mutableListOf<String>()
+        val raw = mutableListOf<Triple<Int, String, String>>()
         var hotspotLikely = false
         try {
             val ifaces = NetworkInterface.getNetworkInterfaces()
@@ -27,18 +43,17 @@ object NetworkStatus {
                     val addr = addrs.nextElement()
                     if (addr is Inet4Address && !addr.isLoopbackAddress) {
                         val host = addr.hostAddress ?: continue
-                        ips.add("$host (${iface.name})")
-                        if (name.startsWith("ap") || name.startsWith("swlan") || name.contains("wlan1") ||
-                            host.startsWith("192.168.43.") || host.startsWith("192.168.137.")
-                        ) {
-                            hotspotLikely = true
-                        }
+                        val rank = rankInterface(name, host)
+                        raw.add(Triple(rank, host, iface.name))
+                        if (rank == 0) hotspotLikely = true
                     }
                 }
             }
         } catch (_: Exception) {
         }
 
+        val ips = raw.sortedWith(compareBy({ it.first }, { it.third.lowercase() }, { it.second }))
+            .map { "${it.second} (${it.third})" }
         val cm = context.getSystemService(ConnectivityManager::class.java)
         val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
         val wifiConnected = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
