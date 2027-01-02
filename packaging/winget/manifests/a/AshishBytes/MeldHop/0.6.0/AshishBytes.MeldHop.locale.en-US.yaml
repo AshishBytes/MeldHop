@@ -1,0 +1,40 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
+
+PackageIdentifier: AshishBytes.MeldHop
+PackageVersion: 0.6.0
+PackageLocale: en-US
+Publisher: AshishBytes
+PublisherUrl: https://github.com/AshishBytes/MeldHop
+PublisherSupportUrl: https://github.com/AshishBytes/MeldHop/discussions
+Author: Ashish Singh
+PackageName: MeldHop
+PackageUrl: https://ashishbytes.github.io/MeldHop/
+License: MIT
+LicenseUrl: https://github.com/AshishBytes/MeldHop/blob/main/LICENSE
+Copyright: Copyright (c) Ashish Singh
+ShortDescription: Private, offline-first file, message, folder, clipboard, and remote-control workspace across Windows and Android over QUIC and mTLS 1.3.
+Description: |-
+  MeldHop moves files, notes, links, folders, clipboard items, and approved remote controls directly between nearby Windows and Android devices over local Wi-Fi or hotspot without accounts, cloud relays, or public DNS. It also supports temporary no-app browser Web drop links and a subset of LocalSend v2.
+Moniker: meldhop
+Tags:
+- android
+- file-transfer
+- lan
+- localsend
+- mtls
+- offline
+- p2p
+- quic
+- windows
+ReleaseNotes: |-
+  Breaking identity migration from NexRelay (dev.nexrelay.sender) to MeldHop (dev.meldhop.app). Update both Windows and Android to v0.6.0+ and pair again.
+ReleaseNotesUrl: https://github.com/AshishBytes/MeldHop/releases/tag/v0.6.0
+Documentations:
+- DocumentLabel: Architecture
+  DocumentUrl: https://github.com/AshishBytes/MeldHop/blob/main/docs/architecture.md
+- DocumentLabel: Protocol
+  DocumentUrl: https://github.com/AshishBytes/MeldHop/blob/main/docs/protocol.md
+- DocumentLabel: Code Signing & Verification
+  DocumentUrl: https://github.com/AshishBytes/MeldHop/blob/main/docs/code-signing.md
+ManifestType: defaultLocale
+ManifestVersion: 1.9.0
