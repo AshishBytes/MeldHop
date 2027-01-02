@@ -54,11 +54,28 @@ jobs:
           python3 scripts/automation/checks.py
           node --test scripts/automation/downloads.test.cjs
           bash -n scripts/automation/android.sh
+      - name: Restore cached actionlint binary
+        id: actionlint-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/actionlint
+          key: actionlint-v1.7.9-${{ runner.os }}-${{ runner.arch }}
       - name: Validate workflow syntax and expressions
+        env:
+          ACTIONLINT_VERSION: v1.7.9
         run: |
           set -euo pipefail
-          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.9
-          "$(go env GOPATH)/bin/actionlint" -color
+          mkdir -p "$HOME/.cache/actionlint"
+          if [[ ! -x "$HOME/.cache/actionlint/actionlint" ]]; then
+            GOBIN="$HOME/.cache/actionlint" go install "github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION}"
+          fi
+          "$HOME/.cache/actionlint/actionlint" -color
+      - name: Save cached actionlint binary
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.actionlint-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/actionlint
+          key: ${{ steps.actionlint-cache.outputs.cache-primary-key }}
 
   windows:
     name: Windows Checks & Build
@@ -87,7 +104,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -99,7 +116,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
-          targets: aarch64-linux-android,x86_64-linux-android
+          targets: aarch64-linux-android
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
           packages: platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.0.12077973
@@ -112,18 +129,23 @@ jobs:
         with:
           shared-key: ci-android
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Restore Gradle dependency cache
+        id: gradle-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.gradle/caches/modules-2/files-2.1
-          key: main-android-gradle-${{ runner.os }}-${{ hashFiles('apps/android/**/*.gradle', '.github/workflows/ci.yml') }}
-      - name: Check Android and shared Rust
-        run: |
-          set -euo pipefail
-          cargo fmt --all -- --check
-          cargo clippy --locked --all-targets -p meldhop-android -p meldhop-protocol -p meldhop-transfer -- -D warnings
-          cargo test --locked -p meldhop -p meldhop-android -p meldhop-protocol -p meldhop-transfer
+          key: main-android-gradle-${{ runner.os }}-${{ hashFiles('apps/android/**/*.gradle', 'apps/android/**/*.gradle.kts', 'apps/android/gradle.properties', '.github/workflows/ci.yml') }}
+          restore-keys: |
+            main-android-gradle-${{ runner.os }}-
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+      - name: Check Android and shared Rust tests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p meldhop -p meldhop-android -p meldhop-protocol -p meldhop-transfer
+      - name: Run Clippy on Android and shared Rust
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --all-targets -p meldhop-android -p meldhop-protocol -p meldhop-transfer -- -D warnings
       - name: Check malformed JNI calls in a separate JVM
         run: |
           cargo build --locked -p meldhop-android
@@ -137,18 +159,17 @@ jobs:
           path: apps/android/app/build/outputs/apk/core/debug/app-core-debug.apk
           retention-days: ${{ github.event_name == 'pull_request' && 3 || 7 }}
           if-no-files-found: error
-
       - name: Run Core JVM tests and lint
         run: |
           gradle --no-daemon -p apps/android :app:testCoreDebugUnitTest :app:lintCoreDebug
           python3 scripts/automation/test_reports.py unit
-      - name: Exercise native bridge and navigation on an isolated Android 15 emulator
-        timeout-minutes: 25
-        run: |
-          sudo chgrp "$(id -gn)" /dev/kvm
-          sudo chmod g+rw /dev/kvm
-          bash scripts/automation/android.sh emulator
-          python3 scripts/automation/test_reports.py device
+      - name: Save Gradle dependency cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gradle-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2/files-2.1
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
       - name: Retain Android test and lint reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -157,13 +178,86 @@ jobs:
           path: |
             apps/android/app/build/reports/
             apps/android/app/build/test-results/
+          retention-days: 3
+          if-no-files-found: warn
+
+  android-emulator:
+    name: Android Emulator Tests
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          targets: x86_64-linux-android
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.0.12077973
+          log-accepted-android-sdk-licenses: false
+      - name: Locate Android SDK root
+        id: android-sdk
+        run: echo "path=${ANDROID_SDK_ROOT:-$ANDROID_HOME}" >> "$GITHUB_OUTPUT"
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+        with:
+          gradle-version: '8.7'
+          cache-disabled: true
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-android-emulator
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Restore Gradle dependency cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2/files-2.1
+          key: main-android-gradle-${{ runner.os }}-${{ hashFiles('apps/android/**/*.gradle', 'apps/android/**/*.gradle.kts', 'apps/android/gradle.properties', '.github/workflows/ci.yml') }}
+          restore-keys: |
+            main-android-gradle-${{ runner.os }}-
+      - name: Restore Android emulator SDK cache
+        id: emulator-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ steps.android-sdk.outputs.path }}/emulator
+            ${{ steps.android-sdk.outputs.path }}/system-images/android-35/google_apis/x86_64
+          key: main-android-emulator-${{ runner.os }}-api35-google_apis-x86_64
+      - name: Exercise native bridge and navigation on an isolated Android 15 emulator
+        timeout-minutes: 25
+        run: |
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          bash scripts/automation/android.sh emulator
+          python3 scripts/automation/test_reports.py device
+      - name: Save Android emulator SDK cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.emulator-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ steps.android-sdk.outputs.path }}/emulator
+            ${{ steps.android-sdk.outputs.path }}/system-images/android-35/google_apis/x86_64
+          key: ${{ steps.emulator-cache.outputs.cache-primary-key }}
+      - name: Retain Android emulator reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: android-emulator-reports
+          path: |
             apps/android/app/build/outputs/androidTest-results/
           retention-days: 3
           if-no-files-found: warn
 
   result:
     name: CI result
-    needs: [changes, quality, windows, android]
+    needs: [changes, quality, windows, android, android-emulator]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

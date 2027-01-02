@@ -15,6 +15,8 @@ NUMBER = r"(?:0|[1-9][0-9]*)"
 BASE = rf"({NUMBER})\.({NUMBER})\.({NUMBER})"
 TAG = re.compile(rf"v{BASE}(?:-(alpha|beta|rc)\.({NUMBER})|-nightly\.([0-9]{{8}}))?")
 SECTIONS = ("Added", "Changed", "Fixed", "Security", "Deprecated", "Removed", "Known Issues")
+KNOWN_HANDLES = {"Ashish Singh": "@AshishBytes"}
+NOREPLY = re.compile(r"^(?:\d+\+)?([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)@users\.noreply\.github\.com$")
 
 
 def require(condition, message):
@@ -181,28 +183,42 @@ def gate(tag, current_code, expected):
     return policy(tag, current_code, history(), git_code)
 
 
+def contributor_label(name, email=""):
+    lower = name.lower()
+    if lower.endswith(("bot", "[bot]")) or "[bot]" in email.lower():
+        return None
+    if match := NOREPLY.fullmatch(email.strip()):
+        return "@" + match.group(1)
+    if name in KNOWN_HANDLES:
+        return KNOWN_HANDLES[name]
+    return name if re.fullmatch(r"[\w .-]{1,64}", name) else None
+
+
 def notes(tag, sections, previous=None, contributors=(), preview=False, commit="main"):
     files = assets(tag)
     url = f"https://github.com/{REPO}"
     labels = ["Android 7+ · ARM64", "Windows x64 · Installer", "Windows x64 · Portable",
               "Windows ARM64 · Installer", "Windows ARM64 · Portable", "All platforms · SHA-256"]
-    out = [f"# MeldHop {tag}", ""]
+    out = [f"Questions, bugs, or feedback? Open an [issue]({url}/issues) or [discussion]({url}/discussions).", ""]
     if preview:
-        out += ["**Preview only.** Download the workflow artifact. Its test-signed APK cannot update a production install.", ""]
+        out += ["> **Preview only.** Download the workflow artifact. Its test-signed APK cannot update a production install.", ""]
     sections = sections.copy()
     headline = sections.pop("Summary", None)
     if headline:
         out += [headline, ""]
     elif not preview:
         out += [f"Get MeldHop {tag} for Windows and Android. Review the changes and verify your download below.", ""]
-    out += ["| Platform | Download |", "| --- | --- |"]
+    out += ["## Which file do I download?", "",
+            "Pick the installer for your Windows CPU, the portable zip if you prefer no install, "
+            "or the APK for Android 7+ (ARM64).", "",
+            "| Platform | Download |", "| --- | --- |"]
     for label, name in zip(labels, files):
         href = name if preview else f"{url}/releases/download/{tag}/{name}"
         platform, kind = label.split(" · ")
         out.append(f"| {platform} | [{kind}]({href}) |")
-    out += ["", "## Highlights", ""]
+    out.append("")
     for title, body in sections.items():
-        out += [f"### {title}", "", body, ""]
+        out += [f"## {title}", "", body, ""]
     out += ["## Install or upgrade", "",
             "Choose the installer for your Windows CPU or unzip the portable package into a writable folder. "
             "Keep the portable `data` folder when upgrading. Windows binaries are unsigned and SmartScreen may warn. Verify the download first.",
@@ -215,7 +231,7 @@ def notes(tag, sections, previous=None, contributors=(), preview=False, commit="
         out += [f"gh attestation verify {files[1]} -R {REPO}", f"apksigner verify --print-certs {files[0]}"]
     out += ["```", "", f"[Signing and verification]({url}/blob/{'main' if preview else tag}/docs/code-signing.md)", "", "</details>", ""]
     if contributors:
-        out += ["Thanks to " + ", ".join(contributors) + ".", ""]
+        out += ["## Thank you", "", "Thanks to " + ", ".join(contributors) + ".", ""]
     if previous:
         out.append(f"[Full changelog]({url}/compare/{previous}...{commit if preview else tag})")
     return "\n".join(out).strip() + "\n"
@@ -264,8 +280,13 @@ def main():
     if args.notes or args.ci:
         people = []
         if previous:
-            names = run("git", "log", "--format=%aN", f"{previous}..HEAD").splitlines()
-            people = sorted({n for n in names if re.fullmatch(r"[\w .-]{1,64}", n) and not n.endswith("bot")})
+            raw = run("git", "log", "--format=%aN%x00%aE", f"{previous}..HEAD").splitlines()
+            labels = set()
+            for entry in raw:
+                name, _, email = entry.partition("\0")
+                if label := contributor_label(name.strip(), email):
+                    labels.add(label)
+            people = sorted(labels, key=str.lower)
         target = args.notes or Path("release-notes.md")
         target.write_text(notes(tag, sections, previous, people, args.ci and not prod, head), encoding="utf-8")
     if args.ci:

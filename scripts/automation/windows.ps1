@@ -36,9 +36,22 @@ $msvcInclude = if (Test-Path -LiteralPath $vswhere) {
 }
 $env:INCLUDE = (@($msvcInclude, "$include\um", "$include\shared", "$include\ucrt", $env:INCLUDE) | Where-Object { $_ }) -join ';'
 if ($Arch -eq 'x64') {
-    cargo fmt --all -- --check
-    cargo clippy --workspace --all-targets --locked -- -D warnings
-    cargo test --workspace --locked
+    $failed = @()
+    $prevNative = $PSNativeCommandUseErrorActionPreference
+    $PSNativeCommandUseErrorActionPreference = $false
+    try {
+        cargo fmt --all -- --check
+        if ($LASTEXITCODE -ne 0) { $failed += 'cargo fmt' }
+        cargo test --workspace --locked
+        if ($LASTEXITCODE -ne 0) { $failed += 'cargo test' }
+        cargo clippy --workspace --all-targets --locked -- -D warnings
+        if ($LASTEXITCODE -ne 0) { $failed += 'cargo clippy' }
+    } finally {
+        $PSNativeCommandUseErrorActionPreference = $prevNative
+    }
+    if ($failed.Count -gt 0) {
+        throw "Windows checks failed: $($failed -join ', ')"
+    }
 }
 
 # Give the CLI the same Windows version resource without changing its Rust code.
