@@ -202,8 +202,8 @@ def contributor_label(name, email=""):
 def notes(tag, sections, previous=None, contributors=(), preview=False, commit="main"):
     files = assets(tag)
     url = f"https://github.com/{REPO}"
-    labels = ["Android 7+ · ARM64", "Windows x64 · Installer", "Windows x64 · Portable",
-              "Windows ARM64 · Installer", "Windows ARM64 · Portable", "All platforms · SHA-256"]
+    def link(name):
+        return name if preview else f"{url}/releases/download/{tag}/{name}"
     out = [f"Questions, bugs, or feedback? Open an [issue]({url}/issues) or [discussion]({url}/discussions).", ""]
     if preview:
         out += ["> **Preview only.** Download the workflow artifact. Its test-signed APK cannot update a production install.", ""]
@@ -214,22 +214,15 @@ def notes(tag, sections, previous=None, contributors=(), preview=False, commit="
     elif not preview:
         out += [f"Get MeldHop {tag} for Windows and Android. Review the changes and verify your download below.", ""]
     out += ["## Which file do I download?", "",
-            "Pick the installer for your Windows CPU, the portable zip if you prefer no install, "
-            "or the APK for Android 7+ (ARM64).", "",
-            "| Platform | Download |", "| --- | --- |"]
-    for label, name in zip(labels, files):
-        href = name if preview else f"{url}/releases/download/{tag}/{name}"
-        platform, kind = label.split(" · ")
-        out.append(f"| {platform} | [{kind}]({href}) |")
-    out.append("")
+            f"- **Windows** (most PCs): [Installer]({link(files[1])}) · [Portable]({link(files[2])})",
+            f"- **Windows on ARM** (Snapdragon): [Installer]({link(files[3])}) · [Portable]({link(files[4])})",
+            f"- **Android** (7+, ARM64): [APK]({link(files[0])})", "",
+            "Windows builds are unsigned, so SmartScreen may warn. With the portable zip, keep its data folder when updating. "
+            "On Android, allow installs from that source and keep the same signing certificate to update in place; "
+            f"uninstalling clears local data. You can check any file against [SHA-256 checksums]({link(files[5])}).", ""]
     for title, body in sections.items():
         out += [f"## {title}", "", body, ""]
-    out += ["## Install or upgrade", "",
-            "Choose the installer for your Windows CPU or unzip the portable package into a writable folder. "
-            "Keep the portable `data` folder when upgrading. Windows binaries are unsigned and SmartScreen may warn. Verify the download first.",
-            "", "Android needs an ARM64 device. Allow installation from the chosen source only for this install. "
-            "Keep the same signing certificate and a higher version code for in-place upgrades. Uninstalling clears local data.",
-            "", "<details><summary>Verify checksums and build provenance</summary>", "",
+    out += ["<details><summary>Verify checksums and build provenance</summary>", "",
             "Compare the downloaded file’s hash with its entry in `SHA256SUMS.txt`.", "", "```powershell",
             f"Get-FileHash {files[1]} -Algorithm SHA256"]
     if not preview:
@@ -240,7 +233,7 @@ def notes(tag, sections, previous=None, contributors=(), preview=False, commit="
     if others:
         out += ["## Thank you", "", "Thanks to " + ", ".join(others) + ".", ""]
     if previous:
-        out.append(f"[Full changelog]({url}/compare/{previous}...{commit if preview else tag})")
+        out.append(f"**Full changelog:** [{previous}...{commit if preview else tag}]({url}/compare/{previous}...{commit if preview else tag})")
     return "\n".join(out).strip() + "\n"
 
 

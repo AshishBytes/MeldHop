@@ -9,24 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.6.0] - 2027-01-02
 
-Fresh MeldHop identity everywhere, a built-in Connection doctor, optional HTTPS guest links, screen-reader support, Android keyboard image paste, and cleaner UI across Windows and Android.
+Fresh MeldHop identity everywhere, a built-in Connection doctor, optional HTTPS guest links, screen-reader support, Android keyboard image paste, and cleaner UI across Windows and Android (#55).
 
-> **Upgrade note (breaking change):** MeldHop `v0.6.0` uses a new Android app ID and network protocol. Update **both** Windows and Android to `v0.6.0+` and pair again. You can uninstall any older `NexRelay` app once you're done.
+> **Upgrading from v0.5.x:** MeldHop v0.6.0 uses a new Android app ID and network protocol. Update both Windows and Android to v0.6.0+ and pair again. You can uninstall the old NexRelay app once you're done.
 
 ### Added
 - **Connection doctor:** Check your network adapters, firewall status, and local discovery in one place, and export a redacted report that hides usernames, local IP details, tokens, and peer IDs.
-- **Windows Firewall check:** The Pair screen detects blocked or private-only firewall rules and gives you **Open Firewall** and **Re-check** buttons (no admin prompt needed).
-- **Optional HTTPS guest links (`Files → Link security`):** Turn on self-signed HTTPS with a visible security fingerprint, view approved browsers, allow another browser, or revoke access anytime. *(Folder browsing and media remote remain HTTP-only for now.)*
+- **Windows Firewall check:** The Pair screen detects blocked or private-only firewall rules and gives you Open Firewall and Re-check buttons, with no admin prompt needed.
+- **Optional HTTPS guest links:** Turn on self-signed HTTPS with a visible security fingerprint, view approved browsers, allow another browser, or revoke access anytime in Files › Link security. Folder browsing and media remote remain HTTP-only for now.
 - **Windows screen-reader support:** Added accessibility support on Windows, including a labeled remote touchpad control.
 - **Android keyboard image paste:** Paste images straight from keyboards like Gboard with a preview before sending, alongside smoother clipboard syncing.
-- **Accessibility & status docs:** Added keyboard **Skip to content** links on the website and web app, plus updated accessibility and status documentation.
+- **Accessibility & status docs:** Added keyboard Skip to content links on the website and web app, plus updated accessibility and status documentation.
 
 ### Changed
 - **Full MeldHop identity:** Updated the Android app ID, installer identity, pairing links, and local network names to MeldHop, and removed the old NexRelay fallback layer.
-- **Safer guest links (Windows & Android):** Links now expire after **15 minutes** by default, switch one-time links into safer session cookies with URL tokens cleared from history, use 6-character matching codes, and show clearer plain-HTTP warnings.
+- **Safer guest links:** Links now expire after 15 minutes by default, switch one-time links into safer session cookies with URL tokens cleared from history, use 6-character matching codes, and show clearer plain-HTTP warnings on Windows and Android.
 - **Optional Android camera:** Devices without a camera can now install MeldHop and pair manually.
 - **Updated SQLite database:** Upgraded SQLite to resolve a known security advisory.
-- **Windows & Android UI polish:** Higher-quality original images, compact link cards, redesigned PC file browsing on both platforms, simpler Windows folder sync setup, smaller image previews, a compact Windows message menu, and steadier search/scroll positions.
+- **UI polish:** Higher-quality original images, compact link cards, redesigned PC file browsing on both platforms, simpler Windows folder sync setup, smaller image previews, a compact Windows message menu, and steadier search and scroll positions.
 
 <details><summary>Technical details</summary>
 
@@ -38,16 +38,16 @@ Fresh MeldHop identity everywhere, a built-in Connection doctor, optional HTTPS 
 </details>
 
 ### Fixed
-- **Old Windows pairing certificates:** Windows now detects leftover `v0.5.x` NexRelay certificates on startup and rotates them automatically (keeping your display name and message history) instead of failing with `error 42`.
-- **Network adapter ordering on Windows:** Wi-Fi, hotspot, and wired LAN now rank ahead of virtual and WSL adapters, which are labeled **Virtual**.
-- **Opening & showing files on Windows:** Image previews now show errors inline instead of behind the dimmed background, and **Open** / **Show in folder** handle spaces, commas, Unicode, and long paths reliably.
+- **Old Windows pairing certificates:** Windows now spots leftover v0.5.x NexRelay certificates on startup and rotates them automatically — keeping your display name and message history — instead of failing with error 42.
+- **Network adapter ordering on Windows:** Wi-Fi, hotspot, and wired LAN now rank ahead of virtual and WSL adapters, which are labeled Virtual.
+- **Opening and showing files on Windows:** Image previews now show errors inline instead of behind the dimmed background, and Open and Show in folder handle spaces, commas, Unicode, and long paths reliably.
 - **Portrait-locked QR scanner:** Scanning a pairing QR code on Android no longer tilts sideways into landscape.
-- **Android layout fixes:** Full-size color swatch circles next to **Custom** in Settings, and all four **Files** tabs (`This device`, `Paired PC`, `Folder sync`, `Downloads`) fit cleanly on smaller high-DPI screens.
-- **Clearer Windows update & download errors:** Replaced raw error codes with plain messages (timeout, DNS, connection, proxy) and gave update checks slightly more patience on slow hotspots.
+- **Android layout fixes:** Full-size color swatch circles next to Custom in Settings, and all four Files tabs — This device, Paired PC, Folder sync, and Downloads — fit cleanly on smaller high-DPI screens.
+- **Clearer Windows update and download errors:** Replaced raw error codes with plain messages (timeout, DNS, connection, proxy) and gave update checks slightly more patience on slow hotspots.
 
 ### Known Issues
-- Windows installers and executables remain unsigned; verify `SHA256SUMS.txt` and GitHub build provenance attestations before running.
-- Android Core releases omit contacts, call logs, notification listener, and DND integration; build the `full` flavor from source if you need those features.
+- Windows installers and executables remain unsigned; verify SHA256SUMS.txt and GitHub build provenance attestations before running.
+- Android Core releases omit contacts, call logs, notification listener, and DND integration; build the full flavor from source if you need those features.
 
 ## [0.5.1] - 2027-01-02
 
