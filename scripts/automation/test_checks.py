@@ -18,7 +18,7 @@ class CheckTests(unittest.TestCase):
                      ".github/workflows/actions.lock"):
             self.assertFalse(any(classify([path]).values()), path)
         for path in ("Cargo.toml", "Cargo.lock", "apps/android/native/Cargo.toml", "crates/transfer/src/lib.rs",
-                     ".cargo/config.toml", "assets/fonts/foo", "scripts/automation/windows.ps1",
+                     "build.rs", ".cargo/config.toml", "assets/fonts/foo",
                      ".github/workflows/ci.yml", ".github/workflows/release.yml", "unknown"):
             self.assertTrue(all(classify([path]).values()), path)
         self.assertEqual(classify(["apps/desktop/src/app.rs", "docs/renamed.md"]), dict(windows=True, android=False))
@@ -28,6 +28,74 @@ class CheckTests(unittest.TestCase):
             for fork in [True, False]:
                 self.assertTrue(all(changed("pull_request", {"pull_request": {"base": {"sha": "a"*40},
                     "head": {"sha": "b"*40, "repo": {"fork": fork}}}}).values()))
+
+    def test_script_routing(self):
+        self.assertEqual(classify(["scripts/automation/windows.ps1"]), dict(windows=True, android=False))
+        for path in ("scripts/automation/android.sh", "scripts/automation/test_reports.py"):
+            self.assertEqual(classify([path]), dict(windows=False, android=True), path)
+        for path in (
+            "scripts/check-links.ps1",
+            "scripts/check-beta-capture.ps1",
+            "scripts/test-beta-capture.ps1",
+            "scripts/run-hotspot-test.ps1",
+            "scripts/test-hotspot.ps1",
+            "scripts/automation/browser_share_test.py",
+            "scripts/automation/bundle.py",
+            "scripts/automation/check_labeler.py",
+            "scripts/automation/checks.py",
+            "scripts/automation/delivery.py",
+            "scripts/automation/downloads.test.cjs",
+            "scripts/automation/labels.py",
+            "scripts/automation/nightly.py",
+            "scripts/automation/release.py",
+            "scripts/automation/release_pr.py",
+            "scripts/automation/test_check_labeler.py",
+            "scripts/automation/test_checks.py",
+            "scripts/automation/test_labels.py",
+            "scripts/automation/test_release.py",
+            "scripts/automation/test_release_pr.py",
+            "scripts/automation/web_engines_test.py",
+        ):
+            self.assertEqual(classify([path]), dict(windows=False, android=False), path)
+        for path in (
+            "scripts/build-android.ps1",
+            "scripts/automation/pc_portal_test.py",
+            "scripts/automation/test_new_harness.py",
+            "scripts/automation/new_helper.py",
+        ):
+            self.assertEqual(classify([path]), dict(windows=True, android=True), path)
+        self.assertEqual(
+            classify(["scripts/automation/windows.ps1", "scripts/automation/android.sh"]),
+            dict(windows=True, android=True),
+        )
+        self.assertEqual(
+            classify(["scripts/automation/windows.ps1", "scripts/automation/test_reports.py"]),
+            dict(windows=True, android=True),
+        )
+        self.assertEqual(
+            classify(["scripts/automation/windows.ps1", "scripts/automation/release.py"]),
+            dict(windows=True, android=False),
+        )
+        self.assertEqual(
+            classify(["scripts/automation/test_reports.py", "scripts/check-links.ps1"]),
+            dict(windows=False, android=True),
+        )
+        self.assertEqual(
+            classify(["scripts/automation/checks.py", "scripts/automation/downloads.test.cjs", "docs/readme/screen.png"]),
+            dict(windows=False, android=False),
+        )
+        self.assertEqual(
+            classify(["scripts/automation/release.py", "scripts/automation/unknown_script.py"]),
+            dict(windows=True, android=True),
+        )
+        with patch("checks.run", return_value="a" * 40), patch(
+            "checks.subprocess.check_output",
+            return_value=b"scripts/automation/windows.ps1\0scripts/check-links.ps1\0",
+        ):
+            self.assertEqual(
+                changed("pull_request", {"pull_request": {"base": {"sha": "a" * 40}, "head": {"sha": "b" * 40}}}),
+                dict(windows=True, android=False),
+            )
 
     def test_results(self):
         needs = {job: dict(result="success") for job in ("changes", "quality", "windows", "android", "android-emulator")}

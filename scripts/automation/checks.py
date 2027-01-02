@@ -20,9 +20,10 @@ def classify(paths):
         name = Path(path).name
         if name in ("Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain", "rust-toolchain.toml"):
             windows = android = True
-        elif path.startswith(("apps/desktop/", "apps/cli/", "installer/")):
+        elif path.startswith(("apps/desktop/", "apps/cli/", "installer/")) or path == "scripts/automation/windows.ps1":
             windows = True
-        elif path.startswith("apps/android/"):
+        elif path.startswith("apps/android/") or path in {"scripts/automation/android.sh",
+                                                          "scripts/automation/test_reports.py"}:
             android = True
         elif (path.startswith(("docs/", "site/", ".github/ISSUE_TEMPLATE/"))
               or path in {"README.md", "CHANGELOG.md", "LICENSE", "CODE_OF_CONDUCT.md",
@@ -32,7 +33,21 @@ def classify(paths):
                           ".github/workflows/pages.yml", ".github/workflows/meld.yml",
                           ".github/workflows/stale.yml", ".github/workflows/pr-labels.yml",
                           ".github/workflows/advisories.yml", ".github/workflows/codeql.yml",
-                          ".github/workflows/release-pr.yml", ".github/workflows/actions.lock"}):
+                          ".github/workflows/release-pr.yml", ".github/workflows/actions.lock",
+                          "scripts/check-links.ps1", "scripts/check-beta-capture.ps1",
+                          "scripts/test-beta-capture.ps1", "scripts/run-hotspot-test.ps1",
+                          "scripts/test-hotspot.ps1",
+                          "scripts/automation/browser_share_test.py",
+                          "scripts/automation/bundle.py", "scripts/automation/check_labeler.py",
+                          "scripts/automation/checks.py", "scripts/automation/delivery.py",
+                          "scripts/automation/downloads.test.cjs",
+                          "scripts/automation/labels.py", "scripts/automation/nightly.py",
+                          "scripts/automation/release.py", "scripts/automation/release_pr.py",
+                          "scripts/automation/test_check_labeler.py",
+                          "scripts/automation/test_checks.py", "scripts/automation/test_labels.py",
+                          "scripts/automation/test_release.py",
+                          "scripts/automation/test_release_pr.py",
+                          "scripts/automation/web_engines_test.py"}):
             continue
         else:
             windows = android = True
