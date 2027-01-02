@@ -16,6 +16,8 @@ class LabelsTest(unittest.TestCase):
             self.assertEqual(add, {label})
             self.assertEqual(remove, {"size/XL"})
             self.assertEqual(missing, (set(config) | set(SIZES)) - {label})
+        add, remove, missing = plan([{"filename": "apps/web/portal/upload.html"}], config, {"android", "desktop", "size/XS"}, set())
+        self.assertEqual((add, remove), ({"android", "desktop", "size/XS"}, set()))
 
     def test_renames_and_sizes(self):
         config = rules()

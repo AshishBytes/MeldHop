@@ -1,6 +1,6 @@
 {
-  "android": ["apps/android/*", "scripts/build-android.ps1", "scripts/automation/android.sh"],
-  "desktop": ["apps/desktop/*", "installer/*", "assets/*", "scripts/automation/windows.ps1"],
+  "android": ["apps/android/*", "apps/web/*", "scripts/build-android.ps1", "scripts/automation/android.sh"],
+  "desktop": ["apps/desktop/*", "apps/web/*", "installer/*", "assets/*", "scripts/automation/windows.ps1"],
   "protocol": ["crates/protocol/*", "docs/protocol.md"],
   "transfer": ["crates/transfer/*", "apps/cli/*", "docs/trusted-sharing.md"],
   "documentation": ["*.md", "docs/*", "LICENSE"],

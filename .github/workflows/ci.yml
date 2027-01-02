@@ -51,6 +51,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m unittest discover -s scripts/automation
+          python3 scripts/automation/check_labeler.py
           python3 scripts/automation/checks.py
           node --test scripts/automation/downloads.test.cjs
           bash -n scripts/automation/android.sh
