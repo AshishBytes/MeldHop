@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
+
+PackageIdentifier: AshishBytes.MeldHop
+PackageVersion: 0.6.0
+InstallerType: inno
+Scope: user
+InstallModes:
+- interactive
+- silent
+- silentWithProgress
+UpgradeBehavior: install
+ProductCode: '{680A4940-E459-4923-8AD2-17414AB67CA8}_is1'
+AppsAndFeaturesEntries:
+- DisplayName: MeldHop
+  Publisher: AshishBytes
+  DisplayVersion: 0.6.0
+  ProductCode: '{680A4940-E459-4923-8AD2-17414AB67CA8}_is1'
+ReleaseDate: 2027-01-02
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/AshishBytes/MeldHop/releases/download/v0.6.0/meldhop-windows-x64-v0.6.0-setup.exe
+  InstallerSha256: 4E798F7B1C20BA82D6FE7C7D449F355135A40E9EE002275482F752985EE78246
+- Architecture: arm64
+  InstallerUrl: https://github.com/AshishBytes/MeldHop/releases/download/v0.6.0/meldhop-windows-arm64-v0.6.0-setup.exe
+  InstallerSha256: 3EF44AF7F0FBB6392EB7BE6AF48FDAB75FA1B6F4EB9B4FE84704503FE998CE0B
+ManifestType: installer
+ManifestVersion: 1.9.0
