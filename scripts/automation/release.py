@@ -187,11 +187,16 @@ def contributor_label(name, email=""):
     lower = name.lower()
     if lower.endswith(("bot", "[bot]")) or "[bot]" in email.lower():
         return None
+    owner = "@" + REPO.split("/")[0].lower()
     if match := NOREPLY.fullmatch(email.strip()):
-        return "@" + match.group(1)
-    if name in KNOWN_HANDLES:
-        return KNOWN_HANDLES[name]
-    return name if re.fullmatch(r"[\w .-]{1,64}", name) else None
+        label = "@" + match.group(1)
+    elif name in KNOWN_HANDLES:
+        label = KNOWN_HANDLES[name]
+    else:
+        label = name if re.fullmatch(r"[\w .-]{1,64}", name) else None
+    if label and label.lower() == owner:
+        return None
+    return label
 
 
 def notes(tag, sections, previous=None, contributors=(), preview=False, commit="main"):
@@ -230,8 +235,10 @@ def notes(tag, sections, previous=None, contributors=(), preview=False, commit="
     if not preview:
         out += [f"gh attestation verify {files[1]} -R {REPO}", f"apksigner verify --print-certs {files[0]}"]
     out += ["```", "", f"[Signing and verification]({url}/blob/{'main' if preview else tag}/docs/code-signing.md)", "", "</details>", ""]
-    if contributors:
-        out += ["## Thank you", "", "Thanks to " + ", ".join(contributors) + ".", ""]
+    owner = "@" + REPO.split("/")[0].lower()
+    others = [c for c in contributors if c.lower() != owner]
+    if others:
+        out += ["## Thank you", "", "Thanks to " + ", ".join(others) + ".", ""]
     if previous:
         out.append(f"[Full changelog]({url}/compare/{previous}...{commit if preview else tag})")
     return "\n".join(out).strip() + "\n"

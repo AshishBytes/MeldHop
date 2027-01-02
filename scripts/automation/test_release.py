@@ -56,7 +56,9 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn("## Added", notes)
             self.assertNotIn("### Added", notes)
             self.assertIn("## Thank you", notes)
-            self.assertIn("@AshishBytes", notes)
+            self.assertNotIn("@AshishBytes", notes)
+            self.assertIn("Thanks to Fixture.", notes)
+            self.assertNotIn("## Thank you", release.notes(tag, sections, "v0.2.0", ["@AshishBytes"]))
             self.assertEqual(notes.count("Overview."), 1)
             self.assertNotIn("### Summary", notes)
             self.assertIn("compare/v0.2.0...", notes)
@@ -64,7 +66,7 @@ class ReleaseTests(unittest.TestCase):
             for name in release.assets(tag):
                 self.assertIn("/" + name, notes)
         self.assertEqual(release.contributor_label("SuNeK9", "128136804+SuNeK9@users.noreply.github.com"), "@SuNeK9")
-        self.assertEqual(release.contributor_label("Ashish Singh", "other@example.invalid"), "@AshishBytes")
+        self.assertIsNone(release.contributor_label("Ashish Singh", "other@example.invalid"))
         self.assertEqual(release.contributor_label("Fixture", "user@example.invalid"), "Fixture")
         self.assertIsNone(release.contributor_label("dependabot[bot]", "bot@users.noreply.github.com"))
 

@@ -22,7 +22,7 @@ Fresh MeldHop identity everywhere, a built-in Connection doctor, optional HTTPS 
 - **Accessibility & status docs:** Added keyboard **Skip to content** links on the website and web app, plus updated accessibility and status documentation.
 
 ### Changed
-- **Full MeldHop identity:** Updated the Android app ID, installer identity, pairing links, and local network names to MeldHop, and removed the old NexRelay fallback layer. Update both devices to `v0.6.0+` and pair again.
+- **Full MeldHop identity:** Updated the Android app ID, installer identity, pairing links, and local network names to MeldHop, and removed the old NexRelay fallback layer.
 - **Safer guest links (Windows & Android):** Links now expire after **15 minutes** by default, switch one-time links into safer session cookies with URL tokens cleared from history, use 6-character matching codes, and show clearer plain-HTTP warnings.
 - **Optional Android camera:** Devices without a camera can now install MeldHop and pair manually.
 - **Updated SQLite database:** Upgraded SQLite to resolve a known security advisory.
