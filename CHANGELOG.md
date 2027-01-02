@@ -9,32 +9,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.6.0] - 2027-01-02
 
-Fresh **MeldHop** identity everywhere (`dev.meldhop.app`, `meldhop/*` wire ALPNs, `_meldhop._udp.local.`, `meldhop-pair:`, fresh Windows installer GUID), automatic stale-identity rotation, Connection doctor & redacted diagnostics, guest-link hardening with optional HTTPS, `rusqlite 0.43.0` (SQLite `3.54.1`), Windows screen-reader (`accesskit`) support, portrait-locked QR scanner, and Android/Windows UI polish.
+Fresh MeldHop identity everywhere, a built-in Connection doctor, optional HTTPS guest links, screen-reader support, Android keyboard image paste, and cleaner UI across Windows and Android.
+
+> **Upgrade note (breaking change):** MeldHop `v0.6.0` uses a new Android app ID and network protocol. Update **both** Windows and Android to `v0.6.0+` and pair again. You can uninstall any older `NexRelay` app once you're done.
 
 ### Added
-- **Connection doctor & redacted diagnostics export (`diagnostics.rs`):** Checks network adapters/virtual ranking, Windows Firewall (`Ok`/`PrivateOnly`/`Blocked`), UDP/mDNS multicast (`224.0.0.251:5353`), and bounded manual peer route, and exports redacted `.txt`/`.log` reports masking usernames, RFC1918 host octets, tokens, and peer IDs (refusing symlinks/reparse points).
-- **Read-only Windows Firewall check (`system.rs`):** Detects `Inbound Block` and `PrivateOnly` rules on the Pair screen with **Open Firewall** and **Re-check** controls (no admin prompt or subprocesses).
-- **Optional HTTPS guest links (`Files → Link security`):** Adds opt-in self-signed HTTPS with SHA-256 certificate fingerprint display (`#fp=<hex>`), approved-browser access log, **Allow another browser**, and **Revoke / Revoke all** (`portal.rs` folder browsing and media remote remain HTTP-only for now).
-- **Windows screen-reader support (`accesskit`):** Enabled `eframe`'s `accesskit` feature and added an accessible `"Remote touchpad"` label.
-- **Android keyboard image paste (`ImagePaste.kt`):** Supports pasting images from keyboards such as Gboard with preview before sending, plus improved clipboard syncing.
-- **Web accessibility & status snapshot:** Added keyboard `"Skip to content"` links to `site/index.html` and `site/web.html`, `ACCESSIBILITY.md`, and `docs/status.md`.
+- **Connection doctor:** Check your network adapters, firewall status, and local discovery in one place, and export a redacted report that hides usernames, local IP details, tokens, and peer IDs.
+- **Windows Firewall check:** The Pair screen detects blocked or private-only firewall rules and gives you **Open Firewall** and **Re-check** buttons (no admin prompt needed).
+- **Optional HTTPS guest links (`Files → Link security`):** Turn on self-signed HTTPS with a visible security fingerprint, view approved browsers, allow another browser, or revoke access anytime. *(Folder browsing and media remote remain HTTP-only for now.)*
+- **Windows screen-reader support:** Added accessibility support on Windows, including a labeled remote touchpad control.
+- **Android keyboard image paste:** Paste images straight from keyboards like Gboard with a preview before sending, alongside smoother clipboard syncing.
+- **Accessibility & status docs:** Added keyboard **Skip to content** links on the website and web app, plus updated accessibility and status documentation.
 
 ### Changed
-- **Full MeldHop identity migration (breaking):** Renamed Android `applicationId`/`namespace`/package/provider/JNI exports from `dev.nexrelay.sender` to `dev.meldhop.app`, Keystore alias to `meldhop.device.storage`, wire ALPNs to `meldhop/file/1`, `meldhop/share/1`, `meldhop/pair/1`, server name to `receiver.meldhop.invalid`, mDNS service to `_meldhop._udp.local.`, pairing QR URI scheme to `meldhop-pair:`, and Windows Inno Setup `AppId` to a fresh GUID (`{680A4940-E459-4923-8AD2-17414AB67CA8}`).
-- Removed legacy `NexRelay` fallback/migration code across Android and Windows. Because `dev.meldhop.app` is a new Android application ID and uses `meldhop/*` wire identifiers, **update both Windows and Android to `v0.6.0+` and pair again** (uninstall any older `dev.nexrelay.sender` APK if you no longer need it).
-- **Guest-link hardening (Windows & Android):** Shortened default expiry to **15 minutes**, exchanged one-time `/s/<token>` URLs for `HttpOnly; SameSite=Strict` cookies (`Secure` on HTTPS), added `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, and `X-Frame-Options: DENY`, scrubbed URL tokens via `history.replaceState`, added 6-char matching codes, and sharpened plain-HTTP warnings.
-- **Optional Android camera:** Changed `android.hardware.camera` to `android:required="false"` so camera-less devices can install MeldHop and pair manually.
-- **Upgraded SQLite (`rusqlite 0.43.0` / SQLite `3.54.1`):** Closed `RUSTSEC-2026-0459` and cleared the ignore from `deny.toml`.
-- **Android & Windows UI polish:** Fixed Workspace search/filter and device-toggle scroll positions, used original images when available for higher quality, turned chat links into compact cards, fixed the conflict-policy selector, redesigned PC file browsing on both platforms, simplified Windows folder sync setup, reduced image preview sizing, and made the Windows message menu compact.
+- **Full MeldHop identity:** Updated the Android app ID, installer identity, pairing links, and local network names to MeldHop, and removed the old NexRelay fallback layer. Update both devices to `v0.6.0+` and pair again.
+- **Safer guest links (Windows & Android):** Links now expire after **15 minutes** by default, switch one-time links into safer session cookies with URL tokens cleared from history, use 6-character matching codes, and show clearer plain-HTTP warnings.
+- **Optional Android camera:** Devices without a camera can now install MeldHop and pair manually.
+- **Updated SQLite database:** Upgraded SQLite to resolve a known security advisory.
+- **Windows & Android UI polish:** Higher-quality original images, compact link cards, redesigned PC file browsing on both platforms, simpler Windows folder sync setup, smaller image previews, a compact Windows message menu, and steadier search/scroll positions.
+
+<details><summary>Technical details</summary>
+
+- Identity migration: Android `applicationId`/`namespace`/package/provider/JNI exports renamed from `dev.nexrelay.sender` to `dev.meldhop.app`, Keystore alias to `meldhop.device.storage`, wire ALPNs to `meldhop/file/1`, `meldhop/share/1`, `meldhop/pair/1`, TLS server name to `receiver.meldhop.invalid`, mDNS service to `_meldhop._udp.local.`, QR URI scheme to `meldhop-pair:`, and Inno Setup `AppId` to `{680A4940-E459-4923-8AD2-17414AB67CA8}`.
+- Guest-link headers & cookies: `HttpOnly; SameSite=Strict` (`Secure` on HTTPS), `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `X-Frame-Options: DENY`, and `history.replaceState` token scrubbing.
+- Accessibility/camera/DB: `eframe` `accesskit`, `android.hardware.camera` with `android:required="false"`, `rusqlite 0.43.0` (SQLite `3.54.1`) closing `RUSTSEC-2026-0459`.
+- Diagnostics export refuses symlinks/reparse points and masks RFC1918 host octets.
+
+</details>
 
 ### Fixed
-- **Stale `receiver.nexrelay.invalid` Windows identity rotation (`trusted.rs`, `state.rs`):** On startup, Windows now checks that the stored Credential Manager identity certificate matches `receiver.meldhop.invalid` and automatically rotates stale `v0.5.x` certificates (preserving display name and SQLite history) instead of failing pairing with `error 42: invalid peer certificate`.
-- **Windows virtual/WSL adapter ranking (`net.rs`):** Ranks Wi-Fi, hotspot, and physical LAN ahead of `vEthernet (WSL)` / virtual adapters and labels virtual adapters **`Virtual`**.
-- **Windows preview `Open` and `Show in folder` (`transfers.rs`, `storage.rs`):** Switched the image preview to `egui::Modal` (displaying errors inline instead of behind the scrim) and replaced `explorer.exe` spawning with native `ShellExecuteW` and `ILCreateFromPathW` + `SHOpenFolderAndSelectItems` (handling spaces, commas, Unicode, and extended paths).
-- **Portrait-locked QR scanner (`QrCaptureActivity`):** Scanning a pairing QR code on Android no longer tilts sideways into landscape.
-- **Settings Accent swatch circles:** Restored full `48 dp` width/height on all 6 color swatches alongside the full `Custom` button.
-- **`Files` segmented tabs:** Tightened tab padding so all 4 tabs (`This device`, `Paired PC`, `Folder sync`, `Downloads`) fit visibly at `1080×2400 @ 450 dpi`.
-- **Readable Windows WinHTTP errors (`updater.rs`, `download_manager.rs`):** Mapped WinHTTP codes (`12002` timeout, `12007` DNS, `12029` connect, `12030`, `12152`, `12157`, `12175`, proxy errors) to plain actionable messages instead of `FormatMessageW() returned error 317`, and gave the update checker slightly longer connect/receive timeouts (`15s`/`45s`) for slow hotspots and NAT64 networks.
+- **Old Windows pairing certificates:** Windows now detects leftover `v0.5.x` NexRelay certificates on startup and rotates them automatically (keeping your display name and message history) instead of failing with `error 42`.
+- **Network adapter ordering on Windows:** Wi-Fi, hotspot, and wired LAN now rank ahead of virtual and WSL adapters, which are labeled **Virtual**.
+- **Opening & showing files on Windows:** Image previews now show errors inline instead of behind the dimmed background, and **Open** / **Show in folder** handle spaces, commas, Unicode, and long paths reliably.
+- **Portrait-locked QR scanner:** Scanning a pairing QR code on Android no longer tilts sideways into landscape.
+- **Android layout fixes:** Full-size color swatch circles next to **Custom** in Settings, and all four **Files** tabs (`This device`, `Paired PC`, `Folder sync`, `Downloads`) fit cleanly on smaller high-DPI screens.
+- **Clearer Windows update & download errors:** Replaced raw error codes with plain messages (timeout, DNS, connection, proxy) and gave update checks slightly more patience on slow hotspots.
 
 ### Known Issues
 - Windows installers and executables remain unsigned; verify `SHA256SUMS.txt` and GitHub build provenance attestations before running.

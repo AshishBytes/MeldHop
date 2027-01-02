@@ -31,7 +31,8 @@ def classify(paths):
                           ".github/dependabot.yml", ".github/release.yml",
                           ".github/workflows/pages.yml", ".github/workflows/meld.yml",
                           ".github/workflows/stale.yml", ".github/workflows/pr-labels.yml",
-                          ".github/workflows/advisories.yml"}):
+                          ".github/workflows/advisories.yml", ".github/workflows/codeql.yml",
+                          ".github/workflows/release-pr.yml", ".github/workflows/actions.lock"}):
             continue
         else:
             windows = android = True
@@ -58,14 +59,15 @@ def changed(event, data):
 
 
 def aggregate(needs):
-    required = {"changes", "quality", "windows", "android"}
+    required = {"changes", "quality", "windows", "android", "android-emulator"}
     require(set(needs) == required, "Missing or unexpected upstream results")
     plan = needs["changes"]["outputs"]
     for job in sorted(required):
         expected = "success"
-        if job in ("windows", "android"):
-            require(plan.get(job) in ("true", "false"), "No valid change decision")
-            if plan[job] == "false":
+        if job in ("windows", "android", "android-emulator"):
+            flag = "windows" if job == "windows" else "android"
+            require(plan.get(flag) in ("true", "false"), "No valid change decision")
+            if plan[flag] == "false":
                 expected = "skipped"
         actual = needs[job]["result"]
         print(f"{job}: {actual} (expected {expected})")

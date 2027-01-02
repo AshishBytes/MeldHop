@@ -24,7 +24,9 @@ case "$1" in
     cargo build --locked --release --target x86_64-linux-android -p meldhop-android
     gradle --no-daemon -p apps/android -PmeldhopEmulator=true :app:assembleCoreDebug :app:assembleCoreDebugAndroidTest
     image='system-images;android-35;google_apis;x86_64'
-    sdkmanager "emulator" "$image"
+    if [[ ! -x "$ANDROID_HOME/emulator/emulator" || ! -f "$ANDROID_HOME/system-images/android-35/google_apis/x86_64/system.img" ]]; then
+      sdkmanager "emulator" "$image"
+    fi
     # Use an explicit, throwaway profile. Some SDK images omit the devices.xml
     # used by avdmanager for named hardware profiles on hosted Linux runners.
     export ANDROID_AVD_HOME

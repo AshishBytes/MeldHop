@@ -13,8 +13,10 @@ from test_release import entry
 
 class CheckTests(unittest.TestCase):
     def test_paths(self):
-        for path in ("README.md", "docs/readme/screen.png", "site/index.html"):
-            self.assertFalse(any(classify([path]).values()))
+        for path in ("README.md", "docs/readme/screen.png", "site/index.html",
+                     ".github/workflows/codeql.yml", ".github/workflows/release-pr.yml",
+                     ".github/workflows/actions.lock"):
+            self.assertFalse(any(classify([path]).values()), path)
         for path in ("Cargo.toml", "Cargo.lock", "apps/android/native/Cargo.toml", "crates/transfer/src/lib.rs",
                      ".cargo/config.toml", "assets/fonts/foo", "scripts/automation/windows.ps1",
                      ".github/workflows/ci.yml", ".github/workflows/release.yml", "unknown"):
@@ -28,15 +30,21 @@ class CheckTests(unittest.TestCase):
                     "head": {"sha": "b"*40, "repo": {"fork": fork}}}}).values()))
 
     def test_results(self):
-        needs = {job: dict(result="success") for job in ("changes", "quality", "windows", "android")}
+        needs = {job: dict(result="success") for job in ("changes", "quality", "windows", "android", "android-emulator")}
         needs["changes"]["outputs"] = dict(windows="true", android="false")
         needs["android"]["result"] = "skipped"
+        needs["android-emulator"]["result"] = "skipped"
         with contextlib.redirect_stdout(io.StringIO()):
             aggregate(needs)
             for bad in ["skipped", "failure", "cancelled", "neutral"]:
                 self.assertRaises(ValueError, aggregate, {**needs, "windows": {"result": bad}})
             self.assertRaises(ValueError, aggregate, {**needs, "android": {"result": "success"}})
+            self.assertRaises(ValueError, aggregate, {**needs, "android-emulator": {"result": "success"}})
             self.assertRaises(ValueError, aggregate, {**needs, "changes": {"result": "failure", "outputs": {}}})
+            both = {job: dict(result="success") for job in ("changes", "quality", "windows", "android", "android-emulator")}
+            both["changes"]["outputs"] = dict(windows="true", android="true")
+            aggregate(both)
+            self.assertRaises(ValueError, aggregate, {**both, "android-emulator": {"result": "skipped"}})
 
     def test_nightly(self):
         self.assertTrue(selection("b", "a", set(), ["apps/android/a.kt"]))

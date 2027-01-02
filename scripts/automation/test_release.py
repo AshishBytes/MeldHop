@@ -50,13 +50,23 @@ class ReleaseTests(unittest.TestCase):
             for bad in [unreleased, near, section * 2, section.replace("- Item", "<!-- TODO -->"), ""]:
                 self.assertRaises(ValueError, release.changelog, bad, tag)
             sections = release.changelog(section.replace("### Added", "Overview.\n### Added"), tag)
-            notes = release.notes(tag, sections, "v0.2.0", ["Fixture"])
+            notes = release.notes(tag, sections, "v0.2.0", ["@AshishBytes", "Fixture"])
+            self.assertNotIn(f"# MeldHop {tag}", notes)
+            self.assertIn("Which file do I download?", notes)
+            self.assertIn("## Added", notes)
+            self.assertNotIn("### Added", notes)
+            self.assertIn("## Thank you", notes)
+            self.assertIn("@AshishBytes", notes)
             self.assertEqual(notes.count("Overview."), 1)
             self.assertNotIn("### Summary", notes)
             self.assertIn("compare/v0.2.0...", notes)
             self.assertNotIn("Unreleased", notes)
             for name in release.assets(tag):
                 self.assertIn("/" + name, notes)
+        self.assertEqual(release.contributor_label("SuNeK9", "128136804+SuNeK9@users.noreply.github.com"), "@SuNeK9")
+        self.assertEqual(release.contributor_label("Ashish Singh", "other@example.invalid"), "@AshishBytes")
+        self.assertEqual(release.contributor_label("Fixture", "user@example.invalid"), "Fixture")
+        self.assertIsNone(release.contributor_label("dependabot[bot]", "bot@users.noreply.github.com"))
 
     def test_workspace(self):
         with tempfile.TemporaryDirectory() as tmp:
