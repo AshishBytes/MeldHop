@@ -1,5 +1,5 @@
 import unittest
-from labels import SIZES, plan, rules
+from labels import SIZES, parse_kind, plan, rules
 
 
 class LabelsTest(unittest.TestCase):
@@ -29,3 +29,52 @@ class LabelsTest(unittest.TestCase):
             add, remove, missing = plan(files, config, existing, {"bug"})
             self.assertEqual(add, {"website", "documentation", "dependencies", size})
             self.assertFalse(remove or missing)
+
+    def test_parse_kind_safety_and_edge_cases(self):
+        self.assertEqual(parse_kind(None), (None, False))
+        self.assertEqual(parse_kind(""), (None, False))
+        self.assertEqual(parse_kind("## Type of Change\n- [x] Bug fix\n"), (None, False))
+        self.assertEqual(parse_kind("<!-- ## Kind\n- [x] Fix: hidden\n-->\n"), (None, False))
+        self.assertEqual(parse_kind("## Kind\n<!--\n- [x] Fix: hidden\n- [ ] New or changed:\n"), (None, False))
+        self.assertEqual(parse_kind("```markdown\n## Kind\n- [x] Fix: example\n```\n"), (None, False))
+        self.assertEqual(parse_kind("## Kind\n- [x] Fix:\n- [ ] New or changed:\n## Kind\n- [ ] Fix:\n- [x] New or changed:\n"), (None, False))
+        self.assertEqual(parse_kind("## Kind\r\n<!-- comment -->\r\n- [x] Fix: keep draft\r\n- [ ] New or changed:\r\n"), ("bug", False))
+        self.assertEqual(parse_kind("## Kind\n- [ ] Fix:\n- [X] New or changed: add favorites\n"), ("enhancement", False))
+        self.assertEqual(parse_kind("## Kind\n- [ ] Fix: <!-- note -->\n- [ ] New or changed: <!-- note -->\n"), (None, True))
+        self.assertEqual(parse_kind("## Kind\n- [x] Fix: a\n- [x] New or changed: b\n"), (None, False))
+        self.assertEqual(parse_kind("## Kind\n- [ ] Fix:\n"), (None, False))
+        self.assertEqual(parse_kind("## Kind\n- [x] Fix: a\n- [ ] Fix: dup\n- [ ] New or changed:\n"), (None, False))
+        self.assertEqual(parse_kind("## Kind\n### Notes\n- [x] Fix: nested heading ignored\n"), (None, False))
+
+    def test_kind_labels_in_plan(self):
+        config = rules()
+        base_existing = set(config) | set(SIZES)
+        existing = base_existing | {"bug", "enhancement"}
+        files = [{"filename": "README.md"}]
+        fix_body = "## Kind\n- [x] Fix: crash on paste\n- [ ] New or changed:\n"
+        new_body = "## Kind\n- [ ] Fix:\n- [x] New or changed: add shortcut\n"
+        clear_body = "## Kind\n- [ ] Fix:\n- [ ] New or changed:\n"
+        both_body = "## Kind\n- [x] Fix: a\n- [x] New or changed: b\n"
+
+        # Opened PR adds selected kind only when the label exists in the repo.
+        add, remove, missing = plan(files, config, existing, {"size/XS", "documentation"}, body=fix_body, action="opened")
+        self.assertEqual((add, remove, missing), ({"bug"}, set(), set()))
+        add, remove, missing = plan(files, config, base_existing, {"size/XS", "documentation"}, body=fix_body, action="opened")
+        self.assertEqual((add, remove, missing), (set(), set(), {"bug"}))
+
+        # Non-edited event does not remove existing opposite kind label.
+        add, remove, missing = plan(files, config, existing, {"size/XS", "documentation", "enhancement"}, body=fix_body, action="synchronize")
+        self.assertEqual((add, remove, missing), ({"bug"}, set(), set()))
+
+        # Edited PR removes opposite label when clearly switched or both unchecked.
+        add, remove, missing = plan(files, config, existing, {"size/XS", "documentation", "enhancement"}, body=fix_body, action="edited")
+        self.assertEqual((add, remove, missing), ({"bug"}, {"enhancement"}, set()))
+        add, remove, missing = plan(files, config, existing, {"size/XS", "documentation", "bug"}, body=new_body, action="edited")
+        self.assertEqual((add, remove, missing), ({"enhancement"}, {"bug"}, set()))
+        add, remove, missing = plan(files, config, existing, {"size/XS", "documentation", "bug"}, body=clear_body, action="edited")
+        self.assertEqual((add, remove, missing), (set(), {"bug"}, set()))
+
+        # Missing/empty/ambiguous bodies leave manual kind labels untouched on edits.
+        for body in (None, "", "## Summary\nJust text", both_body):
+            add, remove, missing = plan(files, config, existing, {"size/XS", "documentation", "bug"}, body=body, action="edited")
+            self.assertEqual((add, remove, missing), (set(), set(), set()))

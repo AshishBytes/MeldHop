@@ -3,13 +3,76 @@ from fnmatch import fnmatchcase
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 from urllib.parse import quote
 
 SIZES = ["size/XS", "size/S", "size/M", "size/L", "size/XL"]
+KIND_MAP = {"fix": "bug", "new or changed": "enhancement"}
+KIND_LABELS = frozenset(KIND_MAP.values())
+HEADING_RE = re.compile(r"^#{1,6}[ \t]+")
+KIND_HEADING_RE = re.compile(r"^##[ \t]+Kind[ \t]*#*[ \t]*$", re.IGNORECASE)
+KIND_OPTION_RE = re.compile(r"^[ ]{0,3}[-*][ \t]+\[([ xX])\][ \t]+(Fix|New or changed):", re.IGNORECASE)
+FENCE_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})")
 EXCLUDE = ["generated/*", "build/*", "*.lock", "*-lock.json", "*.lockfile", "*/build/*", "target/*", "*/generated/*",
            "*.min.*", "*.generated.*", "*.png", "*.webp", "*.jpg", "*.jpeg", "*.gif", "*.ico",
            "*.ttf", "*.woff*", "*.otf", "*.apk", "*.zip", "*.so", "*.exe", "*.dll", "*.jar", "*.pdf"]
+
+
+def strip_html_comments(text):
+    parts, pos = [], 0
+    while True:
+        start = text.find("<!--", pos)
+        if start == -1:
+            parts.append(text[pos:])
+            break
+        parts.append(text[pos:start])
+        end = text.find("-->", start + 4)
+        if end == -1:
+            break
+        pos = end + 3
+    return "".join(parts)
+
+
+def parse_kind(body):
+    if not isinstance(body, str) or not body:
+        return None, False
+    cleaned = strip_html_comments(body.replace("\r\n", "\n").replace("\r", "\n"))
+    sections, current_section, fence = [], None, None
+    for line in cleaned.split("\n"):
+        marker = FENCE_RE.match(line)
+        if fence is not None:
+            if (marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence)
+                    and not line[marker.end():].strip()):
+                fence = None
+            continue
+        if marker:
+            fence = marker.group(1)
+            continue
+        if KIND_HEADING_RE.match(line):
+            current_section = []
+            sections.append(current_section)
+        elif HEADING_RE.match(line):
+            current_section = None
+        elif current_section is not None:
+            current_section.append(line)
+    if len(sections) != 1:
+        return None, False
+    states = {}
+    for line in sections[0]:
+        match = KIND_OPTION_RE.match(line)
+        if not match:
+            continue
+        key = match.group(2).lower()
+        if key in states:
+            return None, False
+        states[key] = match.group(1).lower() == "x"
+    checked = [KIND_MAP[key] for key, value in states.items() if value]
+    if len(checked) == 1:
+        return checked[0], False
+    if len(checked) == 0 and set(states) == set(KIND_MAP):
+        return None, True
+    return None, False
 
 
 def rules():
@@ -23,7 +86,7 @@ def rules():
     return config
 
 
-def plan(files, config, existing, current):
+def plan(files, config, existing, current, body=None, action=""):
     paths, lines = set(), 0
     for item in files:
         path = item["filename"]
@@ -37,7 +100,15 @@ def plan(files, config, existing, current):
     size = SIZES[sum(lines >= bound for bound in (10, 50, 200, 500))]
     desired.add(size)
     remove = (current & set(SIZES)) - {size}
-    return (desired & existing) - current, remove, (set(config) | set(SIZES)) - existing
+    selected, cleared = parse_kind(body)
+    if selected is not None:
+        desired.add(selected)
+        if action == "edited":
+            remove |= (current & KIND_LABELS) - {selected}
+    elif cleared and action == "edited":
+        remove |= current & KIND_LABELS
+    wanted = set(config) | set(SIZES) | (desired & KIND_LABELS)
+    return (desired & existing) - current, remove, wanted - existing
 
 
 def api(path, *args, body=None):
@@ -67,16 +138,17 @@ def main():
         return
     existing = {x["name"] for x in pages("labels")}
     current = {x["name"] for x in latest["labels"]}
-    add, remove, missing = plan(files, rules(), existing, current)
+    action = event.get("action") if isinstance(event.get("action"), str) else ""
+    add, remove, missing = plan(files, rules(), existing, current, body=latest.get("body"), action=action)
     if missing:
         print("::warning::Missing repository labels (skipped) " + ", ".join(sorted(missing)))
     if add:
         api(issue, "--method", "POST", "--input", "-", body={"labels": sorted(add)})
     for label in sorted(remove):
-        # Remove only a superseded size assignment from this PR.
+        # Remove only a superseded size or switched/cleared kind label from this PR.
         api(issue + "/" + quote(label, safe=""), "--method", "DELETE")
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-        print(f"PR #{number} · {len(files)} files · {len(add)} labels added · {len(remove)} sizes removed", file=out)
+        print(f"PR #{number} · {len(files)} files · {len(add)} labels added · {len(remove)} labels removed", file=out)
 
 
 if __name__ == "__main__":

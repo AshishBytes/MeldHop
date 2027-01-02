@@ -187,9 +187,9 @@ Replace the path and commit message with your own. Open a PR from your fork to `
 
 1. Branch from `main` using a descriptive branch name (e.g., `fix/clipboard-timeout` or `feat/retry-failed-transfers`).
 2. Keep pull requests focused on a single coherent change.
-3. Update relevant documentation (`README.md`, `docs/`, or `CHANGELOG.md`) when user-facing behavior or workflows change.
+3. Update relevant documentation (`README.md`, `docs/`, or `CHANGELOG.md`) when user-facing behavior or workflows change. Keep `CHANGELOG.md` bullets written for users in plain English, and put internal IDs, API names, or wire details under a separate `Technical details` note.
 4. Ensure all CI checks in `.github/workflows/ci.yml` pass and complete the pull request checklist (see `.github/PULL_REQUEST_TEMPLATE.md`).
-5. Use clear, imperative commit messages using Conventional Commits (e.g., `fix(transfer): reject oversized frames before staging`).
+5. For user-facing PR titles and squash commit subjects, prefer `Area: what changed for the user` (for example, `Windows: keep draft text when switching devices`). `scripts/automation/release_pr.py` falls back to first-parent commit subjects when `## [Unreleased]` in `CHANGELOG.md` is empty, so user-facing titles improve generated release notes. For smaller internal commits, imperative Conventional Commits (e.g., `fix(transfer): reject oversized frames before staging`) remain welcome.
 
 ---
 

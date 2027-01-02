@@ -4,6 +4,13 @@
 
 Closes #<!-- issue number, or remove if none -->
 
+## Kind
+
+<!-- Pick one for user-facing changes (used for bug/enhancement labels). Leave both unchecked for docs, tests, or internal maintenance. -->
+
+- [ ] Fix:
+- [ ] New or changed:
+
 ## Type of Change
 
 - [ ] Bug fix (non-breaking change fixing an issue)
@@ -36,6 +43,10 @@ List actual results and explain any skipped or blocked checks. For automation ch
 - [ ] `python -B -m unittest discover -s scripts/automation` (when workflows/scripts changed)
 - [ ] Windows release build (`cargo build --locked --release -p meldhop -p meldhop-desktop`)
 - [ ] Android debug APK (`.\scripts\build-android.ps1` + `gradle -p apps/android :app:assembleDebug`) when native, protocol, or Android code changed
+
+## Not covered
+
+<!-- Untested platforms, known limits, skipped checks, or follow-ups. Write "None" if everything affected was verified. -->
 
 ## Security & Compatibility Checks
 
